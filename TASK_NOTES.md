@@ -4772,3 +4772,23 @@ Stale scope above belongs to earlier tasks. Rationale: phone floating UI overlap
 ### Work log (append-only)
 - 2026-10-07 (dr-dill): phone header (menu/logo/search/cart) in Sidebar.tsx, cookie bar solid + in-flow, chat launcher in header band on phones + hidden on /product,/cart,/checkout, FloatingCart pill hidden on phones. Walked at 390px + desktop.
 - 2026-10-07 (dane-marsh): contact block component, per-page dates, shared SHIPPING_TRANSIT/PROCESSING_LINE in shipping-calculator used by Home, product box and Shipping policy; overnight row now Next-Day Air 1 business day transit from $34.99 (matches UPS Next Day Air Saver); pickup row added; royalty line removed; tsc + calculator tests green.
+
+## Current request (2026-10-12) — Monthly Jiffy blank-cost sync + negative-margin report (task 213c2183, vinny-carbone)
+
+### File shortlist (approved scope — 2026-10-12 monthly Jiffy sync)
+- `backend/worker/jiffy-cost-sync.ts` (+ test), `backend/worker/index.ts` (one start call)
+- `backend/services/negative-margin.ts` (+ test), `backend/shared/blank-cost-diff.ts` (+ test)
+- `docs/BLANK_COST_SYNC.md`
+- Brought in UNCHANGED from unmerged branches because the job runs them and neither is on main: from 803c8bb3
+  (marcus-wolfe 767f74d4): `backend/scripts/sync-jiffy-costs.ts` (+test, fixture), `reprice-catalog-variants.ts`,
+  `backend/shared/jiffy-catalog.ts`, `variant-pricing.ts` (+test), `backend/services/variant-cost-resolver.ts`,
+  the `blank_variant_costs` migration (already applied live 9/22); from 3b5d2abc (zero-nine itp-blanks-jiffy):
+  `backend/scripts/jiffy-capture.ts`, `seed-blanks.ts`, `backend/data/jiffy-blank-costs.json`,
+  `backend/shared/blank-line.ts`, `blank-pricing.ts` (+test). Byte-identical so a later merge of either branch is clean.
+  Not taken: the storefront/admin UI half of 803c8bb3 (conflicts with main in ProductPage/Cart/Checkout).
+
+### Work log (append-only)
+- 2026-10-12 (vinny-carbone): neither dependency was on main. Took the backend scripts only; wrote the worker job
+  (monthly claim row in admin_settings, 4 steps as child processes, dependency skipping), negative-margin check, and
+  capture diff (>5% move, dropped size/colour). Reporting = admin bell + email + log; clean run silent.
+  30 new tests, full vitest 2255/2255, backend tsc clean apart from pre-existing rate-limits.ts junction errors.

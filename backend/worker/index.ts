@@ -6,6 +6,7 @@ import { startTryOnRetentionSweep } from './tryon-retention-sweep.js'
 import { startMrsImagineDaily } from './mrs-imagine-daily.js'
 import { startStepFlowStallSweep } from './step-flow-stall-sweep.js'
 import { startDeliveryTrackingSweep } from './delivery-tracking-sweep.js'
+import { startJiffyCostSync } from './jiffy-cost-sync.js'
 
 // Process-level crash handlers. Node 20 defaults to
 // --unhandled-rejections=throw, so ANY unhandled promise rejection anywhere in
@@ -58,5 +59,9 @@ startStepFlowStallSweep()
 // SHIPPO_API_TOKEN; logs and stays dark without it. See
 // backend/worker/delivery-tracking-sweep.ts.
 startDeliveryTrackingSweep()
+// Monthly: Jiffy blank-cost sync, variant reprice, blank-line reseed, then a
+// negative-margin + cost-move report. See backend/worker/jiffy-cost-sync.ts and
+// docs/BLANK_COST_SYNC.md.
+startJiffyCostSync()
 
 console.log('Worker is running. Press Ctrl+C to stop.')
