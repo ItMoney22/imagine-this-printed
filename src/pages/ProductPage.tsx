@@ -26,7 +26,7 @@ import NamePrintPanel from '../components/NamePrintPanel'
 import PetOrnamentPanel from '../components/PetOrnamentPanel'
 import { parsePetOrnament, sanitizePetValues } from '../../backend/shared/pet-ornament'
 import { parseNamePrint, sanitizeNameValues } from '../../backend/shared/name-print'
-import { canonicalCategoryOf, resolveProductAddons, addonsUnitTotal, getGalleryImages, offersDigitalDownload, isBlankProduct, unitBasePrice, startingPrice, hasPriceRange, metalSizePrice, productKindOf, sizeChoicesFor, listingOptionSets, colorChoicesFor, defaultSizeFor, sizePriceDelta, formatPriceDelta, placementChoicesFor, defaultPrintLocation, printLocationLabel } from '../lib/product-kind'
+import { canonicalCategoryOf, resolveProductAddons, addonsUnitTotal, getGalleryImages, offersDigitalDownload, isBlankProduct, startingPrice, hasPriceRange, metalSizePrice, productKindOf, sizeChoicesFor, listingOptionSets, colorChoicesFor, defaultSizeFor, sizePriceDelta, linkedSizeFor, sizedUnitPrice, formatPriceDelta, placementChoicesFor, defaultPrintLocation, printLocationLabel } from '../lib/product-kind'
 import { isYouthSize, YOUTH_SIZE_DISCOUNT_DOLLARS } from '../../backend/shared/catalog-capability'
 import { DEFAULT_GARMENT_TIER_ID, garmentTierUpcharge, garmentTiersFor } from '../lib/garment-tiers'
 import { PRODUCT_IMAGE_FALLBACK, showProductImageFallback } from '../lib/product-image-fallback'
@@ -181,10 +181,7 @@ const ProductPage: React.FC = () => {
           // "Print Placement - required" with no default emptied the cart on
           // f09a7d64). Garment sizes are never guessed.
           // A ?size= that isn't one of this listing's sizes is ignored.
-          const linkedSize = sizeParam
-            ? sizeChoicesFor(mappedProduct).find(sz => sz.toLowerCase() === sizeParam.trim().toLowerCase())
-            : undefined
-          setSelectedSize(linkedSize ?? defaultSizeFor(mappedProduct))
+          setSelectedSize(linkedSizeFor(mappedProduct, sizeParam) ?? defaultSizeFor(mappedProduct))
           const openingColors = colorChoicesFor(mappedProduct)
           setSelectedColor(openingColors.length === 1 ? openingColors[0] : '')
           setSelectedPrintLocation(defaultPrintLocation(mappedProduct) ?? '')
@@ -262,15 +259,24 @@ const ProductPage: React.FC = () => {
     // Product JSON-LD. For bot user-agents the server already injected a block
     // built from the raw DB row (api/_seo/bot-meta.mjs) — that one is richer
     // than anything the SPA can produce, so it is left alone while it still
-    // describes THIS url. It only goes stale on a client-side navigation to a
-    // different product, and only then do we swap in a client-built block.
+    // describes THIS url (same product AND same ?size= offer). It only goes
+    // stale on a client-side navigation, and only then do we swap in a
+    // client-built block.
+    //
+    // A ?size= feed link (/product/<slug>?size=2XL) carries ONE Offer at that
+    // size's price, the size on the Product and the ?size= url on the Offer,
+    // so Merchant Center reads the price the feed listed. The bot block is
+    // built by the same sizedUnitPrice (api/_seo/structured-data.mjs). No
+    // ?size=, or one the listing doesn't sell: the base price, as before.
+    const ldSize = linkedSizeFor(product, sizeParam)
     // Every block either side writes carries data-itp-jsonld, so this never
     // touches JSON-LD emitted by anything else on the page.
     const existing = document.querySelector('script[type="application/ld+json"][data-itp-jsonld]')
     let existingMatches = false
     if (existing?.textContent) {
       try {
-        existingMatches = String(JSON.parse(existing.textContent)['@id'] || '').startsWith(canonicalUrl)
+        const block = JSON.parse(existing.textContent)
+        existingMatches = String(block['@id'] || '').startsWith(canonicalUrl) && (block.size ?? undefined) === ldSize
       } catch {
         existingMatches = false
       }
@@ -290,11 +296,12 @@ const ProductPage: React.FC = () => {
         brand: { '@type': 'Brand', name: 'Imagine This Printed' }
       }
       if (product.category) ld.category = product.category
-      const ldPrice = startingPrice(product)
+      if (ldSize) ld.size = ldSize
+      const ldPrice = ldSize ? sizedUnitPrice(product, ldSize) : startingPrice(product)
       if (Number.isFinite(ldPrice) && ldPrice > 0) {
         ld.offers = {
           '@type': 'Offer',
-          url: canonicalUrl,
+          url: ldSize ? `${canonicalUrl}?size=${encodeURIComponent(ldSize)}` : canonicalUrl,
           price: ldPrice.toFixed(2),
           priceCurrency: 'USD',
           availability: product.inStock === false ? 'https://schema.org/OutOfStock' : 'https://schema.org/InStock',
@@ -312,7 +319,7 @@ const ProductPage: React.FC = () => {
       document.title = prevTitle
       if (metaDesc && prevDesc) metaDesc.content = prevDesc
     }
-  }, [product])
+  }, [product, sizeParam])
 
   // Track product view for recommendations
   useEffect(() => {
@@ -461,12 +468,12 @@ const ProductPage: React.FC = () => {
   // the panel size (4x6 $8.95 / 8x10 $16.95), shared with the cart/checkout
   // and the server's pricing engine so the number can't change on the way
   // to the receipt. Everything else is products.price.
-  const unitPrice = unitBasePrice(product, selectedSize)
   const priceIsFrom = productKind === 'metal' && !selectedSize && hasPriceRange(product)
-  // What one unit of the picked size costs: a 2XL tee's +$2.50 and a youth
-  // size's -$3.00 are in the headline, not only on the size chip. Display
-  // only; the same rails checkout charges (order-pricing.ts, floored at 0).
-  const sizedUnitPrice = selectedSize ? Math.max(0, unitPrice + sizePriceDelta(product, selectedSize)) : unitPrice
+  // What one unit of the picked size costs: that base plus a 2XL tee's +$2.50
+  // or a youth size's -$3.00, in the headline, not only on the size chip.
+  // Display only; the same rails checkout charges (order-pricing.ts, floored
+  // at 0). The Product JSON-LD offer reads the same function.
+  const sizedPrice = sizedUnitPrice(product, selectedSize)
   const toggleAddon = (addon: { id: string; name: string; price: number }) => {
     setSelectedAddons(prev =>
       prev.some(a => a.id === addon.id)
@@ -762,7 +769,7 @@ const ProductPage: React.FC = () => {
             ) : (
               <p className="font-display text-3xl text-text">
                 {priceIsFrom && <span className="text-base font-body text-muted mr-1.5">from</span>}
-                ${sizedUnitPrice.toFixed(2)}
+                ${sizedPrice.toFixed(2)}
               </p>
             )}
             {(() => {
@@ -1086,8 +1093,8 @@ const ProductPage: React.FC = () => {
                 </div>
                 {addonsTotal > 0 && (
                   <p className="text-sm text-muted mt-2">
-                    Item total: <span className="font-bold text-text">${(sizedUnitPrice + addonsTotal).toFixed(2)}</span>
-                    <span className="text-xs"> (base ${sizedUnitPrice.toFixed(2)} + add-ons ${addonsTotal.toFixed(2)})</span>
+                    Item total: <span className="font-bold text-text">${(sizedPrice + addonsTotal).toFixed(2)}</span>
+                    <span className="text-xs"> (base ${sizedPrice.toFixed(2)} + add-ons ${addonsTotal.toFixed(2)})</span>
                   </p>
                 )}
               </div>

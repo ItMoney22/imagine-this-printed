@@ -29,6 +29,8 @@ import {
   transferSizeChoicesFor,
   defaultSizeFor,
   sizePriceDelta,
+  linkedSizeFor,
+  sizedUnitPrice,
   formatPriceDelta,
   placementChoicesFor,
   defaultPrintLocation,
@@ -358,6 +360,41 @@ describe('unitBasePrice / startingPrice — metal prints', () => {
     const single = p({ category: 'metal-art', price: 16.95, sizes: ['8x10'] })
     expect(metalSizeOptions(single)).toEqual(['8x10'])
     expect(hasPriceRange(single)).toBe(false)
+  })
+})
+
+describe('linkedSizeFor / sizedUnitPrice — a ?size= feed link lands on its own price', () => {
+  const tee = p({ category: 'shirts', price: 25, sizes: [], metadata: {} })
+  const metal = p({ category: 'metal-art', price: 65, sizes: ['4x6', '8x10'], metadata: {} })
+
+  it('matches a listed size case-insensitively and spells it the way the listing does', () => {
+    expect(linkedSizeFor(tee, '2xl')).toBe('2XL')
+    expect(linkedSizeFor(tee, ' 2XL ')).toBe('2XL')
+    expect(linkedSizeFor(metal, '8X10')).toBe('8x10')
+  })
+
+  it('ignores a size the listing does not offer, and an empty param', () => {
+    expect(linkedSizeFor(tee, 'ZZZ')).toBeUndefined()
+    expect(linkedSizeFor(tee, '')).toBeUndefined()
+    expect(linkedSizeFor(tee, null)).toBeUndefined()
+    expect(linkedSizeFor(p({ category: 'shirts', price: 25, sizes: ['S', 'M', 'L', 'XL'] }), '2XL')).toBeUndefined()
+  })
+
+  it('prices the tee size the way the headline and checkout do', () => {
+    expect(sizedUnitPrice(tee, '2XL')).toBe(27.5)
+    expect(sizedUnitPrice(tee, '4XL')).toBe(28.25)
+    expect(sizedUnitPrice(tee, 'M')).toBe(25)
+    expect(sizedUnitPrice(tee, 'YM')).toBe(22)
+    expect(sizedUnitPrice(tee)).toBe(25)
+  })
+
+  it('prices a metal panel from the table, not the column', () => {
+    expect(sizedUnitPrice(metal, '8x10')).toBe(16.95)
+    expect(sizedUnitPrice(metal)).toBe(startingPrice(metal))
+  })
+
+  it('never goes below zero', () => {
+    expect(sizedUnitPrice(p({ category: 'shirts', price: 2, sizes: [], metadata: {} }), 'YM')).toBe(0)
   })
 })
 

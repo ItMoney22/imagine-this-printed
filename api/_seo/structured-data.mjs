@@ -14,6 +14,10 @@
 // Directories under api/ that start with "_" are not routed by Vercel, so this
 // file ships as a bundled dependency of the function, not as an endpoint.
 
+// The product page's own size-price rule, bundled from src/lib/product-kind.ts
+// (scripts/seo/build-sized-offer.mjs) — never a second copy of it.
+import { linkedSizeFor, sizedUnitPrice } from './sized-offer.gen.mjs'
+
 export const SITE_NAME = 'Imagine This Printed'
 export const SITE_URL = 'https://www.imaginethisprinted.com'
 // public/logo.png does not exist — the previous fallback pointed at a 404.
@@ -85,13 +89,46 @@ export function availabilityFor(product = {}) {
 }
 
 /**
+ * A raw products row as the product page sees it (ProductPage's mappedProduct:
+ * a null category reads as shirts, sizes fall back to metadata.sizes), so the
+ * size rules answer here exactly what they answer on the page.
+ */
+function pageViewOf(product = {}) {
+  return {
+    price: product.price || 0,
+    category: product.category || 'shirts',
+    metadata: product.metadata || {},
+    sizes: product.sizes || product.metadata?.sizes || []
+  }
+}
+
+/**
+ * `{ size, price }` when a ?size= value names one of this listing's sizes
+ * (2XL on a $25 tee -> { size: '2XL', price: 27.5 }), else null. The price is
+ * the headline the page shows for that size, which is what the product feed
+ * listed for the /product/<slug>?size=<size> link.
+ */
+export function sizedOfferFor(product, sizeParam) {
+  const view = pageViewOf(product)
+  const size = linkedSizeFor(view, typeof sizeParam === 'string' ? sizeParam : null)
+  return size ? { size, price: sizedUnitPrice(view, size) } : null
+}
+
+/**
  * Product schema. `offers` is omitted entirely when the row has no usable
  * price — an invented "0.00" offer is a lie Google will act on, and no offer
  * simply makes the page ineligible for a price-carrying rich result.
+ *
+ * `size` is the request's ?size=. When it names one of the listing's sizes the
+ * block carries ONE Offer at that size's price, its url the ?size= link, and
+ * the size on the Product (schema.org `size`, a Merchant Center attribute) —
+ * the same block src/pages/ProductPage.tsx builds for that url. Absent or not
+ * a size this listing sells: the base products.price offer, as before.
  */
-export function buildProductJsonLd(product, { canonical, description, siteUrl = SITE_URL } = {}) {
+export function buildProductJsonLd(product, { canonical, description, siteUrl = SITE_URL, size } = {}) {
   const url = canonical || absolute(`/product/${product.slug || product.id}`, siteUrl)
-  const price = Number(product.price)
+  const sized = sizedOfferFor(product, size)
+  const price = sized ? sized.price : Number(product.price)
   const ld = {
     '@context': 'https://schema.org',
     '@type': 'Product',
@@ -104,10 +141,11 @@ export function buildProductJsonLd(product, { canonical, description, siteUrl = 
     brand: { '@type': 'Brand', name: SITE_NAME }
   }
   if (product.category) ld.category = String(product.category)
+  if (sized) ld.size = sized.size
   if (Number.isFinite(price) && price > 0) {
     ld.offers = {
       '@type': 'Offer',
-      url,
+      url: sized ? `${url}?size=${encodeURIComponent(sized.size)}` : url,
       price: price.toFixed(2),
       priceCurrency: 'USD',
       availability: availabilityFor(product),

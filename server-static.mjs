@@ -96,7 +96,9 @@ app.get("*", async (req, res, next) => {
     const head = await resolveHeadForPath(req.path, {
       supabaseUrl: SUPABASE_URL,
       anonKey: SUPABASE_ANON_KEY,
-      siteUrl: SITE_URL
+      siteUrl: SITE_URL,
+      // A product-feed variant link (?size=2XL) prices the JSON-LD offer at that size.
+      size: req.query.size
     });
     if (!head) return next();
     const shell = await fs.promises.readFile(path.join(dist, "index.html"), "utf8");

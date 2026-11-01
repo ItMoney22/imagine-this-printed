@@ -60,6 +60,29 @@ describe('resolveHeadForPath', () => {
     expect(head).toContain('<meta property="og:type" content="product" />')
   })
 
+  it('prices the Product offer at the ?size= the link names', async () => {
+    const head = await resolveHeadForPath('/product/galaxy-cat-tee', { ...CFG, size: '2XL' })
+    const [product] = jsonLdBlocks(head)
+    expect(product.offers.price).toBe('27.00')
+    expect(product.offers.url).toBe(`${SITE_URL}/product/galaxy-cat-tee?size=2XL`)
+    expect(product.size).toBe('2XL')
+    expect(head).toContain('<meta property="product:price:amount" content="27.00" />')
+    // The canonical stays the product page itself.
+    expect(head).toContain(`<link rel="canonical" href="${SITE_URL}/product/galaxy-cat-tee" />`)
+    // The sizes column is read, since that is what the size is checked against.
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/select=[^&]*\bsizes\b/)
+  })
+
+  it('keeps the base price for no ?size=, an unknown one, and reads the first of a repeated one', async () => {
+    for (const size of [undefined, 'ZZZ']) {
+      const [product] = jsonLdBlocks(await resolveHeadForPath('/product/galaxy-cat-tee', { ...CFG, size }))
+      expect(product.offers.price).toBe('24.50')
+      expect(product.size).toBeUndefined()
+    }
+    const [repeated] = jsonLdBlocks(await resolveHeadForPath('/product/galaxy-cat-tee', { ...CFG, size: ['2XL', 'M'] }))
+    expect(repeated.offers.price).toBe('27.00')
+  })
+
   it('renders CollectionPage + BreadcrumbList for a category url', async () => {
     const head = await resolveHeadForPath('/catalog/shirts', CFG)
     const blocks = jsonLdBlocks(head)
@@ -163,5 +186,16 @@ describe('resolveHeadForPath', () => {
     const head = await resolveHeadForPath('/product/galaxy-cat-tee', CFG)
     expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(jsonLdBlocks(head)[0]['@type']).toBe('Product')
+    // The retry still reads sizes, or a ?size= could not be checked against the listing.
+    expect(String(fetchMock.mock.calls[1][0])).toMatch(/select=[^&]*\bsizes\b/)
+  })
+
+  it('checks ?size= against the sizes column on the minimal retry too', async () => {
+    fetchMock
+      .mockResolvedValueOnce({ ok: false, status: 400, text: async () => 'column products.in_stock does not exist' })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => [{ ...PRODUCT_ROW, sizes: ['S', 'M', 'L', 'XL'] }], text: async () => '' })
+    const [product] = jsonLdBlocks(await resolveHeadForPath('/product/galaxy-cat-tee', { ...CFG, size: '2XL' }))
+    expect(product.offers.price).toBe('24.50')
+    expect(product.size).toBeUndefined()
   })
 })

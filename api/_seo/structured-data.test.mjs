@@ -7,6 +7,7 @@ import {
   SITE_URL,
   availabilityFor,
   buildProductJsonLd,
+  sizedOfferFor,
   buildBreadcrumbJsonLd,
   buildOrganizationJsonLd,
   buildCollectionPageJsonLd,
@@ -86,6 +87,57 @@ describe('buildProductJsonLd', () => {
   it('falls back to the logo when a product has no images', () => {
     const ld = parseRendered(buildProductJsonLd({ ...baseProduct, images: [] }, { canonical: `${SITE_URL}/product/x` }))
     expect(ld.image).toEqual([`${SITE_URL}/itp-logo-v3.png`])
+  })
+})
+
+describe('buildProductJsonLd — a ?size= feed link carries that size price', () => {
+  const canonical = `${SITE_URL}/product/roar-to-the-skies-lion-tee`
+  // The raw row as bot-meta reads it: an empty sizes column, like the live tees.
+  const lionTee = { ...baseProduct, slug: 'roar-to-the-skies-lion-tee', price: 25, sizes: [], metadata: {} }
+
+  it('prices the 2XL offer at $27.50, with the size and the ?size= link', () => {
+    const ld = parseRendered(buildProductJsonLd(lionTee, { canonical, size: '2XL' }))
+    expect(ld.offers.price).toBe('27.50')
+    expect(ld.offers.url).toBe(`${canonical}?size=2XL`)
+    expect(ld.size).toBe('2XL')
+    // One Offer, not a list: Merchant Center reads the price of the variant the link names.
+    expect(Array.isArray(ld.offers)).toBe(false)
+    // The Product stays the page; only the offer follows the size.
+    expect(ld.url).toBe(canonical)
+    expect(ld['@id']).toBe(`${canonical}#product`)
+  })
+
+  it('prices 4XL and youth sizes the way the headline does', () => {
+    expect(parseRendered(buildProductJsonLd(lionTee, { canonical, size: '4xl' })).offers.price).toBe('28.25')
+    const youth = parseRendered(buildProductJsonLd(lionTee, { canonical, size: 'YM' }))
+    expect(youth.offers.price).toBe('22.00')
+    expect(youth.size).toBe('YM')
+  })
+
+  it('keeps the base $25.00 offer when there is no ?size= or it names no listed size', () => {
+    for (const size of [undefined, '', 'ZZZ', ['2XL']]) {
+      const ld = parseRendered(buildProductJsonLd(lionTee, { canonical, size }))
+      expect(ld.offers.price).toBe('25.00')
+      expect(ld.offers.url).toBe(canonical)
+      expect(ld.size).toBeUndefined()
+    }
+  })
+
+  it('checks the size against the listing: a tee cut at XL has no 2XL offer', () => {
+    const cut = { ...lionTee, sizes: ['S', 'M', 'L', 'XL'] }
+    expect(sizedOfferFor(cut, '2XL')).toBeNull()
+    expect(parseRendered(buildProductJsonLd(cut, { canonical, size: '2XL' })).offers.price).toBe('25.00')
+  })
+
+  it('reads a null category the way the page does (shirts)', () => {
+    expect(sizedOfferFor({ ...lionTee, category: null }, '2XL')).toEqual({ size: '2XL', price: 27.5 })
+  })
+
+  it('prices a metal panel size from the panel table', () => {
+    const metal = { ...baseProduct, category: 'metal-art', price: 65, sizes: ['4x6', '8x10'], metadata: {} }
+    const ld = parseRendered(buildProductJsonLd(metal, { canonical, size: '8x10' }))
+    expect(ld.offers.price).toBe('16.95')
+    expect(ld.size).toBe('8x10')
   })
 })
 
