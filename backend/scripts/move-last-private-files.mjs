@@ -20,7 +20,7 @@
 //   product_assets.url (print-ready) a one-year private link: ~20 readers use it as a plain URL.
 //                                   The public cannot read these rows (migration 20261104190000).
 //   products.images, social_outbox.media_urls   the print file is removed
-//   products.metadata               print_upscale gets gs://, print_artwork a link
+//   products.metadata               print_upscale and print_artwork get gs:// (task cca4a8a3)
 //
 // product_assets writes fire auto_sync_product_images, which rebuilds products.images from the asset
 // rows. So print-ready rows are rewritten in ONE transaction that puts each product's gallery back
@@ -160,7 +160,7 @@ async function rewritePrintReady(db, moved, before) {
       await db.query('update products set images = $2::text[], metadata = $3::jsonb where id = $1', [
         p.id,
         withoutMoved(p.images, PUBLIC_BUCKET, moved),
-        JSON.stringify(rewriteProductMetadata(p.metadata, PUBLIC_BUCKET, moved, ref, (x) => links.get(x))),
+        JSON.stringify(rewriteProductMetadata(p.metadata, PUBLIC_BUCKET, moved, ref)),
       ])
     }
     for (const o of outbox) {

@@ -12,6 +12,7 @@
 // primary product shot's `mockup_flat_lay` / `mockup_ghost_mannequin` slot —
 // no worker changes needed for Track B.
 import { supabase } from '../../lib/supabase.js'
+import { linkForStoredFile } from '../private-files.js'
 import {
   assertOffered,
   getGarment,
@@ -327,9 +328,14 @@ export function productPrintsOnBack(product: { metadata?: any; print_locations?:
   return meta.print_placement === 'front-back' || meta.print_placement === 'back-only'
 }
 
-/** The artwork that prints on the back, when one has been tagged. */
-export function backArtworkUrl(product: { metadata?: any }): string | null {
-  return product.metadata?.print_artwork?.back_image || null
+/**
+ * A link to the artwork that prints on the back, when one has been tagged. A
+ * press file is stored as a gs:// reference (task cca4a8a3), which a renderer
+ * cannot open, so it is signed here. Null when nothing is tagged or it cannot
+ * be signed.
+ */
+export async function backArtworkUrl(product: { metadata?: any }): Promise<string | null> {
+  return linkForStoredFile(product.metadata?.print_artwork?.back_image)
 }
 
 /**
@@ -483,6 +489,13 @@ async function queueMockupJob(
     mockupRole = undefined
   }
 
+  // A back shot with tagged artwork must carry it. With no design_url the
+  // worker renders the FRONT design on the back, so a link that cannot be made
+  // stops the shot instead.
+  const backTagged = key === 'back' && !!meta.print_artwork?.back_image
+  const backDesignUrl = backTagged ? await backArtworkUrl(product) : null
+  if (backTagged && !backDesignUrl) throw new Error('Could not open the back artwork, so the back shot was not started')
+
   // Pre-claimed as 'running' at insert (Track B, 2026-09-02) — exactly the
   // `replicate_image_v2` pattern in routes/admin/ai-products.ts. Production
   // Render worker only ever picks up 'queued' rows, so this keeps it from
@@ -509,7 +522,7 @@ async function queueMockupJob(
         ...(key === 'back'
           ? {
               printPlacement: 'back-only',
-              ...(backArtworkUrl(product) ? { design_url: backArtworkUrl(product) } : {}),
+              ...(backDesignUrl ? { design_url: backDesignUrl } : {}),
             }
           : {}),
         stepKey: key,

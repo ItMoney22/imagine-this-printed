@@ -154,6 +154,12 @@ vi.mock('./details-card.js', () => ({
 // calls above are — a real ai-jobs-worker.js import would pull in Replicate/
 // GCS/etc. calls this test file never wants to make.
 const processMockupJob = vi.fn()
+// A stored print file is signed per read (task cca4a8a3).
+const signObjectInBucket = vi.fn(async (_bucket: string, path: string) => `https://signed.test/${path}?Signature=fresh`)
+vi.mock('../google-cloud-storage.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../google-cloud-storage.js')>()),
+  signObjectInBucket: (...args: any[]) => (signObjectInBucket as any)(...args),
+}))
 vi.mock('../../worker/ai-jobs-worker.js', () => ({ processMockupJob: (...args: any[]) => processMockupJob(...args) }))
 
 const {
@@ -1608,15 +1614,57 @@ describe('back view for two-sided products', () => {
 })
 
 describe('productPrintsOnBack / backArtworkUrl', () => {
-  it('reads the tagged back artwork', () => {
-    expect(backArtworkUrl({ metadata: { print_artwork: { back_image: 'https://cdn/b.png' } } })).toBe(
+  const BACK_REF = 'gs://imagine-this-printed-products/print-ready/p1/back.png'
+
+  it('reads the tagged back artwork', async () => {
+    await expect(backArtworkUrl({ metadata: { print_artwork: { back_image: 'https://cdn/b.png' } } })).resolves.toBe(
       'https://cdn/b.png'
     )
   })
 
-  it('returns null when nothing is tagged, so the shot falls back to the product design', () => {
-    expect(backArtworkUrl({ metadata: {} })).toBeNull()
-    expect(backArtworkUrl({})).toBeNull()
+  it('signs a stored press file, because a renderer cannot open gs://', async () => {
+    await expect(backArtworkUrl({ metadata: { print_artwork: { back_image: BACK_REF } } })).resolves.toBe(
+      'https://signed.test/print-ready/p1/back.png?Signature=fresh'
+    )
+  })
+
+  it('returns null when nothing is tagged, so the shot falls back to the product design', async () => {
+    await expect(backArtworkUrl({ metadata: {} })).resolves.toBeNull()
+    await expect(backArtworkUrl({})).resolves.toBeNull()
+  })
+
+  it('counts a stored reference as a back print', () => {
+    expect(productPrintsOnBack({ metadata: { print_artwork: { back_image: BACK_REF } }, print_locations: ['front_image'] })).toBe(true)
+  })
+
+  function seedBackShot(backImage: string) {
+    seedProduct({
+      metadata: {
+        print_artwork: { back_image: backImage },
+        step_flow: {
+          version: 1, idea: '', brief: null, garment: 'tshirt', colors: { primary: 'black', extras: [] },
+          shots: { back: { jobId: 'old-job', assetId: 'old-asset', url: 'https://cdn/old-back.png', approved: true, status: 'done' } },
+          approvals: {},
+        },
+      },
+    })
+  }
+
+  it('renders the back shot from a fresh link, never the stored reference', async () => {
+    seedBackShot(BACK_REF)
+    const { job } = await redoShot('p1', 'user-1', 'back')
+    const { input } = db.ai_jobs.find((j) => j.id === job.id)!
+    expect(input.design_url).toBe('https://signed.test/print-ready/p1/back.png?Signature=fresh')
+    expect(JSON.stringify(input)).not.toContain('gs://')
+  })
+
+  // Without design_url the worker renders the FRONT design on the back, which
+  // looks plausible and is wrong. A failed signature has to be a failed shot.
+  it('fails the back shot when the stored press file cannot be signed', async () => {
+    seedBackShot(BACK_REF)
+    signObjectInBucket.mockRejectedValueOnce(new Error('signing is down'))
+    await expect(redoShot('p1', 'user-1', 'back')).rejects.toThrow(/back artwork/i)
+    expect(db.ai_jobs.filter((j) => j.input?.stepKey === 'back')).toHaveLength(0)
   })
 
   it('does not claim a back print for a plain product', () => {

@@ -43,12 +43,12 @@ export function rewriteAttachments(attachments, publicBucket, moved, toValue) {
 }
 
 /**
- * products.metadata with moved print files rewritten. The print_upscale record is
- * a note, so it gets a gs:// reference (`toRef`). print_artwork is read as a plain
- * URL, so it gets a link (`toLink`). Anything else is left alone and is caught by
- * the scan that runs before any delete.
+ * products.metadata with moved print files rewritten to gs:// references (`toRef`):
+ * the column is public on an active product, and readers sign these (task
+ * cca4a8a3). Anything else is left alone and is caught by the scan that runs
+ * before any delete.
  */
-export function rewriteProductMetadata(metadata, publicBucket, moved, toRef, toLink) {
+export function rewriteProductMetadata(metadata, publicBucket, moved, toRef) {
   if (!metadata || typeof metadata !== 'object') return metadata
   const next = { ...metadata }
   const results = metadata.print_upscale?.results
@@ -66,9 +66,66 @@ export function rewriteProductMetadata(metadata, publicBucket, moved, toRef, toL
     const swapped = { ...artwork }
     for (const key of ['front_image', 'back_image']) {
       const path = publicPathOf(artwork[key], publicBucket)
-      if (path !== null && moved.has(path)) swapped[key] = toLink(path)
+      if (path !== null && moved.has(path)) swapped[key] = toRef(path)
     }
     next.print_artwork = swapped
   }
   return next
+}
+
+/**
+ * Does this value still need the public copy of a file? Looks for the bare object
+ * path, because product_assets.path and metadata.gcs_path hold it with no bucket.
+ * The private reference that replaced the file does not count.
+ */
+export function namesPublicFile(value, path, privateBucket) {
+  return JSON.stringify(value).split(`gs://${privateBucket}/${path}`).join('').includes(path)
+}
+
+/**
+ * products.metadata with the links in print_artwork and print_upscale turned into
+ * gs:// references (task cca4a8a3). Returns the new metadata and `moves`: the
+ * public files that must go private for their reference to mean anything, since
+ * a reference to a public file only tells a reader where to look.
+ *
+ *   press files, anywhere        reference into the private bucket
+ *   sources (originals, from)    moved, unless `shared` says something else needs
+ *                                the public file: then it keeps its bucket
+ *   front_image / back_image in  left alone: readers show these as gallery pictures
+ *   the public bucket
+ */
+export function artworkRefs(metadata, publicBucket, privateBucket, shared) {
+  const moves = new Set()
+  const pressRef = (value) => {
+    const path = publicPathOf(value, privateBucket)
+    return path === null ? value : `gs://${privateBucket}/${path}`
+  }
+  const sourceRef = (value) => {
+    const path = publicPathOf(value, publicBucket)
+    if (path === null) return pressRef(value)
+    if (shared.has(path)) return `gs://${publicBucket}/${path}`
+    moves.add(path)
+    return `gs://${privateBucket}/${path}`
+  }
+  const next = { ...metadata }
+  const artwork = metadata?.print_artwork
+  if (artwork && typeof artwork === 'object') {
+    next.print_artwork = { ...artwork }
+    for (const key of ['front_image', 'back_image']) {
+      if (key in artwork) next.print_artwork[key] = pressRef(artwork[key])
+    }
+    if (artwork.originals && typeof artwork.originals === 'object') {
+      next.print_artwork.originals = Object.fromEntries(
+        Object.entries(artwork.originals).map(([key, value]) => [key, sourceRef(value)])
+      )
+    }
+  }
+  const results = metadata?.print_upscale?.results
+  if (Array.isArray(results)) {
+    next.print_upscale = {
+      ...metadata.print_upscale,
+      results: results.map((r) => ({ ...r, from: sourceRef(r?.from), to: pressRef(r?.to) })),
+    }
+  }
+  return { metadata: next, moves: [...moves] }
 }

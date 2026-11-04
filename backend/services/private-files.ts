@@ -45,6 +45,31 @@ export function isPrivateRef(value: unknown): value is string {
   return privateRefPath(value) !== null
 }
 
+/**
+ * A storage link as a `gs://` reference to the same object, signature dropped.
+ * It names the bucket the file is really in, so a file in the public bucket is
+ * never made to look private. Anything else comes back unchanged. For values in
+ * products.metadata, which the public reads once a product is active (task
+ * cca4a8a3): a link there is a working link to the file.
+ */
+export function refForStoredLink<T>(value: T): T | string {
+  if (typeof value !== 'string') return value
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    return value
+  }
+  if (url.hostname !== 'storage.googleapis.com') return value
+  const match = url.pathname.match(/^\/([^/]+)\/(.+)$/)
+  if (!match) return value
+  try {
+    return `gs://${match[1]}/${decodeURIComponent(match[2])}`
+  } catch {
+    return value
+  }
+}
+
 /** Save a file to the private bucket; returns its reference for the DB. */
 export async function storePrivateFile(buffer: Buffer, path: string, contentType: string): Promise<string> {
   await uploadBufferToBucket(PRIVATE_FILES_BUCKET, buffer, path, contentType)

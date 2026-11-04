@@ -13,6 +13,7 @@ import {
   isPrivateRef,
   linkForStoredFile,
   privateRefPath,
+  refForStoredLink,
   storePrivateDataUrl,
   storePrivateFile,
   withAttachmentLinks,
@@ -24,6 +25,41 @@ const PATH = 'users/inbound/email-attachments/a-0-x.png'
 beforeEach(() => {
   upload.mockReset().mockResolvedValue(PATH)
   sign.mockReset().mockResolvedValue('https://signed.example/x')
+})
+
+describe('refForStoredLink', () => {
+  const G = 'https://storage.googleapis.com'
+
+  it('turns a signed link into the private bucket into a reference', () => {
+    expect(refForStoredLink(`${G}/${PRIVATE_FILES_BUCKET}/print-ready/p1/a.png?GoogleAccessId=x&Signature=y`)).toBe(
+      `gs://${PRIVATE_FILES_BUCKET}/print-ready/p1/a.png`
+    )
+  })
+
+  it('names the bucket the file is really in, so a public source is never dressed up as private', () => {
+    expect(refForStoredLink(`${G}/imagine-this-printed-main/products/a.png?Signature=y`)).toBe(
+      'gs://imagine-this-printed-main/products/a.png'
+    )
+  })
+
+  it('decodes the path, so the reference names the real object', () => {
+    expect(refForStoredLink(`${G}/${PRIVATE_FILES_BUCKET}/print-ready/my%20art.png?Signature=y`)).toBe(
+      `gs://${PRIVATE_FILES_BUCKET}/print-ready/my art.png`
+    )
+  })
+
+  it('leaves everything that is not a storage link alone', () => {
+    const ref = `gs://${PRIVATE_FILES_BUCKET}/print-ready/a.png`
+    expect(refForStoredLink(ref)).toBe(ref)
+    expect(refForStoredLink('https://api.example.test/api/media/a.png')).toBe('https://api.example.test/api/media/a.png')
+    expect(refForStoredLink('not a url')).toBe('not a url')
+    expect(refForStoredLink(null)).toBeNull()
+    expect(refForStoredLink(undefined)).toBeUndefined()
+  })
+
+  it('leaves a bucket root alone: there is no object to name', () => {
+    expect(refForStoredLink(`${G}/${PRIVATE_FILES_BUCKET}`)).toBe(`${G}/${PRIVATE_FILES_BUCKET}`)
+  })
 })
 
 describe('references', () => {
