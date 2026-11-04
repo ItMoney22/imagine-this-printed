@@ -36,6 +36,39 @@ Decisions:
   unchanged, --photo --apply = print_file_path + stamp, /queue = the line with 4 petOrnamentParts (all 200), cursor
   unmoved, POST /status printing = cleared; test order deleted.
 
+## Current request (2026-11-04) — sign print_artwork on read (task cca4a8a3, iahhm)
+
+Follow-up of 4c100f9f. products.metadata is public on an active product, so a link stored there is a working link to
+the file. Press files now go in as gs:// references and are signed per read. Built on Pluto's unshipped 4996e11
+(fast-forward), so this ships with or after SHIP da5c4ebd.
+
+Decisions:
+- The signing route sits on team-plate (requireAuth + requireAdmin), never the step flow router: that one is also
+  mounted for customers, and requireStudioAccess skips the admin check on that lane.
+- A back shot whose art cannot be signed fails. With no design_url the worker renders the FRONT on the back.
+- Sources (originals, print_upscale.from) that nothing else needs move private: a reference to a public file protects
+  nothing. Folgers' source stays public because metadata.gcs_path uses it; only its signature goes.
+- The card named the AdminDashboard form, but openEditProductModal has no caller. Edit opens AdminProductEditModal,
+  which never reads print_artwork, and create only writes fresh public uploads. So that file is unchanged.
+- src/lib/api.ts:764 on the card is a comment; MockupStep and productPrintsOnBack only test truthiness.
+- Converting the rows waits for the ship: live code cannot sign gs://. print-artwork-to-refs.mjs does it after live.
+
+### File shortlist (approved scope — 2026-11-04 print_artwork)
+- `backend/services/private-files.ts` (+ test): refForStoredLink
+- `backend/routes/admin/ai-products-step-flow.ts` (+ test): adopt writes refs; ensureBackArtworkAsset opens them
+- `backend/services/step-flow/shots.ts` (+ test): backArtworkUrl signs; back shot fails rather than render the front
+- `backend/routes/team-plate.ts` (+ `team-plate.print-artwork.test.ts`, new): GET /:productId/print-artwork
+- `backend/scripts/lib/private-move-rules.mjs` (+ test), `backend/scripts/move-last-private-files.mjs`
+- `backend/scripts/print-artwork-to-refs.mjs` (new): after-live conversion
+- `src/lib/api.ts`, `src/pages/TeamStudio.tsx`
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-04 (iahhm): built the above. Rolled-back rehearsal on the real Spartans row, read as a signed-in customer:
+  27/27, row byte for byte unchanged after. Real reader on the real bucket 8/8. Team Studio walked on a built copy at
+  1400 and 390 with a throwaway draft (deleted after). Two source files copied to the private bucket, md5 matched;
+  nothing else changed live.
+
 ## Current request (2026-11-01) — Etsy pet ornament order -> print files (task 5d007181, ada-brooks)
 An Etsy sale of the create-your-own pet ornament (draft 4607572810) must turn into the same print files as a site
 checkout: read the pet name (max 12) and the buyer's uploaded photo from the transaction personalization, pick the
