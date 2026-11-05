@@ -487,6 +487,18 @@ describe.each([
     expect(jobs()).toHaveLength(0)
   })
 
+  it('leaves a line naming who was refused when the balance will not hold still', async () => {
+    db.state.intercept = (call) => {
+      if (walletWrite(call)) setBalance(balance() + 1)
+      return undefined
+    }
+
+    await send()
+
+    expect(logged()).toContain('kept moving')
+    expect(logged()).toContain(USER)
+  })
+
   it('takes nothing and queues nothing when the charge write fails', async () => {
     failOn('user_wallets', 'update')
 

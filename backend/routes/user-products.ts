@@ -114,6 +114,7 @@ async function takeFromWallet(userId: string, readBalance: number, cost: number)
     if (writeError) return { outcome: 'failed', reason: writeError.message }
     if (written?.length) return { outcome: 'taken', balanceAfter }
   }
+  console.error('[user-products] ⚠️ ITC charge refused, the balance kept moving:', { userId, cost })
   return { outcome: 'moving' }
 }
 

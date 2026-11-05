@@ -108,6 +108,9 @@ Decisions:
   real worker refund, 60 races a route, run twice: 0 refunds erased with the lock, 18-22 of 60 on /create and 48-53 of 60
   on /variations with the lock line removed. The first rig run was thrown out: its control erased 0 of 60 on /create, so
   it never reached the race. Same rig found the unlocked charge gave 7 free designs per 8 parallel clicks; now 0.
+- 2026-11-05 (ada-brooks): a refused charge now logs who it hit: a balance with more digits than a JS number holds misses
+  the lock every time (409, nothing taken, proven on the rig) and would otherwise leave no trace. Test first; every proof
+  re-run on this tip: 18 new route tests, 23 of 23 breaks caught, race 0 erased against 20 and 53 of 60 with no lock.
 
 ## Current request (2026-11-01) — Etsy pet order: --apply fixes the order and re-queues the line (task 4ef9db82, zero-earth019)
 
