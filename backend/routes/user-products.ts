@@ -1,12 +1,12 @@
 import { Router, Request, Response } from 'express'
 import { supabase } from '../lib/supabase.js'
 import { normalizeProduct } from '../services/ai-product.js'
+import { chargeStamp } from '../services/itc-charge-refund.js'
 import { slugify, generateUniqueSlug } from '../utils/slugify.js'
 import { requireAuth } from '../middleware/supabaseAuth.js'
 import { getPrediction, GHOST_MANNEQUIN_SUPPORTED_CATEGORIES, GHOST_MANNEQUIN_SUPPORTED_PRODUCT_TYPES } from '../services/replicate.js'
 import { sendEmail } from '../utils/email.js'
 import { isCreatorProductMeta } from '../shared/creator-product.js'
-import { chargeStamp } from '../services/itc-charge-refund.js'
 
 const router = Router()
 
