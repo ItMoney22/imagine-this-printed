@@ -171,6 +171,9 @@ the caller is Replicate). All nine use the shared requireAuth/optionalAuth, whic
 ### Work log (append-only)
 - 2026-11-05 (marcus-wolfe): nine mounts, three 200 paths and generate's failures[] done; 105 tests pass in the three
   scrub suites, backend tsc and tsc -b clean. Mutation proof next.
+- 2026-11-05 (marcus-wolfe): 19 mutants all red, each mount only reds its own router. verify green: 244 files, 3243
+  tests. Walked a failed Make a Product mockup (real page, real status route, signed token, fake Supabase): customer
+  reads the refund line at 1400 and 390, admin reads the raw text at 1400.
 
 ## Current request (2026-10-29) — weekly Etsy shop review
 
