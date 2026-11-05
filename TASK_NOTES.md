@@ -364,6 +364,9 @@ would be wrong once it lands.
   against 4a73bf2d's source erases at every site, E:/memory/watchtower/assets/c2257f7a/red-before-fix.txt.
 - 2026-11-05 (iahhm): an independent read found 6 gaps, 5 fixed and 1 documented; verify 250 files / 3610 pass. The rig's first
   control took the lock and the claims off together and showed 0 extra payments: two payments wrote one number. Split in two.
+- 2026-11-05 (iahhm): real Postgres + PostgREST, 23 sites, 60 races each, 3 runs: 0 of 4,140 wallets wrong with the lock, 15-52
+  of 60 per site without. Two payments at once at 4 sites: 0 extra with the claim, 60 of 60 without. Two paid orders: 0
+  royalties lost, 60 of 60 without. Cole's and Ty's rigs green on this tip. Proof: E:/memory/watchtower/assets/c2257f7a/.
 
 ## Current request (2026-11-05) — keep engine names out of customer error text (task 7d5d7d86, vinny-carbone)
 
