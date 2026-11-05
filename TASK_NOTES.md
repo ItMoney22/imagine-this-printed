@@ -321,6 +321,17 @@ Decisions:
 Two gaps in processQueuedJobs, found beside 7829adc6. Based on Ty's 4a73bf2d, not main: the refundItc keyed to the job only
 exists on that stack, and main's takes no job at all. Backstory: E:/memory/watchtower/assets/7829adc6/audit.md.
 
+Decisions:
+- The ledger decides what a hung job is owed, not the job row. refundItc pays when it finds no ledger rows, because its other
+  callers have just watched the charge land, and a job can hang before its charge. Called blind it would mint the price.
+- The refund is what the ledger says was paid, not today's price list: a dead run's ceiling lands after the deploy that killed it.
+- The write that moves a job off 'running' is the claim, and whoever makes it pays. That is on the ceiling and on
+  process3DModelTripo's catch, which was not on the card: the real stack paid twice in 40 of 60 races between them.
+- A refund that does not land is logged and owed by hand, not tried again: a wallet write whose reply was lost may already have
+  paid, and the card rules out a new double-refund path. An unreadable ledger writes nothing, so that case does retry.
+- SCOPE WIDENED, ONE WRITE: the ceiling also marks the model failed. It left the row on generating_3d, so the customer's screen
+  said it was still being made, for good, with the ITC already back.
+
 ### File shortlist (approved scope — 2026-11-05 hung 3D job)
 - `backend/worker/ai-jobs-worker.ts`: the sweep, the ceiling, jobLedger, one list of Tripo job types
 - `backend/worker/ai-jobs-worker.hung-3d.test.ts` (new)
@@ -330,6 +341,9 @@ exists on that stack, and main's takes no job at all. Backstory: E:/memory/watch
 - 2026-11-05 (lucas-blaze): both gaps confirmed in the code; branch moved onto 4a73bf2d. Red run on the unfixed worker: 19 of 25.
 - 2026-11-05 (lucas-blaze): sweep and ceiling read one list, TRIPO_JOB_TYPES. The filter stays in the query, so silent Tripo
   jobs cannot fill the sweep's batch of 20.
+- 2026-11-05 (lucas-blaze): ceiling refunds through refundItc, once. Real Postgres + PostgREST: 0 of 60 paid twice between two
+  workers and 0 of 60 between the ceiling and a failing run; controls with the locks out 60 of 60 and 38-44 of 60. Old sweep
+  billed Tripo twice 5 of 5, the fix 0 of 5. 19 deliberate breaks, 19 caught. Kit: E:/memory/watchtower/assets/80d59527/.
 
 ## Current request (2026-11-05) — keep engine names out of customer error text (task 7d5d7d86, vinny-carbone)
 

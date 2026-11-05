@@ -136,30 +136,21 @@ export async function processQueuedJobs() {
     // Hard 30-min ceiling for 3D Tripo jobs. The 12-min sweep above intentionally
     // skips these because a second run is a second Tripo bill, but a task that dies
     // mid-flight can squat in 'running' indefinitely. Past 30 min, mark FAILED
-    // (not requeued) so we don't re-pay for a generation that may still land.
-    // User can manually retry from the UI.
+    // (not requeued) so we don't re-pay for a generation that may still land,
+    // and give the customer's ITC back. User can manually retry from the UI.
     // (The fal.ai provider fallback this used to guard against was removed
     //  2026-07-28, Watchtower 5aeeab4f — Tripo is now the only 3D provider.)
     const thirtyMinAgo = new Date(Date.now() - 30 * 60 * 1000).toISOString()
     const { data: hung3d } = await supabase
       .from('ai_jobs')
-      .select('id, updated_at')
+      .select('id, input')
       .eq('status', 'running')
       .in('type', TRIPO_JOB_TYPES)
       .lt('updated_at', thirtyMinAgo)
       .limit(20)
     if (hung3d && hung3d.length > 0) {
       console.warn('[worker] ⏱️ Failing', hung3d.length, '3D Tripo jobs stuck >30 min')
-      for (const j of hung3d) {
-        await supabase
-          .from('ai_jobs')
-          .update({
-            status: 'failed',
-            error: 'Generation timed out after 30 minutes. The 3D service may be backed up — please try again.',
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', j.id)
-      }
+      for (const j of hung3d) await failHungTripoJob(j, thirtyMinAgo)
     }
 
     // (Auto-retry sweep removed — was looping on slow 3D generations and
@@ -1595,11 +1586,15 @@ const JOB_REFUND_REFERENCE = '3d_model_refund'
  * What this job has paid and been paid back, from the ledger. The 12-minute sweep at the top of
  * processQueuedJobs puts a stuck job back in the queue and it runs from the top again, so a job whose
  * worker died mid-run reaches its charge a second time. Null means the ledger could not be read.
+ * `owed` is the ITC still standing paid: charges are negative on the ledger and refunds positive.
  */
-async function jobLedger(userId: string, jobId: string): Promise<{ charges: number; refunds: number } | null> {
+async function jobLedger(
+  userId: string,
+  jobId: string,
+): Promise<{ charges: number; refunds: number; owed: number } | null> {
   const { data, error } = await supabase
     .from('itc_transactions')
-    .select('reference')
+    .select('reference, amount')
     .eq('user_id', userId)
     .eq('metadata->>job_id', jobId)
     .in('reference', [JOB_CHARGE_REFERENCE, JOB_REFUND_REFERENCE])
@@ -1608,7 +1603,8 @@ async function jobLedger(userId: string, jobId: string): Promise<{ charges: numb
     return null
   }
   const charges = data.filter((row: any) => row.reference === JOB_CHARGE_REFERENCE).length
-  return { charges, refunds: data.length - charges }
+  const owed = -data.reduce((sum: number, row: any) => sum + Number(row.amount), 0)
+  return { charges, refunds: data.length - charges, owed }
 }
 
 /**
@@ -1701,6 +1697,47 @@ async function refundItc(jobId: string, userId: string, amount: number, descript
   } catch (error: any) {
     console.error('[worker] ❌ ITC refund error:', error.message)
   }
+}
+
+const HUNG_JOB_MESSAGE = 'Generation timed out after 30 minutes. The 3D service may be backed up — please try again.'
+
+/**
+ * End a Tripo job past the 30-minute ceiling and give back what it paid.
+ *
+ * The ledger decides what is owed, not the job: refundItc pays when it finds no ledger rows, because
+ * its other callers have just watched the charge land, and a job can hang before its charge. A ledger
+ * that cannot be read writes nothing, so the next tick tries again.
+ *
+ * The failed write is the claim. It lands only on a job still running and still past the ceiling, so
+ * two workers cannot both pay, and a job that woke up or finished in the gap is left alone. Nothing
+ * looks at a failed job again, so a refund that does not land stays logged and owed by hand. It is not
+ * tried twice on purpose: a wallet write whose reply was lost may already have paid.
+ */
+async function failHungTripoJob(job: any, pastCeiling: string): Promise<void> {
+  const { model_id: modelId, user_id: userId } = job.input ?? {}
+
+  const paid = userId ? await jobLedger(userId, job.id) : { charges: 0, refunds: 0, owed: 0 }
+  if (!paid) return
+
+  const { claimed } = await claimOnce(
+    supabase
+      .from('ai_jobs')
+      .update({ status: 'failed', error: HUNG_JOB_MESSAGE, updated_at: new Date().toISOString() })
+      .eq('id', job.id)
+      .eq('status', 'running')
+      .lt('updated_at', pastCeiling)
+      .select('id')
+  )
+  if (!claimed) return
+
+  if (paid.owed > 0) await refundItc(job.id, userId, paid.owed, '3D conversion timed out')
+
+  // The customer's screen reads the model, and only a failed model can be retried.
+  await supabase
+    .from('user_3d_models')
+    .update({ status: 'failed', error_message: HUNG_JOB_MESSAGE, updated_at: new Date().toISOString() })
+    .eq('id', modelId)
+    .neq('status', 'ready')
 }
 
 /**
@@ -2310,7 +2347,24 @@ async function process3DModelTripo(job: any) {
     console.log('[worker] ✅ Tripo3D job completed:', model_id)
   } catch (error: any) {
     console.error('[worker] ❌ Tripo3D conversion failed:', error.message)
-    if (charged) await refundItc(job.id, user_id, tier.itcCost, `3D ${tier.label} conversion failed`)
+    // Whoever moves the job off 'running' pays it: this run, or the 30-minute ceiling ending it at
+    // the same moment. Paying first would not do, both would read a ledger with no refund on it. A
+    // write that failed claimed nothing, so this run still pays, and the ledger stops the ceiling.
+    const claim = await claimOnce(
+      supabase
+        .from('ai_jobs')
+        .update({
+          status: 'failed',
+          error: error.message,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', job.id)
+        .eq('status', 'running')
+        .select('id')
+    )
+    if (charged && (claim.claimed || claim.error)) {
+      await refundItc(job.id, user_id, tier.itcCost, `3D ${tier.label} conversion failed`)
+    }
     await supabase
       .from('user_3d_models')
       .update({
@@ -2319,14 +2373,6 @@ async function process3DModelTripo(job: any) {
         updated_at: new Date().toISOString(),
       })
       .eq('id', model_id)
-    await supabase
-      .from('ai_jobs')
-      .update({
-        status: 'failed',
-        error: error.message,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', job.id)
   }
 }
 

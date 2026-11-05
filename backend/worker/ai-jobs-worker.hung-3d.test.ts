@@ -98,8 +98,14 @@ const db = vi.hoisted(() => {
       insert: (value: unknown) => ((op = 'insert'), (payload = value), chain),
       update: (value: unknown) => ((op = 'update'), (payload = value), chain),
       // SQL: x = NULL matches nothing, and a value compares as text across a JSON path.
-      eq: (column: string, value: unknown) =>
-        keep((row) => read(row, column) !== null && String(read(row, column)) === String(value)),
+      eq: (column: string, value: unknown) => {
+        // supabase-js sends this as the text 'undefined', which a uuid column refuses.
+        if (value === undefined) {
+          refused = { code: '22P02', message: 'invalid input syntax for type uuid: "undefined"' }
+          return chain
+        }
+        return keep((row) => read(row, column) !== null && String(read(row, column)) === String(value))
+      },
       neq: (column: string, value: unknown) =>
         keep((row) => read(row, column) !== null && read(row, column) !== value),
       in: (column: string, values: unknown[]) => keep((row) => values.includes(read(row, column))),
@@ -348,5 +354,288 @@ describe('the 12-minute sweep leaves a Tripo job alone', () => {
 
     expect(source.match(/'3d_model_tripo'/g)).toHaveLength(1)
     expect(source.match(/'3d_model_tripo_v2'/g)).toHaveLength(1)
+  })
+})
+
+describe('the 30-minute ceiling pays a hung job back once', () => {
+  it.each(['3d_model_tripo', '3d_model_tripo_v2'])('%s fails and gets its ITC back', async (type) => {
+    addJob(31, { type })
+    charge()
+
+    await workerOne()
+
+    expect(job(JOB)).toMatchObject({ status: 'failed', error: TIMED_OUT })
+    expect(balance()).toBe(START)
+    expect(refunds()).toHaveLength(1)
+    expect(refunds()[0]).toMatchObject({ user_id: USER, amount: PRICE, balance_after: START, metadata: { job_id: JOB } })
+    expect(outside.tripo).not.toHaveBeenCalled()
+  })
+
+  it('pays nothing more on the ticks after it', async () => {
+    addJob(31)
+    charge()
+
+    await workerOne()
+    await workerOne()
+    await workerTwo()
+
+    expect(refunds()).toHaveLength(1)
+    expect(balance()).toBe(START)
+  })
+
+  it('leaves a job under the ceiling running and paid for', async () => {
+    addJob(29)
+    charge()
+
+    await workerOne()
+
+    expect(job(JOB).status).toBe('running')
+    expect(refunds()).toEqual([])
+    expect(balance()).toBe(START - PRICE)
+  })
+
+  it('does not touch another job type that has gone quiet', async () => {
+    addJob(31, { type: 'some_other_job' })
+    charge()
+
+    await workerOne()
+
+    expect(refunds()).toEqual([])
+    expect(balance()).toBe(START - PRICE)
+  })
+
+  it('tells the customer: the model stops saying it is being made', async () => {
+    addJob(31)
+    charge()
+
+    await workerOne()
+
+    expect(model()).toMatchObject({ status: 'failed', error_message: TIMED_OUT })
+  })
+
+  it('does not undo a model that finished', async () => {
+    addJob(31)
+    charge()
+    model().status = 'ready'
+
+    await workerOne()
+
+    expect(model().status).toBe('ready')
+  })
+
+  it('pays back what the ledger says was paid, not what the price list says today', async () => {
+    addJob(31)
+    charge(137)
+
+    await workerOne()
+
+    expect(refunds()[0].amount).toBe(137)
+    expect(balance()).toBe(START)
+  })
+
+  it('pays a job that hung before its charge nothing at all', async () => {
+    addJob(31)
+
+    await workerOne()
+
+    expect(job(JOB).status).toBe('failed')
+    expect(balance()).toBe(START)
+    expect(refunds()).toEqual([])
+  })
+
+  it('pays a job its own run already refunded nothing more', async () => {
+    addJob(31)
+    charge()
+    refund()
+
+    await workerOne()
+
+    expect(job(JOB).status).toBe('failed')
+    expect(refunds()).toHaveLength(1)
+    expect(balance()).toBe(START)
+  })
+
+  it('pays the charge still standing on a job that was refunded and charged again', async () => {
+    addJob(31)
+    charge(50)
+    refund(50)
+    charge(PRICE)
+
+    await workerOne()
+
+    expect(refunds()).toHaveLength(2)
+    expect(refunds()[1].amount).toBe(PRICE)
+    expect(balance()).toBe(START)
+  })
+
+  it('does not read another job off the ledger', async () => {
+    addJob(31)
+    charge(PRICE, 'some-other-job')
+
+    await workerOne()
+
+    expect(refunds()).toEqual([])
+    expect(balance()).toBe(START - PRICE)
+  })
+
+  it('a ledger it cannot read holds the job for the next tick, which pays it once', async () => {
+    addJob(31)
+    charge()
+    db.state.intercept = ({ table, op }) =>
+      table === 'itc_transactions' && op === 'select' ? { code: '08006', message: 'connection lost' } : null
+
+    await workerOne()
+
+    expect(job(JOB).status).toBe('running')
+    expect(refunds()).toEqual([])
+    expect(balance()).toBe(START - PRICE)
+
+    db.state.intercept = null
+    await workerOne()
+    await workerOne()
+
+    expect(job(JOB).status).toBe('failed')
+    expect(refunds()).toHaveLength(1)
+    expect(balance()).toBe(START)
+  })
+
+  it('a lost reply on the wallet write does not pay twice', async () => {
+    addJob(31)
+    charge()
+    let lost = false
+    db.state.intercept = ({ table, op }) => {
+      if (lost || table !== 'user_wallets' || op !== 'update') return
+      lost = true
+      setBalance(balance() + PRICE)
+      return { code: '08006', message: 'connection lost' }
+    }
+
+    await workerOne()
+    await workerOne()
+    await workerTwo()
+
+    expect(job(JOB).status).toBe('failed')
+    expect(balance()).toBe(START)
+  })
+
+  it('two workers reaching the ceiling together pay once', async () => {
+    addJob(31)
+    charge()
+
+    await Promise.all([workerOne(), workerTwo()])
+
+    expect(refunds()).toHaveLength(1)
+    expect(balance()).toBe(START)
+  })
+
+  it('a job that wakes up as the ceiling lands is left running and paid for', async () => {
+    addJob(31)
+    charge()
+    justBeforeTheJobFails(() => silence(JOB, 0))
+
+    await workerOne()
+
+    expect(job(JOB).status).toBe('running')
+    expect(refunds()).toEqual([])
+    expect(balance()).toBe(START - PRICE)
+  })
+
+  it('a job that finishes as the ceiling lands stays finished and paid for', async () => {
+    addJob(31)
+    charge()
+    justBeforeTheJobFails(() => {
+      job(JOB).status = 'succeeded'
+    })
+
+    await workerOne()
+
+    expect(job(JOB).status).toBe('succeeded')
+    expect(refunds()).toEqual([])
+    expect(balance()).toBe(START - PRICE)
+  })
+
+  it('a run that fails after the ceiling paid it back pays nothing more', async () => {
+    const first = await startSlowRun()
+    silence(JOB, 31)
+
+    await workerTwo()
+
+    expect(job(JOB).status).toBe('failed')
+    expect(refunds()).toHaveLength(1)
+    expect(balance()).toBe(START)
+
+    first.fail(new Error('the mesh never came back'))
+    await first.run
+
+    expect(refunds()).toHaveLength(1)
+    expect(balance()).toBe(START)
+  })
+
+  it('the ceiling landing as the run pays its own refund pays once', async () => {
+    const first = await startSlowRun()
+    silence(JOB, 31)
+    // The worst moment: the run has read a clean ledger and is about to pay. The ceiling only pays a
+    // job it can still move off 'running', which is what the real one does.
+    let landed = false
+    db.state.intercept = ({ table, op }) => {
+      if (landed || table !== 'user_wallets' || op !== 'select') return
+      landed = true
+      if (job(JOB).status !== 'running') return
+      job(JOB).status = 'failed'
+      refund()
+    }
+
+    first.fail(new Error('the mesh never came back'))
+    await first.run
+
+    expect(landed).toBe(true)
+    expect(job(JOB).status).toBe('failed')
+    expect(refunds()).toHaveLength(1)
+    expect(balance()).toBe(START)
+  })
+
+  it('a run that lost the job to the ceiling leaves the refund to the ceiling', async () => {
+    const first = await startSlowRun()
+    // The ceiling has moved the job off 'running' and has not written its refund yet.
+    job(JOB).status = 'failed'
+
+    first.fail(new Error('the mesh never came back'))
+    await first.run
+
+    expect(refunds()).toEqual([])
+    expect(balance()).toBe(START - PRICE)
+  })
+
+  it('a run that cannot write its failure still pays, and the ceiling does not pay again', async () => {
+    const first = await startSlowRun()
+    let refused = false
+    db.state.intercept = ({ table, op, payload }) => {
+      if (refused || table !== 'ai_jobs' || op !== 'update' || payload.status !== 'failed') return
+      refused = true
+      return { code: '08006', message: 'connection lost' }
+    }
+
+    first.fail(new Error('the mesh never came back'))
+    await first.run
+
+    expect(refunds()).toHaveLength(1)
+    expect(balance()).toBe(START)
+
+    silence(JOB, 31)
+    await workerTwo()
+
+    expect(job(JOB).status).toBe('failed')
+    expect(refunds()).toHaveLength(1)
+    expect(balance()).toBe(START)
+  })
+
+  it('a job with no customer on it still ends, and pays nobody', async () => {
+    addJob(31, { input: { model_id: MODEL } })
+
+    await workerOne()
+
+    expect(job(JOB).status).toBe('failed')
+    expect(refunds()).toEqual([])
+    expect(balance()).toBe(START)
   })
 })
