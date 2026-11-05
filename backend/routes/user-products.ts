@@ -12,14 +12,85 @@ const router = Router()
 // Cost in ITC to generate a design
 const GENERATION_COST_ITC = 50
 
+// How many times a refund re-reads a balance that moved under it before it gives up.
+const REFUND_WRITE_ATTEMPTS = 3
+
+/**
+ * Add the generation cost back to whatever is in the wallet now, under the optimistic lock
+ * routes/tryon.ts uses. The model call takes seconds and the wallet can move while it runs,
+ * so writing back the balance read before it (as /variations does) would erase that spend.
+ */
+async function addBackGenerationCost(userId: string): Promise<number> {
+  for (let attempt = 0; attempt < REFUND_WRITE_ATTEMPTS; attempt++) {
+    const { data: wallet, error: readError } = await supabase
+      .from('user_wallets')
+      .select('itc_balance')
+      .eq('user_id', userId)
+      .single()
+    if (readError || !wallet) throw new Error(readError?.message ?? 'wallet not found')
+
+    const balanceAfter = Number(wallet.itc_balance) + GENERATION_COST_ITC
+    const { data: written, error: writeError } = await supabase
+      .from('user_wallets')
+      .update({ itc_balance: balanceAfter })
+      .eq('user_id', userId)
+      .eq('itc_balance', wallet.itc_balance) // optimistic lock
+      .select('itc_balance')
+    if (writeError) throw new Error(writeError.message)
+    if (written?.length) return balanceAfter
+  }
+  throw new Error('the balance kept moving')
+}
+
+/**
+ * Give back a /create charge the customer got nothing for, with a ledger row naming the charge
+ * in metadata.refunded_transaction_id (the key itc_transactions_one_refund_per_debit enforces).
+ * refund_itc_for_debit() is not used because it refuses design_generation debits. Never throws:
+ * the route still has to answer the customer, and these log lines are the only record of a miss.
+ */
+async function refundGenerationCharge(userId: string, debitId: string | null): Promise<void> {
+  let balanceAfter: number | null = null
+  try {
+    balanceAfter = await addBackGenerationCost(userId)
+    const { error: ledgerError } = await supabase.from('itc_transactions').insert({
+      user_id: userId,
+      type: 'refund',
+      amount: GENERATION_COST_ITC,
+      balance_after: balanceAfter,
+      reference: 'design_generation_refund',
+      metadata: {
+        refunded_transaction_id: debitId,
+        description: 'Refund: design generation failed',
+      },
+    })
+    if (ledgerError) throw new Error(ledgerError.message)
+    console.log('[user-products] 💸 ITC refunded:', { userId, amount: GENERATION_COST_ITC, debitId, balanceAfter })
+  } catch (error: any) {
+    const line = balanceAfter === null
+      ? `[user-products] 🚨 ITC REFUND FAILED, customer is owed ${GENERATION_COST_ITC} ITC:`
+      : '[user-products] ⚠️ ITC refunded but the ledger row failed:'
+    console.error(line, { userId, debitId, balanceAfter, reason: error.message })
+  }
+}
+
 /**
  * POST /api/user-products/create
  * Create a user-submitted product using the AI Product Builder
  * Product goes to pending_approval status, needs admin approval
  *
- * Requires 50 ITC credits per generation to prevent abuse
+ * Requires 50 ITC credits per generation to prevent abuse. Every failure after the charge
+ * gives the 50 back; only a queued image job keeps it.
  */
 router.post('/create', requireAuth, async (req: Request, res: Response): Promise<any> => {
+  // Open from the moment the 50 ITC is taken until it is settled either way. Clearing it before
+  // paying means a path that refunds and then throws cannot pay again from the catch.
+  let openCharge: { userId: string; debitId: string | null } | null = null
+  const refundOpenCharge = async () => {
+    const charge = openCharge
+    openCharge = null
+    if (charge) await refundGenerationCharge(charge.userId, charge.debitId)
+  }
+
   try {
     const userId = req.user?.sub
     if (!userId) {
@@ -88,9 +159,10 @@ router.post('/create', requireAuth, async (req: Request, res: Response): Promise
       console.error('[user-products] ❌ Failed to deduct ITC credits:', deductError)
       return res.status(500).json({ error: 'Failed to process payment' })
     }
+    openCharge = { userId, debitId: null }
 
     // Step 0c: Log the transaction
-    const { error: txError } = await supabase
+    const { data: chargeRow, error: txError } = await supabase
       .from('itc_transactions')
       .insert({
         user_id: userId,
@@ -105,11 +177,14 @@ router.post('/create', requireAuth, async (req: Request, res: Response): Promise
           product_type: productType,
         }
       })
+      .select('id')
+      .single()
 
     if (txError) {
       console.error('[user-products] ⚠️ Failed to log transaction (non-blocking):', txError)
       // Non-blocking - continue even if transaction logging fails
     }
+    openCharge.debitId = chargeRow?.id ?? null
 
     console.log('[user-products] 💰 ITC deducted:', {
       userId,
@@ -144,6 +219,7 @@ router.post('/create', requireAuth, async (req: Request, res: Response): Promise
 
     if (catError) {
       console.error('[user-products] ❌ Category error:', catError)
+      await refundOpenCharge()
       return res.status(500).json({ error: 'Failed to create category' })
     }
 
@@ -222,6 +298,7 @@ router.post('/create', requireAuth, async (req: Request, res: Response): Promise
 
     if (productError) {
       console.error('[user-products] ❌ Product error:', productError)
+      await refundOpenCharge()
       return res.status(500).json({ error: 'Failed to create product', details: productError.message })
     }
 
@@ -260,8 +337,14 @@ router.post('/create', requireAuth, async (req: Request, res: Response): Promise
       .select()
 
     if (jobsError) {
+      // No job means no image ever comes: the page would sit at 90% on a charge that bought nothing.
       console.error('[user-products] ❌ Jobs error:', jobsError)
+      await refundOpenCharge()
+      return res.status(500).json({ error: 'Failed to start your design' })
     }
+
+    // The job is queued, so the 50 ITC bought what it was for.
+    openCharge = null
 
     console.log('[user-products] ✅ Image generation job created')
 
@@ -275,6 +358,7 @@ router.post('/create', requireAuth, async (req: Request, res: Response): Promise
     })
   } catch (error: any) {
     console.error('[user-products] ❌ Error:', error)
+    await refundOpenCharge()
     res.status(500).json({ error: error.message })
   }
 })

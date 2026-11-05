@@ -20,6 +20,28 @@ Decisions:
 - 2026-11-04 (sifu): redaction built, 7 tests; four deliberate breaks of the list each turned a test red. The real
   index.ts booted on fake env logged [redacted] for all six headers sent, zero raw values in stdout or stderr.
 
+## Current request (2026-11-05) — give back the 50 ITC when /create fails after charging (task fed33097, vinny-carbone)
+
+POST /api/user-products/create charges before it calls the model; a failure after that kept the 50 ITC.
+
+Decisions:
+- Not a copy of the /variations refund: that one writes back the balance it read before the slow call and writes no
+  ledger row, so there is no ledger shape to match. This adds to the live balance under the optimistic lock (routes/tryon.ts).
+- Refund row keys to the charge with metadata.refunded_transaction_id, the key itc_transactions_one_refund_per_debit
+  enforces. refund_itc_for_debit() refuses design_generation debits, so it is not used.
+- A failed ai_jobs insert now refunds and answers 500, as /variations does: it used to answer 200 and the page sat at 90%.
+
+### File shortlist (approved scope — 2026-11-05 /create refund)
+- `backend/routes/user-products.ts`: POST /create only; the charge row reads its id back, nothing else about the charge moves
+- `backend/routes/user-products.create-refund.test.ts` (new)
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-05 (vinny-carbone): scope filed; branch fast-forwarded to main 8720573b (it sat 68 behind).
+- 2026-11-05 (vinny-carbone): refund on the catch, both early 500s and the ai_jobs failure. 15 route tests through real
+  auth, 12 red first; 13 deliberate breaks all caught, a literal /variations copy turns 12 red. verify green: 244 files,
+  3212 tests. Sizing query NOT run on prod: Sifu refused the only key that reaches it, so it went to Nine on a card.
+
 ## Current request (2026-11-01) — Etsy pet order: --apply fixes the order and re-queues the line (task 4ef9db82, zero-earth019)
 
 Follow-up of 5d007181 (ada-brooks 7daf849; this branch is a fast-forward of it). A held Etsy pet ornament line, re-run
