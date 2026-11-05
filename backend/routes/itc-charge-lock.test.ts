@@ -486,6 +486,42 @@ describe('the once-only routes stop at their own guard after a miss', () => {
     expect(rows('orders')).toHaveLength(1)
   })
 
+  it('buy-digital: a charge landing while the ownership check runs still refuses the second click', async () => {
+    setBalance(1000)
+    // The first click's charge has landed and its order has not, as this request checks ownership.
+    // Reading the wallet after that check would see a clean balance and charge a second time.
+    let checks = 0
+    db.state.intercept = ({ table, op }) => {
+      if (table === 'orders' && op === 'select' && ++checks === 1) setBalance(700)
+      return null
+    }
+    const second = await post(`/api/user-products/${DIGITAL}/buy-digital`, {})
+    expect(second.status).toBe(409)
+    expect(balance()).toBe(700)
+    expect(rows('orders')).toHaveLength(0)
+  })
+
+  it('buy-digital: an owner with no wallet row still gets the bundle', async () => {
+    db.state.tables.user_wallets = []
+    db.state.tables.orders.push({
+      id: 'order-first',
+      user_id: USER,
+      payment_method: 'itc_digital',
+      payment_status: 'paid',
+      metadata: { items: [{ product_id: DIGITAL, digital: true }] },
+    })
+    const { status, body } = await post(`/api/user-products/${DIGITAL}/buy-digital`, {})
+    expect(status).toBe(200)
+    expect(body.alreadyOwned).toBe(true)
+  })
+
+  it('buy-digital: a product with no price is refused before the wallet is looked at', async () => {
+    db.state.tables.user_wallets = []
+    db.state.tables.products.find((row) => row.id === DIGITAL)!.digital_price = 0
+    const { status } = await post(`/api/user-products/${DIGITAL}/buy-digital`, {})
+    expect(status).toBe(400)
+  })
+
   it('payout-request: a second click cannot file a second payout on one charge', async () => {
     setBalance(12000)
     const send = () =>

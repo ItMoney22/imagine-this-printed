@@ -1467,6 +1467,13 @@ router.post('/:productId/buy-digital', requireAuth, async (req: Request, res: Re
     const deliverables = digitalDeliverables(product)
     if (deliverables.length === 0) return res.status(400).json({ error: 'This product has no digital download' })
 
+    // Read the wallet BEFORE the ownership check. A second click that read before the first click's
+    // charge is then refused by the lock, and one that read after it checks ownership later, when
+    // the first click's order has had longer to land. The other way round, a click could pass the
+    // check, then read a clean balance after the first charge, and pay again.
+    const { data: wallet, error: wErr } = await supabase
+      .from('user_wallets').select('itc_balance').eq('user_id', userId).single()
+
     // Idempotent: if already owned, just return the bundle (no double-charge).
     if (await hasDigitalEntitlement(userId, productId)) {
       return res.json({ success: true, alreadyOwned: true, deliverables })
@@ -1476,8 +1483,6 @@ router.post('/:productId/buy-digital', requireAuth, async (req: Request, res: Re
     if (priceUsd <= 0) return res.status(400).json({ error: 'Digital version is not available for purchase' })
     const costItc = Math.round(priceUsd * ITC_PER_USD)
 
-    const { data: wallet, error: wErr } = await supabase
-      .from('user_wallets').select('itc_balance').eq('user_id', userId).single()
     if (wErr || !wallet) return res.status(402).json({ error: 'Wallet not found' })
     if ((wallet.itc_balance || 0) < costItc) {
       return res.status(402).json({ error: 'Insufficient ITC', required: costItc, current: wallet.itc_balance || 0 })
