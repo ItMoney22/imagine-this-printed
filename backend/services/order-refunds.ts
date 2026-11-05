@@ -61,7 +61,7 @@
  */
 
 import { supabase as realSupabase } from '../lib/supabase.js'
-import { addBalance } from '../lib/webhook-helpers.js'
+import { addToWallet, clawBackFromWallet, type WalletWriteFailed } from './itc-wallet.js'
 import { reverseStoreReferralCut } from './store-referral.js'
 import { labelTrackingStatus, refundLabel, shippoConfigured, SCANNED_TRACKING_STATUSES } from './shippo.js'
 
@@ -148,6 +148,11 @@ const REWARD_REVERSED_STATUS = 'reversed'
 // ever-paid order is not a new customer and cannot join through a referral.
 export const EVER_PAID_STATUSES = new Set(['paid', 'refunded', 'partially_refunded', 'disputed'])
 
+// A person re-runs a failed step, so a write that may have landed has to say so first.
+function walletFailure(what: string, failure: WalletWriteFailed): string {
+  return `${what}: ${failure.reason}${failure.maybeLanded ? ' (it may have landed: check the wallet before running this again)' : ''}`
+}
+
 // Marker written on the compensating inventory movement when the atomic
 // reverse_blank_sale RPC is unavailable (migration not yet applied). Used both
 // as the human-readable note and as this path's idempotency probe.
@@ -204,25 +209,11 @@ export async function reverseItcStoreCredit(
       return { ok: false, skipped: false, reason: 'store-credit spend row has no user_id' }
     }
 
-    const { data: wallet, error: walletErr } = await db
-      .from('user_wallets')
-      .select('itc_balance')
-      .eq('user_id', userId)
-      .single()
-    if (walletErr || !wallet) {
-      return { ok: false, skipped: false, reason: `wallet not found for user ${userId}` }
+    const back = await addToWallet(db, userId, itcAmount, { site: 'order-refunds/store-credit' })
+    if (back.outcome !== 'added') {
+      return { ok: false, skipped: false, reason: walletFailure('wallet credit failed', back) }
     }
-
-    // addBalance(): user_wallets.itc_balance is NUMERIC and arrives as a
-    // string over the JS client — raw `+` would string-concatenate.
-    const newBalance = addBalance(wallet.itc_balance, itcAmount)
-    const { error: updateErr } = await db
-      .from('user_wallets')
-      .update({ itc_balance: newBalance, updated_at: new Date().toISOString() })
-      .eq('user_id', userId)
-    if (updateErr) {
-      return { ok: false, skipped: false, reason: `wallet credit failed: ${errMessage(updateErr)}` }
-    }
+    const newBalance = back.balanceAfter
 
     // Ledger row doubles as this step's idempotency marker — written AFTER the
     // balance moves, so a crash in between leaves the reversal re-runnable
@@ -449,28 +440,14 @@ export async function reverseCreatorMargins(
       let newBalance: number | null = null
 
       if (wasCredited && itcAmount > 0 && creatorId) {
-        const { data: wallet, error: walletErr } = await db
-          .from('user_wallets')
-          .select('itc_balance')
-          .eq('user_id', creatorId)
-          .single()
-        if (walletErr || !wallet) {
-          failures.push({ productId, reason: `creator wallet not found (${String(creatorId)})` })
+        const claw = await clawBackFromWallet(db, String(creatorId), itcAmount, { site: 'order-refunds/creator-margin' })
+        if (claw.outcome !== 'taken') {
+          failures.push({ productId, reason: walletFailure('wallet debit failed', claw) })
           continue
         }
-        const current = addBalance(wallet.itc_balance, 0)
-        debited = Math.min(current, itcAmount)
-        shortfall = itcAmount - debited
-        newBalance = current - debited
-
-        const { error: debitErr } = await db
-          .from('user_wallets')
-          .update({ itc_balance: newBalance, updated_at: new Date().toISOString() })
-          .eq('user_id', creatorId)
-        if (debitErr) {
-          failures.push({ productId, reason: `wallet debit failed: ${errMessage(debitErr)}` })
-          continue
-        }
+        debited = claw.taken
+        shortfall = claw.shortfall
+        newBalance = claw.balanceAfter
 
         const { error: ledgerErr } = await db.from('itc_transactions').insert({
           user_id: creatorId,
@@ -607,30 +584,16 @@ export async function reverseOrderRewards(
       return { ok: false, skipped: false, reason: 'order_rewards row has no user_id' }
     }
 
-    const { data: wallet, error: walletErr } = await db
-      .from('user_wallets')
-      .select('itc_balance')
-      .eq('user_id', userId)
-      .single()
-    if (walletErr || !wallet) {
-      return { ok: false, skipped: false, reason: `wallet not found for user ${userId}` }
-    }
-
     // Floors at 0 and records the shortfall — same policy as
     // reverseCreatorMargins: a customer who already spent the awarded ITC
     // must never be pushed to a negative balance.
-    const current = addBalance(wallet.itc_balance, 0)
-    const debited = Math.min(current, itcBonus)
-    const shortfall = itcBonus - debited
-    const newBalance = current - debited
-
-    const { error: debitErr } = await db
-      .from('user_wallets')
-      .update({ itc_balance: newBalance, updated_at: new Date().toISOString() })
-      .eq('user_id', userId)
-    if (debitErr) {
-      return { ok: false, skipped: false, reason: `wallet debit failed: ${errMessage(debitErr)}` }
+    const claw = await clawBackFromWallet(db, userId, itcBonus, { site: 'order-refunds/loyalty' })
+    if (claw.outcome !== 'taken') {
+      return { ok: false, skipped: false, reason: walletFailure('wallet debit failed', claw) }
     }
+    const debited = claw.taken
+    const shortfall = claw.shortfall
+    const newBalance = claw.balanceAfter
 
     const { error: ledgerErr } = await db.from('itc_transactions').insert({
       user_id: userId,
@@ -778,29 +741,15 @@ export async function reverseReferralBonus(
       return { ok: false, skipped: false, reason: 'referral_transactions row has no referrer_id' }
     }
 
-    const { data: wallet, error: walletErr } = await db
-      .from('user_wallets')
-      .select('itc_balance')
-      .eq('user_id', referrerId)
-      .single()
-    if (walletErr || !wallet) {
-      return { ok: false, skipped: false, reason: `referrer wallet not found for user ${referrerId}` }
-    }
-
     // Floors at 0 and records the shortfall — same policy as every other ITC
     // clawback in this file.
-    const current = addBalance(wallet.itc_balance, 0)
-    const debited = Math.min(current, bonusItc)
-    const shortfall = bonusItc - debited
-    const newBalance = current - debited
-
-    const { error: debitErr } = await db
-      .from('user_wallets')
-      .update({ itc_balance: newBalance, updated_at: new Date().toISOString() })
-      .eq('user_id', referrerId)
-    if (debitErr) {
-      return { ok: false, skipped: false, reason: `referrer wallet debit failed: ${errMessage(debitErr)}` }
+    const claw = await clawBackFromWallet(db, referrerId, bonusItc, { site: 'order-refunds/referral' })
+    if (claw.outcome !== 'taken') {
+      return { ok: false, skipped: false, reason: walletFailure('referrer wallet debit failed', claw) }
     }
+    const debited = claw.taken
+    const shortfall = claw.shortfall
+    const newBalance = claw.balanceAfter
 
     const { error: ledgerErr } = await db.from('itc_transactions').insert({
       user_id: referrerId,

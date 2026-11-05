@@ -614,13 +614,20 @@ export async function handlePayoutPaid(
         arrived_at: new Date().toISOString()
       })
       .eq('id', cashoutRequestId)
+      // A late payout.paid must not undo a failure: 'failed' is what stops a payout.failed paying twice.
+      .neq('status', 'failed')
 
     console.log('[stripe-connect] Cashout request marked as paid:', cashoutRequestId)
   }
 }
 
 /**
- * Handle payout.failed webhook - refund ITC to user
+ * Handle payout.failed webhook. When a payout fails its money returns to the connected account, so
+ * the same rule as unwindCashout holds: the ITC only goes back once the money is back with us. Handing
+ * it back first would let the customer cash out the same balance again.
+ *
+ * Moving the row to 'failed' is the claim, and it reads the row in the same statement. A redelivery
+ * stops at it, and an error throws so that Stripe delivers this again with nothing moved.
  */
 export async function handlePayoutFailed(
   payout: Stripe.Payout,
@@ -634,61 +641,7 @@ export async function handlePayoutFailed(
     return
   }
 
-  // Get the request to refund ITC
-  const { data: request } = await supabase
-    .from('itc_cashout_requests')
-    .select('user_id, amount_itc')
-    .eq('id', cashoutRequestId)
-    .single()
-
-  if (!request) {
-    console.error('[stripe-connect] Cashout request not found:', cashoutRequestId)
-    return
-  }
-
-  // Refund ITC to wallet
-  const { data: wallet } = await supabase
-    .from('user_wallets')
-    .select('itc_balance')
-    .eq('user_id', request.user_id)
-    .single()
-
-  if (wallet) {
-    const refundedBalance = wallet.itc_balance + request.amount_itc
-
-    await supabase
-      .from('user_wallets')
-      .update({
-        // live column is updated_at, not last_itc_activity — the stale column
-        // made this fire-and-forget refund update fail silently, so a user whose
-        // payout failed never got their ITC back.
-        itc_balance: refundedBalance,
-        updated_at: new Date().toISOString()
-      })
-      .eq('user_id', request.user_id)
-
-    // Log refund transaction (live schema: reference + metadata; the old
-    // reason/reference_id columns don't exist and silently dropped the row).
-    const { error: refundLedgerErr } = await supabase.from('itc_transactions').insert({
-      user_id: request.user_id,
-      type: 'refund',
-      amount: request.amount_itc,
-      balance_after: refundedBalance,
-      reference: cashoutRequestId,
-      metadata: {
-        description: `Cashout failed - ${request.amount_itc} ITC refunded`,
-        failure_code: payout.failure_code,
-        failure_message: payout.failure_message,
-        payout_id: payout.id
-      }
-    })
-    if (refundLedgerErr) console.error('[stripe-connect] refund ledger insert failed:', refundLedgerErr.message)
-
-    console.log('[stripe-connect] ITC refunded to user:', request.user_id, 'amount:', request.amount_itc)
-  }
-
-  // Update request status
-  await supabase
+  const { data: claimed, error: claimError } = await supabase
     .from('itc_cashout_requests')
     .update({
       status: 'failed',
@@ -696,4 +649,56 @@ export async function handlePayoutFailed(
       failure_message: payout.failure_message
     })
     .eq('id', cashoutRequestId)
+    .neq('status', 'failed')
+    .select('user_id, amount_itc, stripe_transfer_id')
+
+  if (claimError) throw new Error(`Could not claim cashout ${cashoutRequestId}: ${claimError.message}`)
+  const request = claimed?.[0]
+  if (!request) {
+    console.log('[stripe-connect] Cashout already failed, duplicate delivery, nothing to do:', cashoutRequestId)
+    return
+  }
+
+  const transferId = request.stripe_transfer_id ?? payout.metadata?.transfer_id
+  try {
+    if (!transferId) throw new Error('no transfer on record')
+    await stripe.transfers.createReversal(transferId, {
+      metadata: { cashout_request_id: cashoutRequestId, reason: 'payout_failed' },
+    })
+  } catch (reversalError: any) {
+    console.error('[stripe-connect] ⚠️ CASHOUT STRANDED, money is on the connected account and the ITC stays taken:', {
+      userId: request.user_id,
+      amountItc: request.amount_itc,
+      transferId,
+      cashoutRequestId,
+      reason: reversalError.message,
+    })
+    await markCashoutFailed(cashoutRequestId, 'transfer_not_reversed', reversalError.message)
+    return
+  }
+
+  const back = await addToWallet(supabase, request.user_id, request.amount_itc, { site: CASHOUT_SITE })
+  if (back.outcome !== 'added') {
+    await markCashoutFailed(cashoutRequestId, 'itc_not_returned', back.reason)
+    return
+  }
+
+  // Log refund transaction (live schema: reference + metadata; the old
+  // reason/reference_id columns don't exist and silently dropped the row).
+  const { error: refundLedgerErr } = await supabase.from('itc_transactions').insert({
+    user_id: request.user_id,
+    type: 'refund',
+    amount: request.amount_itc,
+    balance_after: back.balanceAfter,
+    reference: cashoutRequestId,
+    metadata: {
+      description: `Cashout failed - ${request.amount_itc} ITC refunded`,
+      failure_code: payout.failure_code,
+      failure_message: payout.failure_message,
+      payout_id: payout.id
+    }
+  })
+  if (refundLedgerErr) console.error('[stripe-connect] refund ledger insert failed:', refundLedgerErr.message)
+
+  console.log('[stripe-connect] ITC refunded to user:', request.user_id, 'amount:', request.amount_itc)
 }

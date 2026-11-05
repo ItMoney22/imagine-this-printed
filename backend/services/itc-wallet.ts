@@ -1,7 +1,7 @@
 import type { Response } from 'express'
 
 // ---------------------------------------------------------------------------
-// Taking ITC out of a wallet (tasks 8572ffe6, 08f10cb1, 7829adc6).
+// Moving ITC in and out of a wallet (tasks 8572ffe6, 08f10cb1, 7829adc6, c2257f7a).
 //
 // Every charge reads the balance, checks it and writes the result, and the wallet can move in
 // between. Write without checking and a credit that landed in the gap is erased, and a spend that
@@ -19,7 +19,16 @@ type Db = { from(table: string): any }
 const CHARGE_WRITE_ATTEMPTS = 3
 
 /** A give-back tries harder than a charge: giving up on one leaves the customer out of pocket. */
-const GIVE_BACK_ATTEMPTS = 5
+const GIVE_BACK_ATTEMPTS = 10
+
+/**
+ * A miss means someone else just wrote, and everyone who missed with it would retry in step and miss
+ * again: 8 refunds at once lost a third of their tries on a real Postgres with no wait. Spreading the
+ * retries at random, a little wider each time, is what lets them through.
+ */
+const RETRY_SPREAD_MS = 10
+const waitBeforeRetry = (attempt: number) =>
+  new Promise((done) => setTimeout(done, Math.random() * RETRY_SPREAD_MS * (attempt + 1)))
 
 export const BALANCE_MOVED_MESSAGE = 'Your balance changed while we were charging it. Nothing was taken, please try again.'
 
@@ -31,9 +40,24 @@ export type WalletTake =
 
 export type WalletRefusal = Exclude<WalletTake, { outcome: 'taken' }>
 
+/**
+ * maybeLanded: the write itself errored, so it may have landed and only its answer was lost. A caller
+ * holding a claim keeps it then: letting go would pay a second time. With no flag, nothing moved.
+ */
+export type WalletWriteFailed = { outcome: 'failed'; reason: string; maybeLanded?: boolean }
+
 export type WalletAdd =
   | { outcome: 'added'; balanceBefore: number; balanceAfter: number }
-  | { outcome: 'failed'; reason: string }
+  | WalletWriteFailed
+
+export type WalletClawback =
+  | { outcome: 'taken'; taken: number; shortfall: number; balanceBefore: number; balanceAfter: number }
+  | WalletWriteFailed
+
+export type WalletSet =
+  | { outcome: 'set'; balanceBefore: number; balanceAfter: number }
+  | { outcome: 'moving' }
+  | WalletWriteFailed
 
 export type StoreCreditTake =
   | { outcome: 'taken'; balanceBefore: number; balanceAfter: number; usdAfter: number }
@@ -52,6 +76,8 @@ type TakeOptions = {
    * default, because a refusal there costs more than a click.
    */
   attempts?: number
+  /** An admin debit may push a wallet below zero on purpose. Nothing else should set this. */
+  allowNegative?: boolean
 }
 
 /**
@@ -68,7 +94,7 @@ export async function takeFromWallet(
   userId: string,
   readBalance: number,
   cost: number,
-  { site, attempts = CHARGE_WRITE_ATTEMPTS }: TakeOptions,
+  { site, attempts = CHARGE_WRITE_ATTEMPTS, allowNegative = false }: TakeOptions,
 ): Promise<WalletTake> {
   // NaN goes over the wire as null, so a bad request body would blank the wallet it was charging.
   if (!Number.isFinite(Number(cost)) || Number(cost) < 0) return { outcome: 'failed', reason: `not a charge: ${cost}` }
@@ -83,7 +109,7 @@ export async function takeFromWallet(
         .single()
       if (readError || !wallet) return { outcome: 'failed', reason: readError?.message ?? 'wallet not found' }
       balance = wallet.itc_balance
-      if (Number(balance) < cost) return { outcome: 'short', current: Number(balance) }
+      if (!allowNegative && Number(balance) < cost) return { outcome: 'short', current: Number(balance) }
     }
 
     const balanceAfter = Number(balance) - cost
@@ -112,10 +138,15 @@ export async function addToWallet(
   amount: number,
   { site, attempts = GIVE_BACK_ATTEMPTS }: TakeOptions,
 ): Promise<WalletAdd> {
-  const failed = (reason: string): WalletAdd => {
-    console.error(`[${site}] ⚠️ ITC GIVE-BACK FAILED, the customer is owed this by hand:`, { userId, amount, reason })
-    return { outcome: 'failed', reason }
+  const failed = (reason: string, maybeLanded?: boolean): WalletAdd => {
+    console.error(`[${site}] ⚠️ ITC GIVE-BACK FAILED, the customer is owed this by hand:`, { userId, amount, reason, maybeLanded })
+    return maybeLanded ? { outcome: 'failed', reason, maybeLanded } : { outcome: 'failed', reason }
   }
+
+  // NaN goes over the wire as null, which would blank the wallet. A NUMERIC can arrive as a string,
+  // and adding one to a balance would write 100 and 50 as 10050.
+  const credit = Number(amount)
+  if (!Number.isFinite(credit) || credit < 0) return failed(`not a credit: ${amount}`)
 
   for (let attempt = 0; attempt < attempts; attempt++) {
     const { data: wallet, error: readError } = await db
@@ -126,17 +157,85 @@ export async function addToWallet(
     if (readError || !wallet) return failed(readError?.message ?? 'wallet not found')
 
     const balanceBefore = Number(wallet.itc_balance)
-    const balanceAfter = balanceBefore + amount
+    const balanceAfter = balanceBefore + credit
     const { data: written, error: writeError } = await db
       .from('user_wallets')
       .update({ itc_balance: balanceAfter })
       .eq('user_id', userId)
       .eq('itc_balance', wallet.itc_balance) // optimistic lock
       .select('itc_balance')
-    if (writeError) return failed(writeError.message)
+    if (writeError) return failed(writeError.message, true)
     if (written?.length) return { outcome: 'added', balanceBefore, balanceAfter }
+    await waitBeforeRetry(attempt)
   }
   return failed('the balance kept moving')
+}
+
+/**
+ * Take back up to `amount` from the wallet as it stands now, floored at zero: a refund's clawback
+ * must never push someone negative, so what it could not reach comes back as `shortfall` for the
+ * caller to record. Same lock as a credit, because the floor is only right on a balance that holds.
+ */
+export async function clawBackFromWallet(
+  db: Db,
+  userId: string,
+  amount: number,
+  { site, attempts = GIVE_BACK_ATTEMPTS }: TakeOptions,
+): Promise<WalletClawback> {
+  const failed = (reason: string, maybeLanded?: boolean): WalletClawback => {
+    console.error(`[${site}] ⚠️ ITC CLAWBACK FAILED, this is still owed back:`, { userId, amount, reason, maybeLanded })
+    return maybeLanded ? { outcome: 'failed', reason, maybeLanded } : { outcome: 'failed', reason }
+  }
+
+  const owed = Number(amount)
+  if (!Number.isFinite(owed) || owed < 0) return failed(`not a clawback: ${amount}`)
+
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const { data: wallet, error: readError } = await db
+      .from('user_wallets')
+      .select('itc_balance')
+      .eq('user_id', userId)
+      .single()
+    if (readError || !wallet) return failed(readError?.message ?? 'wallet not found')
+
+    const balanceBefore = Number(wallet.itc_balance)
+    // A wallet already below zero has nothing to take: the min alone would pay it up to zero.
+    const taken = Math.max(0, Math.min(balanceBefore, owed))
+    const shortfall = owed - taken
+    if (taken === 0) return { outcome: 'taken', taken, shortfall, balanceBefore, balanceAfter: balanceBefore }
+
+    const balanceAfter = balanceBefore - taken
+    const { data: written, error: writeError } = await db
+      .from('user_wallets')
+      .update({ itc_balance: balanceAfter })
+      .eq('user_id', userId)
+      .eq('itc_balance', wallet.itc_balance) // optimistic lock
+      .select('itc_balance')
+    if (writeError) return failed(writeError.message, true)
+    if (written?.length) return { outcome: 'taken', taken, shortfall, balanceBefore, balanceAfter }
+    await waitBeforeRetry(attempt)
+  }
+  return failed('the balance kept moving')
+}
+
+/**
+ * Set a wallet to an exact balance, for an admin who typed one. One try and no re-read: the number
+ * was chosen looking at the balance that was read, so if that moved the admin has to look again.
+ * Writing it anyway would erase whatever landed.
+ */
+export async function setWalletBalance(db: Db, userId: string, readBalance: number, newBalance: number): Promise<WalletSet> {
+  const target = Number(newBalance)
+  if (!Number.isFinite(target) || target < 0) return { outcome: 'failed', reason: `not a balance: ${newBalance}` }
+
+  const { data: written, error: writeError } = await db
+    .from('user_wallets')
+    .update({ itc_balance: target })
+    .eq('user_id', userId)
+    .eq('itc_balance', readBalance) // optimistic lock
+    .select('itc_balance')
+  if (writeError) return { outcome: 'failed', reason: writeError.message, maybeLanded: true }
+  if (!written?.length) return { outcome: 'moving' }
+  return { outcome: 'set', balanceBefore: Number(readBalance), balanceAfter: target }
 }
 
 /**

@@ -22,6 +22,7 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import multer from 'multer'
 import crypto from 'crypto'
 import { supabase } from '../lib/supabase.js'
+import { addToWallet } from '../services/itc-wallet.js'
 import { requireAuth } from '../middleware/supabaseAuth.js'
 import { requireAdmin } from '../middleware/requireAdmin.js'
 import {
@@ -90,7 +91,7 @@ function rateLimit(req: Request, res: Response, next: NextFunction): void {
 // ---------------------------------------------------------------------------
 // Supabase-backed implementation of the injectable gate dependencies.
 // ---------------------------------------------------------------------------
-const deps: TryOnDeps = {
+export const deps: TryOnDeps = {
   async getPricing(featureKey) {
     const { data } = await supabase
       .from('imagination_pricing')
@@ -120,14 +121,8 @@ const deps: TryOnDeps = {
   },
 
   async creditWallet(userId, amount) {
-    const { data } = await supabase
-      .from('user_wallets')
-      .select('itc_balance')
-      .eq('user_id', userId)
-      .single()
-    const next = (Number(data?.itc_balance) || 0) + amount
-    await supabase.from('user_wallets').update({ itc_balance: next }).eq('user_id', userId)
-    return next
+    const back = await addToWallet(supabase, userId, amount, { site: 'tryon/refund' })
+    return back.outcome === 'added' ? back.balanceAfter : null
   },
 
   async writeLedger(entry: LedgerEntry) {

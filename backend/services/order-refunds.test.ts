@@ -37,7 +37,7 @@ const DISCOUNT_CODE_ID = '88888888-8888-8888-8888-888888888888'
  * exactly what the idempotency guards depend on against real Postgres.
  *
  * Supports the query shapes order-refunds.ts uses: select+eq chains resolved
- * via maybeSingle() / single() / direct await, update().eq(), insert(), rpc().
+ * via maybeSingle() / single() / direct await, update().eq().select(), insert(), rpc().
  */
 function makeDb(
   tables: Record<string, Array<Record<string, any>>>,
@@ -88,20 +88,23 @@ function makeDb(
         update(patch: Record<string, any>) {
           const filters: Array<[string, any]> = []
           const apply = () => {
-            let n = 0
+            const hit: Array<Record<string, any>> = []
             for (const row of rowsFor(table)) {
               if (filters.every(([col, val]) => row[col] === val)) {
                 Object.assign(row, patch)
-                n++
+                hit.push({ ...row })
               }
             }
-            return n
+            return hit
           }
           const chain: any = {
             eq: (col: string, val: any) => {
               filters.push([col, val])
               return chain
             },
+            select: () => ({
+              then: (resolve: any, reject: any) => Promise.resolve({ data: apply(), error: null }).then(resolve, reject)
+            }),
             then: (resolve: any, reject: any) => {
               apply()
               return Promise.resolve({ data: null, error: null }).then(resolve, reject)
@@ -184,7 +187,7 @@ describe('reverseItcStoreCredit', () => {
     const db = makeDb({ itc_transactions: [spendRow], user_wallets: [] })
     const result = await reverseItcStoreCredit(ORDER_ID, undefined, db)
     expect(result.ok).toBe(false)
-    expect(result.reason).toMatch(/wallet not found/)
+    expect(result.reason).toMatch(/wallet credit failed/)
   })
 })
 

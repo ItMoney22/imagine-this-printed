@@ -316,6 +316,46 @@ Decisions:
   the same money with the lock at all 9 sites; the control erased 22-48 of 60 per site. 65 deliberate breaks: 62 caught, 3
   equivalent. The worker mint has its own hotfix patch. Kit: E:/memory/watchtower/assets/7829adc6/.
 
+## Current request (2026-11-05) — lock the ITC credit writes, refundITC's wallet wipe first (task c2257f7a, iahhm)
+
+The credit side of 08f10cb1, built on Ty's 4a73bf2d as the card says, not on main: addToWallet only exists there. Findings:
+E:/memory/watchtower/assets/08f10cb1/credit-sites-findings.md. Kit and proof: E:/memory/watchtower/assets/c2257f7a/.
+
+Decisions:
+- refundITC answers true or false and never throws. A throw inside a failed job's catch would replace the customer's error,
+  and flare-studio's outer catch would then pay the whole price on top of the short refund.
+- Try-on's creditWallet had the same wipe as refundITC (5,000 became 30 on the old code). It answers null rather than
+  throwing, because routes/tryon.ts settles a failure a second time from its outer catch.
+- addToWallet says maybeLanded when the write itself errored. A caller holding a claim keeps it then, and lets go otherwise.
+- Royalties: a failed credit with nothing moved marks metadata.credit_retry, and the worker's hourly sweep pays it. The mark
+  is the whole test: a bare 'pending' row can be one whose ITC landed before a crash, or one from before this code.
+- /discard and refundGeneration share one claim on mockup_generations.refunded, IS NOT TRUE because the table is not in the
+  migrations. The price now comes from the row, and a refund that fails lets go so a later /discard can pay it.
+- Cancelling a payout: the delete is the claim. payout_requests is not in the migrations either, so no new status value.
+- payout.failed: the claim moved from the route into handlePayoutFailed, so it reads the row in the same statement and an
+  error throws for Stripe to retry. Same rule as unwindCashout: the transfer is reversed before any ITC goes back.
+- Clawbacks floor at zero through clawBackFromWallet, and a wallet already below zero stays where it is.
+- Admin adjust is one try and a 409: the number was typed against the balance that was read.
+- wallet.ts:1047 fixed now, not left dormant: it is one call. /discard fixed, not just documented.
+- Give-back retries went from 5 to 10 with a random spread: 8 refunds at once lost 58 of 160 tries on real Postgres without it.
+
+Left alone: user-products.ts:744 (card 948f9e12) and scripts/inline-3d-dragon.ts (one-off, never deployed).
+creator-studio.ts:297 ignores refundITC's answer: c0e6f9b8 moves that latch from output to input, so a release written here
+would be wrong once it lands.
+
+### File shortlist (approved scope — 2026-11-05 ITC credit lock)
+- `backend/services/itc-wallet.ts` (+ test), `backend/services/imagination-pricing.ts`, `backend/services/creator-margins.ts`
+- `backend/services/user-royalties.ts`, `backend/services/order-refunds.ts` (+ test), `backend/services/stripe-connect.ts`
+- `backend/services/virtual-tryon.ts`, `backend/routes/tryon.ts` (export deps for the test), `backend/routes/community.ts`
+- `backend/routes/wallet.ts`, `backend/routes/realistic-mockups.ts`, `backend/routes/gift-cards.ts`, `backend/routes/stripe.ts`
+- `backend/routes/admin/wallet.ts`, `backend/worker/ai-jobs-worker.ts` (runs the royalty sweep)
+- `backend/routes/itc-credit-lock.test.ts` (new), `backend/routes/itc-charge-lock.test.ts` (fake learns neq and not)
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-05 (iahhm): every credit site routed through the lock; npm run verify 250 files / 3600 pass. The test file run
+  against 4a73bf2d's source erases at every site, E:/memory/watchtower/assets/c2257f7a/red-before-fix.txt.
+
 ## Current request (2026-11-05) — keep engine names out of customer error text (task 7d5d7d86, vinny-carbone)
 
 ### File shortlist (approved scope — 2026-11-05 engine error scrub)

@@ -2,7 +2,15 @@
 // routes/itc-charge-lock.test.ts and imagination-pricing.charge-lock.test.ts; this holds the parts
 // no single route can see: the retry budget, a re-read that fails, and the shape of a refusal.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { addToWallet, BALANCE_MOVED_MESSAGE, refuseCharge, takeForStoreCredit, takeFromWallet } from './itc-wallet.js'
+import {
+  addToWallet,
+  BALANCE_MOVED_MESSAGE,
+  clawBackFromWallet,
+  refuseCharge,
+  setWalletBalance,
+  takeForStoreCredit,
+  takeFromWallet,
+} from './itc-wallet.js'
 
 type Wallet = { itc_balance: number }
 
@@ -249,7 +257,7 @@ describe('addToWallet', () => {
     const back = await addToWallet(db, USER, 25, { site: SITE })
 
     expect(back.outcome).toBe('failed')
-    expect(seen.writes).toBe(5)
+    expect(seen.writes).toBe(10)
     const line = JSON.stringify((console.error as any).mock.calls[0])
     expect(line).toContain('ITC GIVE-BACK FAILED')
     expect(line).toContain(USER)
@@ -261,8 +269,187 @@ describe('addToWallet', () => {
 
     const back = await addToWallet(db, USER, 25, { site: SITE })
 
-    expect(back).toEqual({ outcome: 'failed', reason: 'connection lost' })
+    expect(back).toEqual({ outcome: 'failed', reason: 'connection lost', maybeLanded: true })
     expect(JSON.stringify((console.error as any).mock.calls[0])).toContain('ITC GIVE-BACK FAILED')
+  })
+
+  it('says nothing moved unless the write itself errored, so a caller knows when to let go of a claim', async () => {
+    const { db } = fakeDb({ itc_balance: 40 }, { readError: 'connection lost' })
+
+    const back = await addToWallet(db, USER, 25, { site: SITE })
+
+    expect(back).toEqual({ outcome: 'failed', reason: 'connection lost' })
+  })
+
+  it.each([[NaN], [Infinity], [-5], [undefined as unknown as number]])('refuses %s: null over the wire would blank the wallet', async (amount) => {
+    const wallet = { itc_balance: 40 }
+    const { db, seen } = fakeDb(wallet)
+
+    const back = await addToWallet(db, USER, amount, { site: SITE })
+
+    expect(back.outcome).toBe('failed')
+    expect(seen.writes).toBe(0)
+    expect(wallet.itc_balance).toBe(40)
+  })
+
+  it('adds a NUMERIC that arrived as a string, instead of writing 40 and 25 as 4025', async () => {
+    const wallet = { itc_balance: 40 }
+    const { db } = fakeDb(wallet)
+
+    await addToWallet(db, USER, '25' as unknown as number, { site: SITE })
+
+    expect(wallet.itc_balance).toBe(65)
+  })
+})
+
+describe('takeFromWallet with allowNegative', () => {
+  it('re-reads past a short balance only when told to, because an admin debit may go negative', async () => {
+    const wallet = { itc_balance: 40 }
+    const { db } = fakeDb(wallet, {
+      beforeWrite: (write) => {
+        if (write === 1) wallet.itc_balance = 10
+      },
+    })
+
+    const take = await takeFromWallet(db, USER, 40, 25, { site: SITE, allowNegative: true })
+
+    expect(take).toEqual({ outcome: 'taken', balanceBefore: 10, balanceAfter: -15 })
+    expect(wallet.itc_balance).toBe(-15)
+  })
+
+  it('still stops at a short balance by default', async () => {
+    const wallet = { itc_balance: 40 }
+    const { db } = fakeDb(wallet, {
+      beforeWrite: (write) => {
+        if (write === 1) wallet.itc_balance = 10
+      },
+    })
+
+    expect(await takeFromWallet(db, USER, 40, 25, { site: SITE })).toEqual({ outcome: 'short', current: 10 })
+  })
+})
+
+describe('clawBackFromWallet', () => {
+  it('takes what is owed from a fresh read and says what is left', async () => {
+    const wallet = { itc_balance: 100 }
+    const { db } = fakeDb(wallet)
+
+    const claw = await clawBackFromWallet(db, USER, 40, { site: SITE })
+
+    expect(claw).toEqual({ outcome: 'taken', taken: 40, shortfall: 0, balanceBefore: 100, balanceAfter: 60 })
+  })
+
+  it('floors at zero and reports the shortfall', async () => {
+    const wallet = { itc_balance: 25 }
+    const { db } = fakeDb(wallet)
+
+    const claw = await clawBackFromWallet(db, USER, 40, { site: SITE })
+
+    expect(claw).toEqual({ outcome: 'taken', taken: 25, shortfall: 15, balanceBefore: 25, balanceAfter: 0 })
+    expect(wallet.itc_balance).toBe(0)
+  })
+
+  it('works the floor out again when a spend lands in the gap, or it would take more than is there', async () => {
+    const wallet = { itc_balance: 100 }
+    const { db } = fakeDb(wallet, {
+      beforeWrite: (write) => {
+        if (write === 1) wallet.itc_balance = 30
+      },
+    })
+
+    const claw = await clawBackFromWallet(db, USER, 40, { site: SITE })
+
+    expect(claw).toEqual({ outcome: 'taken', taken: 30, shortfall: 10, balanceBefore: 30, balanceAfter: 0 })
+    expect(wallet.itc_balance).toBe(0)
+  })
+
+  it('never pays a wallet that is already below zero up to zero', async () => {
+    const wallet = { itc_balance: -20 }
+    const { db, seen } = fakeDb(wallet)
+
+    const claw = await clawBackFromWallet(db, USER, 40, { site: SITE })
+
+    expect(claw).toEqual({ outcome: 'taken', taken: 0, shortfall: 40, balanceBefore: -20, balanceAfter: -20 })
+    expect(seen.writes).toBe(0)
+    expect(wallet.itc_balance).toBe(-20)
+  })
+
+  it('writes nothing on a failed read', async () => {
+    const wallet = { itc_balance: 100 }
+    const { db, seen } = fakeDb(wallet, { readError: 'connection lost' })
+
+    const claw = await clawBackFromWallet(db, USER, 40, { site: SITE })
+
+    expect(claw.outcome).toBe('failed')
+    expect(seen.writes).toBe(0)
+  })
+
+  it('says a failed write may have landed, so the step is not run again blind', async () => {
+    const { db } = fakeDb({ itc_balance: 100 }, { writeError: 'connection lost' })
+
+    expect(await clawBackFromWallet(db, USER, 40, { site: SITE })).toEqual({
+      outcome: 'failed',
+      reason: 'connection lost',
+      maybeLanded: true,
+    })
+  })
+
+  it('gives up with a log line on a wallet that will not hold still', async () => {
+    const wallet = { itc_balance: 100 }
+    const { db, seen } = fakeDb(wallet, {
+      beforeWrite: () => {
+        wallet.itc_balance += 1
+      },
+    })
+
+    const claw = await clawBackFromWallet(db, USER, 40, { site: SITE })
+
+    expect(claw.outcome).toBe('failed')
+    expect(seen.writes).toBe(10)
+    expect(JSON.stringify((console.error as any).mock.calls[0])).toContain('ITC CLAWBACK FAILED')
+  })
+
+  it.each([[NaN], [-5]])('refuses %s', async (amount) => {
+    const { db, seen } = fakeDb({ itc_balance: 100 })
+
+    expect((await clawBackFromWallet(db, USER, amount, { site: SITE })).outcome).toBe('failed')
+    expect(seen.writes).toBe(0)
+  })
+})
+
+describe('setWalletBalance', () => {
+  it('sets the exact balance while the read still holds', async () => {
+    const wallet = { itc_balance: 100 }
+    const { db } = fakeDb(wallet)
+
+    expect(await setWalletBalance(db, USER, 100, 500)).toEqual({ outcome: 'set', balanceBefore: 100, balanceAfter: 500 })
+    expect(wallet.itc_balance).toBe(500)
+  })
+
+  it('writes nothing and does not retry if the balance moved: the admin has to look again', async () => {
+    const wallet = { itc_balance: 100 }
+    const { db, seen } = fakeDb(wallet, {
+      beforeWrite: () => {
+        wallet.itc_balance = 70
+      },
+    })
+
+    expect(await setWalletBalance(db, USER, 100, 500)).toEqual({ outcome: 'moving' })
+    expect(wallet.itc_balance).toBe(70)
+    expect(seen.writes).toBe(1)
+  })
+
+  it.each([[NaN], [-1]])('refuses %s as a balance', async (value) => {
+    const { db, seen } = fakeDb({ itc_balance: 100 })
+
+    expect((await setWalletBalance(db, USER, 100, value)).outcome).toBe('failed')
+    expect(seen.writes).toBe(0)
+  })
+
+  it('says a failed write may have landed', async () => {
+    const { db } = fakeDb({ itc_balance: 100 }, { writeError: 'connection lost' })
+
+    expect(await setWalletBalance(db, USER, 100, 500)).toEqual({ outcome: 'failed', reason: 'connection lost', maybeLanded: true })
   })
 })
 

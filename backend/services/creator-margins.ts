@@ -16,9 +16,25 @@
  * Safe to call from BOTH paid paths (stripe.ts handleCheckoutOrderPayment and
  * the webhooks.ts payment_intent.succeeded fallback), same as
  * decrementBlanksForOrder.
+ *
+ * Paying it: the row is inserted 'pending', then the wallet moves under the lock in
+ * services/itc-wallet.ts, then the row says 'credited'. A row only says that once its own ITC landed,
+ * so two orders at once cannot pay one royalty and mark both.
+ *
+ * A credit that fails with nothing moved marks the row metadata.credit_retry, and the worker's
+ * hourly sweep (retryOwedRoyalties) pays it. The mark is the whole test: a bare 'pending' row can be
+ * one whose ITC landed before a crash, or one from before this code, so it is never retried. Every
+ * such case fails towards not paying twice, and this lists them:
+ *   select * from user_product_royalties where status = 'pending' and not metadata ? 'credit_retry';
  */
 
 import { supabase } from '../lib/supabase.js'
+import { addToWallet } from './itc-wallet.js'
+
+const CREDIT_SITE = 'creator-margins'
+
+/** How many owed royalties one sweep pays. Normally none. */
+const RETRY_BATCH = 50
 
 const LEGACY_ROYALTY_PERCENT = 15 // no-cost-basis fallback — matches user-royalties.ts
 const ITC_PER_CENT = 1 // 1 cent = 1 ITC (matches user-royalties.ts)
@@ -29,6 +45,99 @@ function feePercent(): number {
 }
 
 type Logger = { info?: Function; warn?: Function; error?: Function } | undefined
+
+type RoyaltyRow = {
+  id: string
+  user_id: string
+  product_id: string | null
+  order_id: string | null
+  itc_amount: number | string
+  metadata: Record<string, any> | null
+}
+
+/** Mark a pending row as owed, so the sweep pays it. Only for a credit where nothing moved. */
+export async function queueRoyaltyRetry(royalty: RoyaltyRow, reason: string, log?: Logger): Promise<void> {
+  const { error } = await supabase
+    .from('user_product_royalties')
+    .update({ metadata: { ...(royalty.metadata ?? {}), credit_retry: { at: new Date().toISOString(), reason } } })
+    .eq('id', royalty.id)
+    .eq('status', 'pending')
+  if (error) log?.error?.({ err: error, royaltyId: royalty.id }, '[creator-margins] could not mark the royalty for a retry')
+}
+
+/** Pay one pending row, and only mark it credited once its ITC landed. */
+async function payRoyalty(royalty: RoyaltyRow, log?: Logger): Promise<void> {
+  const itcAmount = Number(royalty.itc_amount)
+  const credit = await addToWallet(supabase, royalty.user_id, itcAmount, { site: CREDIT_SITE })
+  if (credit.outcome !== 'added') {
+    log?.error?.({ reason: credit.reason, creatorId: royalty.user_id, royaltyId: royalty.id }, '[creator-margins] wallet credit failed — royalty row left pending')
+    if (!credit.maybeLanded) await queueRoyaltyRetry(royalty, credit.reason, log)
+    return
+  }
+
+  const { error: markErr } = await supabase
+    .from('user_product_royalties')
+    .update({ status: 'credited', credited_at: new Date().toISOString() })
+    .eq('id', royalty.id)
+  if (markErr) log?.error?.({ err: markErr, royaltyId: royalty.id }, '[creator-margins] ITC landed but the row still says pending')
+
+  // Ledger entry so creator analytics (itc_transactions type='royalty')
+  // sees storefront earnings too. Non-blocking.
+  const details = royalty.metadata ?? {}
+  const { error: ledgerErr } = await supabase.from('itc_transactions').insert({
+    user_id: royalty.user_id,
+    type: 'royalty',
+    amount: itcAmount,
+    balance_after: credit.balanceAfter,
+    reference: royalty.order_id,
+    metadata: {
+      product_id: royalty.product_id,
+      product_name: details.product_name,
+      order_number: details.order_number,
+      model: details.model,
+      description: `Creator earnings for order ${details.order_number ?? royalty.order_id}`,
+    },
+  })
+  if (ledgerErr) log?.warn?.({ err: ledgerErr }, '[creator-margins] ledger insert failed (non-blocking)')
+
+  log?.info?.({
+    orderId: royalty.order_id,
+    productId: royalty.product_id,
+    creatorId: royalty.user_id,
+    model: details.model,
+    itcAmount,
+  }, '💰 [creator-margins] creator margin credited')
+}
+
+/**
+ * Pay every royalty a failed credit left owed. Taking the mark off is the claim: it is one conditional
+ * write, so of any two sweeps exactly one gets the row back. A failure puts the mark back on.
+ */
+export async function retryOwedRoyalties(log?: Logger): Promise<void> {
+  const { data: rows, error } = await supabase
+    .from('user_product_royalties')
+    .select('id, user_id, product_id, order_id, itc_amount, metadata')
+    .eq('status', 'pending')
+    .not('metadata->credit_retry', 'is', null)
+    .limit(RETRY_BATCH)
+  if (error) {
+    log?.error?.({ err: error }, '[creator-margins] could not read owed royalties')
+    return
+  }
+
+  for (const row of (rows ?? []) as RoyaltyRow[]) {
+    const { credit_retry: _mark, ...metadata } = row.metadata ?? {}
+    const { data: claimed, error: claimErr } = await supabase
+      .from('user_product_royalties')
+      .update({ metadata })
+      .eq('id', row.id)
+      .eq('status', 'pending')
+      .not('metadata->credit_retry', 'is', null)
+      .select('id')
+    if (claimErr || !claimed?.length) continue
+    await payRoyalty({ ...row, metadata }, log)
+  }
+}
 
 export async function accrueCreatorMarginsForOrder(orderId: string, log?: Logger): Promise<void> {
   try {
@@ -123,6 +232,7 @@ export async function accrueCreatorMarginsForOrder(orderId: string, log?: Logger
           metadata: {
             model,
             order_number: order.order_number,
+            product_name: product.name,
             storefront: order.source || null,
             quantity,
             sale_price_cents: saleCents,
@@ -143,57 +253,7 @@ export async function accrueCreatorMarginsForOrder(orderId: string, log?: Logger
         continue
       }
 
-      // Credit the creator's ITC wallet.
-      const { data: wallet, error: walletErr } = await supabase
-        .from('user_wallets')
-        .select('itc_balance')
-        .eq('user_id', product.created_by_user_id)
-        .single()
-      if (walletErr || !wallet) {
-        log?.error?.({ err: walletErr, creatorId: product.created_by_user_id }, '[creator-margins] creator wallet not found — royalty row left pending')
-        continue
-      }
-      const newBalance = (Number(wallet.itc_balance) || 0) + itcAmount
-      const { error: creditErr } = await supabase
-        .from('user_wallets')
-        .update({ itc_balance: newBalance, updated_at: new Date().toISOString() })
-        .eq('user_id', product.created_by_user_id)
-      if (creditErr) {
-        log?.error?.({ err: creditErr, creatorId: product.created_by_user_id }, '[creator-margins] wallet credit failed — royalty row left pending')
-        continue
-      }
-
-      await supabase
-        .from('user_product_royalties')
-        .update({ status: 'credited', credited_at: new Date().toISOString() })
-        .eq('id', royalty.id)
-
-      // Ledger entry so creator analytics (itc_transactions type='royalty')
-      // sees storefront earnings too. Non-blocking.
-      const { error: ledgerErr } = await supabase.from('itc_transactions').insert({
-        user_id: product.created_by_user_id,
-        type: 'royalty',
-        amount: itcAmount,
-        balance_after: newBalance,
-        reference: orderId,
-        metadata: {
-          product_id: product.id,
-          product_name: product.name,
-          order_number: order.order_number,
-          model,
-          description: `Creator earnings for order ${order.order_number}`,
-        },
-      })
-      if (ledgerErr) log?.warn?.({ err: ledgerErr }, '[creator-margins] ledger insert failed (non-blocking)')
-
-      log?.info?.({
-        orderId,
-        productId: product.id,
-        creatorId: product.created_by_user_id,
-        model,
-        marginCents,
-        itcAmount,
-      }, '💰 [creator-margins] creator margin credited')
+      await payRoyalty(royalty, log)
     }
   } catch (err: any) {
     log?.error?.({ err, orderId }, '[creator-margins] accrual failed (non-fatal)')
