@@ -656,9 +656,10 @@ describe('Stripe cashout: nothing is handed back once money has left', () => {
   })
 
   it.each([['words'], [null], [Number.NaN], [-5000], ['1e999']])('refuses %s as an amount and leaves the wallet alone', async (amountItc) => {
-    const { status } = await post('/api/wallet/connect/cashout', { amountItc })
+    const { status, body } = await post('/api/wallet/connect/cashout', { amountItc })
 
     expect(status).toBe(400)
+    expect(body.error).toMatch(/Minimum cashout/)
     expect(balance()).toBe(START)
     expect(outside.transferCreate).not.toHaveBeenCalled()
   })
@@ -799,6 +800,17 @@ describe('designer tools: the charge comes before the paid work', () => {
 
     expect(status).toBe(500)
     expect(balance()).toBe(55)
+  })
+
+  it('a failure that throws while it is being answered still gives the price back only once', async () => {
+    // Rejected with nothing, so reading .message off it throws after the give-back, into the outer catch.
+    outside.replicateRun.mockRejectedValue(null)
+
+    const { status } = await generate()
+
+    expect(status).toBe(500)
+    expect(balance()).toBe(55)
+    expect(refunds()).toHaveLength(1)
   })
 
   it('remove-background: a bad data URL is answered before anyone pays', async () => {
@@ -999,6 +1011,42 @@ describe.each([
     expect(balance()).toBe(price() + 30)
     expect(debits().map((row) => row.metadata.job_id)).toEqual([JOB])
     expect(refunds().map((row) => row.metadata.job_id)).toEqual([JOB])
+  })
+
+  it('a spend landing in the gap of the refund survives it', async () => {
+    queue(price() + 30)
+    inTheGap(() => setBalance(balance() - 5), (write) => write === 2)
+
+    await processQueuedJobs()
+
+    expect(balance()).toBe(price() + 30 - 5)
+    expect(refunds()).toHaveLength(1)
+  })
+
+  it('two runs of one job failing together pay the refund once', async () => {
+    queue(30)
+    alreadyCharged(price())
+    // The other run gets there first, while this one is inside the model call.
+    const otherRunRefunds = async () => {
+      setBalance(balance() + price())
+      db.state.tables.itc_transactions.push({
+        id: 'other-run-refund',
+        user_id: USER,
+        type: 'credit',
+        amount: price(),
+        reference: '3d_model_refund',
+        metadata: { job_id: JOB },
+      })
+      throw new Error('the model is down')
+    }
+    outside.predictionCreate.mockImplementation(otherRunRefunds)
+    outside.trellis.mockImplementation(otherRunRefunds)
+    outside.tripo.mockImplementation(otherRunRefunds)
+
+    await processQueuedJobs()
+
+    expect(refunds()).toHaveLength(1)
+    expect(balance()).toBe(30 + price())
   })
 
   it('a job the stale sweep put back does not pay a second time', async () => {

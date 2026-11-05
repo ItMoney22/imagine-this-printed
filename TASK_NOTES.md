@@ -283,7 +283,9 @@ Decisions:
   question. Work that then fails gives the price back, once. This is the "refuse before the work" option on the card.
 - order-payment: no more Math.max(0, ...). A short wallet has nothing taken, and the order goes On Hold, still paid, with
   orders.metadata.itc_shortfall and a bell. It keeps the default retry: its claim is one atomic UPDATE, so only one
-  delivery gets there. The worker keeps it too, for the same reason (claimQueuedJob).
+  delivery gets there. The worker keeps it too, for the same reason (claimQueuedJob). The hold stops shipping (the order
+  state machine refuses on_hold to shipped) but not /print-bridge/queue, which reads payment_status only. Left alone on
+  purpose: skipping held orders there would let the cursor pass them, and a released order would then never print.
 - A guard that is a plain read takes attempts: 1; a guard that is one atomic write does not. Written on the helper.
   That found two more: creator-studio /select-image (replay guard) and studio-flow meterShotsOnce (studio_billing stamp)
   both ran a plain-read guard into deductITC's default retry. deductITC and meterITC now take attempts. Narrowed, not
@@ -310,6 +312,9 @@ Decisions:
 
 ### Work log (append-only)
 - 2026-11-05 (ty-vale): read all 9 listed sites and every caller first; red run on the unlocked code, then the fixes.
+- 2026-11-05 (ty-vale): red 78 of 119 on the unlocked code. Real Postgres + PostgREST, 3 runs: 0 credits erased and 0 sold on
+  the same money with the lock at all 9 sites; the control erased 22-48 of 60 per site. 65 deliberate breaks: 62 caught, 3
+  equivalent. The worker mint has its own hotfix patch. Kit: E:/memory/watchtower/assets/7829adc6/.
 
 ## Current request (2026-11-05) — keep engine names out of customer error text (task 7d5d7d86, vinny-carbone)
 
