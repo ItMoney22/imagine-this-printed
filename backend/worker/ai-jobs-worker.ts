@@ -22,6 +22,7 @@ import { sweepLowStockBlanks } from '../services/blank-inventory.js'
 import { monitorHealthAndOrders } from '../services/order-monitor.js'
 import { sweepMissingSeoPacks } from '../services/seo-pack.js'
 import { claimOnce } from '../lib/webhook-helpers.js'
+import { settleFailedPaidJobs } from '../services/itc-charge-refund.js'
 import sharp from 'sharp'
 import Replicate from 'replicate'
 
@@ -227,6 +228,14 @@ export async function processQueuedJobs() {
           console.error('[worker] ❌ Error checking job:', job.id, error)
         }
       }
+    }
+
+    // Last, so a paid image job that failed on this tick gets its ITC back on this tick.
+    // A failure here must not stop the queue: the sweep runs again in five seconds.
+    try {
+      await settleFailedPaidJobs(supabase)
+    } catch (err: any) {
+      console.error('[worker] ❌ Paid job refund sweep failed:', err?.message || err)
     }
   } catch (error) {
     console.error('[worker] ❌ Worker error:', error)

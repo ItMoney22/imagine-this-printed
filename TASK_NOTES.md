@@ -42,6 +42,42 @@ Decisions:
   auth, 12 red first; 13 deliberate breaks all caught, a literal /variations copy turns 12 red. verify green: 244 files,
   3212 tests. Sizing query NOT run on prod: Sifu refused the only key that reaches it, so it went to Nine on a card.
 
+## Current request (2026-11-05) — give the ITC back when a paid image job fails in the worker (task f6d2643f, marcus-wolfe)
+
+fec7dda5 (SHIP 40785280; this branch carries it, so either can land first) covers failures inside POST /create. A job that queues fine and
+then fails in the worker kept the 50 ITC. Same hole on /variations: three jobs on one 25 ITC charge.
+
+Decisions:
+- The worker settles from a sweep at the end of every tick, not from each failure site. 'failed' is written from four
+  places (worker catch, worker poll, /:id/status poll, replicate-callback), and a sweep that reads the status catches all
+  of them and retries a refund that hit a database blip.
+- The latch sits on the charge's own ledger row: metadata.refund_claim, compare-and-swap. NOT on ai_jobs.output: the admin
+  retry route wipes output, so the creator-studio latch copied here would pay twice. NOT per job: three variation jobs
+  share one charge, and the money is what can only be owed once.
+- The guard index (itc_transactions_one_refund_per_debit): its migration file reached main 11/4 (422951b4, train:
+  refund-guard), but nothing on record says that SQL ever ran on prod, and query 3 (card 91cf3f07) has not run. So live
+  state is UNKNOWN. The latch does not need the index either way. No new migration: 20261013120000 already holds it, is
+  idempotent, and is what to apply if query 3 comes back empty.
+- /variations: ONE refund row per charge, once all three jobs are done, for the share that failed: round(25 x failed / 3)
+  = 8, 17, 25. One row because the guard index allows one row per debit; waits because a blocked sibling may still deliver.
+- A blocked, queued or running job on the charge holds the whole charge. Blocked is held, not failed.
+
+### File shortlist (approved scope — 2026-11-05 worker refund)
+- `backend/services/itc-charge-refund.ts` (new): the sweep, the latch, the /variations rule
+- `backend/worker/ai-jobs-worker.ts`: one call at the end of processQueuedJobs
+- `backend/worker/ai-jobs-worker.charge-refund.test.ts` (new): real route + real worker loop + real admin retry
+- `backend/routes/user-products.ts`: POST /create and POST /:id/variations stamp the charge id on the job; the
+  /variations charge row reads its id back. Nothing else in /variations moves: its refund bugs are card 948f9e12.
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-05 (marcus-wolfe): scope filed; branch fast-forwarded to fec7dda5 (it sat 68 behind main, and the refund
+  shape the card names only exists on that commit).
+- 2026-11-05 (marcus-wolfe): sweep, latch and /variations rule built; 47 tests through the real routes, real worker loop
+  and real admin retry, 34 red first. Real Postgres + PostgREST, 8 racing sweeps x 40 charges: 39 overpaid with the latch
+  removed, 0 with it, with or without the guard index. A read-through found a worker that lost the latch closed the job,
+  stranding a refund its holder was about to retry; fixed test first, it now waits and only gives up on a dead latch.
+
 ## Current request (2026-11-01) — Etsy pet order: --apply fixes the order and re-queues the line (task 4ef9db82, zero-earth019)
 
 Follow-up of 5d007181 (ada-brooks 7daf849; this branch is a fast-forward of it). A held Etsy pet ornament line, re-run

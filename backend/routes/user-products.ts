@@ -6,6 +6,7 @@ import { requireAuth } from '../middleware/supabaseAuth.js'
 import { getPrediction, GHOST_MANNEQUIN_SUPPORTED_CATEGORIES, GHOST_MANNEQUIN_SUPPORTED_PRODUCT_TYPES } from '../services/replicate.js'
 import { sendEmail } from '../utils/email.js'
 import { isCreatorProductMeta } from '../shared/creator-product.js'
+import { chargeStamp } from '../services/itc-charge-refund.js'
 
 const router = Router()
 
@@ -184,7 +185,8 @@ router.post('/create', requireAuth, async (req: Request, res: Response): Promise
       console.error('[user-products] ⚠️ Failed to log transaction (non-blocking):', txError)
       // Non-blocking - continue even if transaction logging fails
     }
-    openCharge.debitId = chargeRow?.id ?? null
+    const chargeId: string | null = chargeRow?.id ?? null
+    openCharge.debitId = chargeId
 
     console.log('[user-products] 💰 ITC deducted:', {
       userId,
@@ -332,6 +334,8 @@ router.post('/create', requireAuth, async (req: Request, res: Response): Promise
           printStyle,
           imageStyle,
           modelId,
+          // The worker refunds this charge if the image fails for good.
+          ...chargeStamp(chargeId, 1),
         },
       })
       .select()
@@ -652,14 +656,14 @@ router.post('/:id/variations', requireAuth, async (req: Request, res: Response):
       .eq('user_id', userId)
 
     // Log transaction (itc_transactions live schema: type/amount/balance_after/reference/metadata)
-    const { error: varTxError } = await supabase.from('itc_transactions').insert({
+    const { data: variationCharge, error: varTxError } = await supabase.from('itc_transactions').insert({
       user_id: userId,
       type: 'usage',
       amount: -VARIATION_COST_ITC,
       balance_after: newBalance,
       reference: 'design_variation',
       metadata: { product_id: id, variation_type: variationType, description: `Design variations (${variationType}) for product` }
-    })
+    }).select('id').single()
     if (varTxError) console.error('[user-products] ⚠️ variation ledger insert failed:', varTxError.message)
 
     // Get original prompt
@@ -713,6 +717,8 @@ router.post('/:id/variations', requireAuth, async (req: Request, res: Response):
         variation_index: idx,
         variation_type: variationType,
         original_prompt: originalPrompt,
+        // One charge across all of them: the worker refunds the share that fails for good.
+        ...chargeStamp(variationCharge?.id ?? null, variationPrompts.length),
       },
     }))
 
