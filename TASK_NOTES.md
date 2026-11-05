@@ -316,6 +316,21 @@ Decisions:
   the same money with the lock at all 9 sites; the control erased 22-48 of 60 per site. 65 deliberate breaks: 62 caught, 3
   equivalent. The worker mint has its own hotfix patch. Kit: E:/memory/watchtower/assets/7829adc6/.
 
+## Current request (2026-11-05) — refund a hung 3D job, stop the sweep re-running a live Tripo job (task 80d59527, lucas-blaze)
+
+Two gaps in processQueuedJobs, found beside 7829adc6. Based on Ty's 4a73bf2d, not main: the refundItc keyed to the job only
+exists on that stack, and main's takes no job at all. Backstory: E:/memory/watchtower/assets/7829adc6/audit.md.
+
+### File shortlist (approved scope — 2026-11-05 hung 3D job)
+- `backend/worker/ai-jobs-worker.ts`: the sweep, the ceiling, jobLedger, one list of Tripo job types
+- `backend/worker/ai-jobs-worker.hung-3d.test.ts` (new)
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-05 (lucas-blaze): both gaps confirmed in the code; branch moved onto 4a73bf2d. Red run on the unfixed worker: 19 of 25.
+- 2026-11-05 (lucas-blaze): sweep and ceiling read one list, TRIPO_JOB_TYPES. The filter stays in the query, so silent Tripo
+  jobs cannot fill the sweep's batch of 20.
+
 ## Current request (2026-11-05) — keep engine names out of customer error text (task 7d5d7d86, vinny-carbone)
 
 ### File shortlist (approved scope — 2026-11-05 engine error scrub)

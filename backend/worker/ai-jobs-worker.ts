@@ -32,6 +32,12 @@ const replicate = new Replicate({ auth: process.env.REPLICATE_API_TOKEN })
 
 const POLL_INTERVAL = 5000 // 5 seconds
 
+// Every job type that bills Tripo. The 12-minute sweep skips these and the 30-minute ceiling ends
+// them, so both read this one list: the sweep once named only the old type, which put the live one
+// back in the queue and paid Tripo twice for one job. The routes queue only the _v2 type today; the
+// old one stays because the worker still runs it.
+const TRIPO_JOB_TYPES = ['3d_model_tripo', '3d_model_tripo_v2']
+
 // In-flight guard: prevents overlapping processQueuedJobs() invocations. Jobs
 // like Tripo3D (2-10 min) or Replicate (up to minutes) routinely outlast the
 // 5s POLL_INTERVAL, so without this a slow-running tick and the next tick's
@@ -89,8 +95,10 @@ export async function processQueuedJobs() {
   processingQueue = true
   try {
     // Recover orphaned 'running' jobs: only when they've been stuck >12 min with no
-    // updates AND aren't 3D Tripo jobs (those legitimately run 2-10 min on fal).
-    // Skipping 3d_model_tripo prevents yanking an actively-running Tripo job mid-execution.
+    // updates AND aren't Tripo jobs. Putting one back runs it from the top, and Tripo
+    // bills that second run whether or not the first is still going. A Tripo job that
+    // really died is the 30-minute ceiling's, below. The list sits in the query, not
+    // the JS filter under it: after .limit(20), silent Tripo jobs would fill the batch.
     //
     // Step Flow (2026-09-02, Track B) ALSO pre-claims jobs as 'running' at
     // insert time — see services/step-flow/shots.ts's queueMockupJob/
@@ -112,7 +120,7 @@ export async function processQueuedJobs() {
       .eq('status', 'running')
       .is('prediction_id', null)
       .lt('updated_at', twelveMinAgo)
-      .neq('type', '3d_model_tripo')
+      .not('type', 'in', `(${TRIPO_JOB_TYPES.join(',')})`)
       .limit(20)
     const stuck = (stuckCandidates || []).filter((j: any) => !j.input?.stepKey)
     if (stuck.length > 0) {
@@ -126,7 +134,7 @@ export async function processQueuedJobs() {
     }
 
     // Hard 30-min ceiling for 3D Tripo jobs. The 12-min sweep above intentionally
-    // skips these because Tripo legitimately runs 2-10 min, but a task that dies
+    // skips these because a second run is a second Tripo bill, but a task that dies
     // mid-flight can squat in 'running' indefinitely. Past 30 min, mark FAILED
     // (not requeued) so we don't re-pay for a generation that may still land.
     // User can manually retry from the UI.
@@ -137,7 +145,7 @@ export async function processQueuedJobs() {
       .from('ai_jobs')
       .select('id, updated_at')
       .eq('status', 'running')
-      .in('type', ['3d_model_tripo', '3d_model_tripo_v2'])
+      .in('type', TRIPO_JOB_TYPES)
       .lt('updated_at', thirtyMinAgo)
       .limit(20)
     if (hung3d && hung3d.length > 0) {
@@ -1567,7 +1575,7 @@ async function startJob(job: any) {
   } else if (job.type === '3d_model_trellis') {
     // Legacy: TRELLIS (kept for in-flight jobs from before the Tripo3D switch)
     await process3DModelTrellis(job)
-  } else if (job.type === '3d_model_tripo' || job.type === '3d_model_tripo_v2') {
+  } else if (TRIPO_JOB_TYPES.includes(job.type)) {
     // Tripo3D v2.5 — size-tier driven, image-to-3D in one shot
     await process3DModelTripo(job)
   }
