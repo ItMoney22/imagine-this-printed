@@ -39,6 +39,14 @@ Decisions:
 - --apply re-runs the same pipeline; storage is content-addressed (print folder = hash of the values, portrait cached
   by photo), so existing files are reused, not rewritten.
 
+### File shortlist (approved scope — 2026-11-05 creator studio refund once, task b8074ada)
+- `backend/routes/creator-studio.ts` (status route: mark moves to input), `backend/routes/admin/ai-products.ts` (retry
+  carries an old output mark across), `backend/routes/creator-studio.refund-once.test.ts` (new), `TASK_NOTES.md`
+- 2026-11-05 (vinny-carbone): reproduced first, real routes: one retry left the wallet at 160, five at 320, on a 120 start.
+  The mark now lives in input. Output is still read, and the retry carries an old output mark across, because a plain
+  move would have refunded every job already refunded. 20/20 route tests, 15/15 mutants, verify 3217 green; real Postgres
+  + PostgREST run twice: 0/40 overpaid with the fix, 40/40 with the claim filter removed.
+
 ### File shortlist (approved scope — 2026-11-01 Etsy pet re-queue)
 - `backend/scripts/etsy-pet-order.ts` (--apply)
 - `backend/services/pet-ornament/etsy-order.ts` (+ test: applyEtsyPetLine)

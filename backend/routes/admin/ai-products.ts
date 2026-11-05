@@ -1764,9 +1764,13 @@ router.post('/jobs/:jobId/retry', requireAuth, requireAdmin, async (req: Request
     }
 
     const isInline = job.type === 'replicate_image_v2'
+    // A creator studio job refunded before its mark moved to input still has it
+    // in output, which this reset replaces, so it crosses over here (task b8074ada).
+    const keepRefundMark = job.output?.itc_refunded ? { input: { ...job.input, itc_refunded: true } } : {}
     const { data: updated, error: upErr } = await supabase
       .from('ai_jobs')
       .update({
+        ...keepRefundMark,
         status: isInline ? 'running' : 'queued',
         error: null,
         prediction_id: null,

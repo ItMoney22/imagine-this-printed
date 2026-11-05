@@ -282,15 +282,17 @@ router.get('/:id/status', requireAuth, requireCreator, async (req: Request, res:
 
     // Refund a total generation failure (all four models died) exactly once.
     // The .is() filter makes the update a no-op if another poll already
-    // claimed the refund.
+    // claimed the refund. The mark lives in input because the admin retry
+    // replaces output wholesale (task b8074ada); output is still read for jobs
+    // refunded before it moved, which carry the mark only there.
     for (const job of jobs || []) {
       const itcCharged = Number(job.input?.itcCharged)
-      if (job.status === 'failed' && itcCharged > 0 && !job.output?.itc_refunded) {
+      if (job.status === 'failed' && itcCharged > 0 && !job.input?.itc_refunded && !job.output?.itc_refunded) {
         const { data: claimed } = await supabase
           .from('ai_jobs')
-          .update({ output: { ...(job.output || {}), itc_refunded: true } })
+          .update({ input: { ...job.input, itc_refunded: true } })
           .eq('id', job.id)
-          .is('output->>itc_refunded', null)
+          .is('input->>itc_refunded', null)
           .select('id')
         if (claimed && claimed.length > 0) {
           await pricingService.refundITC(userId, itcCharged, `creator_studio_job_${job.id}`)
