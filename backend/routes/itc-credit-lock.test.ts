@@ -666,6 +666,14 @@ describe('a spend landing between the read and the write survives, at every site
 })
 
 describe('refundITC', () => {
+  it('credits a wallet whose balance is NULL', async () => {
+    rows('user_wallets').push({ id: 'wallet-1', user_id: USER, itc_balance: null, usd_balance: 0 })
+
+    expect(await pricingService.refundITC(USER, 10, 'generate_failed')).toBe(true)
+
+    expect(balance()).toBe(10)
+  })
+
   it('a failed read writes nothing: 5,000 ITC can never become 10', async () => {
     seedWallet(USER, 5000)
     blipOnWalletRead()
@@ -1030,21 +1038,31 @@ describe('payout.failed', () => {
 
     await webhook(payoutEvent('payout.failed'))
 
-    expect(outside.transferReverse).toHaveBeenCalledWith('tr_1', expect.objectContaining({ metadata: expect.objectContaining({ cashout_request_id: CASHOUT }) }))
+    expect(outside.transferReverse).toHaveBeenCalledWith(
+      'tr_1',
+      expect.objectContaining({ metadata: expect.objectContaining({ cashout_request_id: CASHOUT }) }),
+      { idempotencyKey: `cashout-reversal-${CASHOUT}` },
+    )
     expect(balance()).toBe(5100)
   })
 
-  it('keeps the ITC when the reversal fails, and says why on the row', async () => {
+  it('keeps the ITC when the reversal fails, says why on the row, and has Stripe deliver it again', async () => {
     seedWallet(USER, 100)
     seedCashout()
-    outside.transferReverse.mockRejectedValue(new Error('insufficient funds'))
+    outside.transferReverse.mockRejectedValueOnce(new Error('Stripe is down'))
 
-    const { status } = await webhook(payoutEvent('payout.failed'))
+    const first = await webhook(payoutEvent('payout.failed'))
 
-    expect(status).toBe(200)
+    expect(first.status).toBe(500)
     expect(balance()).toBe(100)
-    expect(rows('itc_cashout_requests')[0]).toMatchObject({ status: 'failed', failure_code: 'transfer_not_reversed' })
+    expect(rows('itc_cashout_requests')[0]).toMatchObject({ status: 'processing', failure_code: 'transfer_not_reversed' })
     expect(logged()).toContain('CASHOUT STRANDED')
+
+    const second = await webhook(payoutEvent('payout.failed'))
+
+    expect(second.status).toBe(200)
+    expect(balance()).toBe(5100)
+    expect(rows('itc_cashout_requests')[0]).toMatchObject({ status: 'failed', failure_code: 'account_closed' })
   })
 
   it('keeps the ITC when there is no transfer on record to reverse', async () => {
@@ -1053,8 +1071,9 @@ describe('payout.failed', () => {
     const event = payoutEvent('payout.failed')
     delete (event.data.object.metadata as any).transfer_id
 
-    await webhook(event)
+    const { status } = await webhook(event)
 
+    expect(status).toBe(500)
     expect(balance()).toBe(100)
     expect(rows('itc_cashout_requests')[0].failure_code).toBe('transfer_not_reversed')
   })
@@ -1065,7 +1084,7 @@ describe('payout.failed', () => {
 
     await webhook(payoutEvent('payout.failed'))
 
-    expect(outside.transferReverse).toHaveBeenCalledWith('tr_1', expect.anything())
+    expect(outside.transferReverse).toHaveBeenCalledWith('tr_1', expect.anything(), expect.anything())
     expect(balance()).toBe(5100)
   })
 
@@ -1091,14 +1110,17 @@ describe('payout.failed', () => {
     expect(outside.transferReverse).toHaveBeenCalledTimes(1)
   })
 
-  it('two deliveries at once pay once', async () => {
+  it('two deliveries at once pay once, and any second reversal carries the same key', async () => {
     seedWallet(USER, 100)
     seedCashout()
+    db.state.intercept = meetAt('itc_cashout_requests', 'select', 2)
 
     await Promise.all([webhook(payoutEvent('payout.failed')), webhook(payoutEvent('payout.failed'))])
 
     expect(balance()).toBe(5100)
-    expect(outside.transferReverse).toHaveBeenCalledTimes(1)
+    expect(ledger((row) => row.type === 'refund')).toHaveLength(1)
+    const keys = outside.transferReverse.mock.calls.map(([, , options]) => options.idempotencyKey)
+    expect(new Set(keys)).toEqual(new Set([`cashout-reversal-${CASHOUT}`]))
   })
 
   it('a late payout.paid cannot undo the failure and let a redelivery pay again', async () => {
@@ -1122,10 +1144,10 @@ describe('payout.failed', () => {
     expect(balance()).toBe(5100)
   })
 
-  it('an error on the claim answers 500, so Stripe delivers it again with nothing moved', async () => {
+  it('an error reading the row answers 500, so Stripe delivers it again with nothing moved', async () => {
     seedWallet(USER, 100)
     seedCashout()
-    db.state.intercept = ({ table, op }) => (table === 'itc_cashout_requests' && op === 'update' ? { message: 'connection lost' } : null)
+    db.state.intercept = ({ table, op }) => (table === 'itc_cashout_requests' && op === 'select' ? { message: 'connection lost' } : null)
 
     const { status } = await webhook(payoutEvent('payout.failed'))
 
@@ -1139,16 +1161,89 @@ describe('payout.failed', () => {
     expect(balance()).toBe(5100)
   })
 
-  it('a credit that cannot land says so on the row, after the money came back', async () => {
+  it('an error on the claim answers 500, and the redelivery still pays', async () => {
+    seedWallet(USER, 100)
+    seedCashout()
+    db.state.intercept = ({ table, op }) => (table === 'itc_cashout_requests' && op === 'update' ? { message: 'connection lost' } : null)
+
+    const { status } = await webhook(payoutEvent('payout.failed'))
+
+    expect(status).toBe(500)
+    expect(balance()).toBe(100)
+
+    db.state.intercept = null
+    await webhook(payoutEvent('payout.failed'))
+
+    expect(balance()).toBe(5100)
+  })
+
+  it('a credit that cannot land lets go, and the redelivery pays without reversing a second time', async () => {
     seedWallet(USER, 100)
     seedCashout()
     blipOnWalletRead()
 
-    await webhook(payoutEvent('payout.failed'))
+    const first = await webhook(payoutEvent('payout.failed'))
 
+    expect(first.status).toBe(500)
     expect(balance()).toBe(100)
     expect(ledger()).toHaveLength(0)
+    expect(rows('itc_cashout_requests')[0]).toMatchObject({ status: 'processing', failure_code: 'itc_not_returned' })
+
+    db.state.intercept = null
+    const second = await webhook(payoutEvent('payout.failed'))
+
+    expect(second.status).toBe(200)
+    expect(balance()).toBe(5100)
+    expect(outside.transferReverse).toHaveBeenCalledTimes(1)
+  })
+
+  it('a write that errored may have landed, so it answers 200 and is never delivered again', async () => {
+    seedWallet(USER, 100)
+    seedCashout()
+    db.state.intercept = ({ table, op }) => (table === 'user_wallets' && op === 'update' ? { message: 'write failed' } : null)
+
+    const { status } = await webhook(payoutEvent('payout.failed'))
+
+    expect(status).toBe(200)
     expect(rows('itc_cashout_requests')[0]).toMatchObject({ status: 'failed', failure_code: 'itc_not_returned' })
+  })
+})
+
+describe('an ITC purchase from Stripe', () => {
+  const purchased = () => webhook({
+    type: 'payment_intent.succeeded',
+    data: { object: { id: 'pi_1', amount: 500, metadata: { userId: USER, itcAmount: '500', packagePriceUSD: '5' } } },
+  })
+
+  it('a failed read answers 500, so Stripe delivers it again and the customer still gets it', async () => {
+    seedWallet(USER, 100)
+    blipOnWalletRead()
+
+    expect((await purchased()).status).toBe(500)
+    expect(balance()).toBe(100)
+
+    db.state.intercept = null
+    expect((await purchased()).status).toBe(200)
+    expect(balance()).toBe(600)
+  })
+
+  it('a write that errored answers 200: delivered again, a credit that did land would pay twice', async () => {
+    seedWallet(USER, 100)
+    db.state.intercept = ({ table, op }) => (table === 'user_wallets' && op === 'update' ? { message: 'write failed' } : null)
+
+    const { status } = await purchased()
+
+    expect(status).toBe(200)
+    expect(logged()).toContain('ITC GIVE-BACK FAILED')
+  })
+
+  it('a redelivery after it landed pays nothing more', async () => {
+    seedWallet(USER, 100)
+
+    await purchased()
+    await purchased()
+
+    expect(balance()).toBe(600)
   })
 })
 
@@ -1252,6 +1347,25 @@ describe('a gift card', () => {
     seedWallet(USER, 100)
     seedCard()
     db.state.intercept = ({ table, op }) => (table === 'user_wallets' && op === 'update' ? { message: 'write failed' } : null)
+
+    await redeem()
+
+    expect(rows('gift_cards')[0].is_active).toBe(false)
+  })
+
+  it('comes back when the database refused the new wallet', async () => {
+    seedCard()
+    db.state.intercept = ({ table, op }) => (table === 'user_wallets' && op === 'insert' ? { code: '23503', message: 'no such user' } : null)
+
+    const { status } = await redeem()
+
+    expect(status).toBe(500)
+    expect(rows('gift_cards')[0].is_active).toBe(true)
+  })
+
+  it('stays spent when the answer to the new wallet was lost: the ITC may be in it', async () => {
+    seedCard()
+    db.state.intercept = ({ table, op }) => (table === 'user_wallets' && op === 'insert' ? { code: '', message: 'fetch failed' } : null)
 
     await redeem()
 

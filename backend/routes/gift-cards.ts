@@ -147,7 +147,9 @@ router.post('/redeem', async (req: Request, res: Response) => {
 
             // A wallet that appeared since the read is the only insert failure worth going on from.
             if (walletInsertError && walletInsertError.code !== '23505') {
-                await putCardBack()
+                // A refusal from the database has a code. No code means the answer was lost, so the
+                // wallet may hold the ITC already, and a card put back would pay a second time.
+                if (walletInsertError.code) await putCardBack()
                 throw walletInsertError
             }
             created = !walletInsertError

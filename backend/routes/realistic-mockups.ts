@@ -661,7 +661,8 @@ type GenerationRefund =
  * back and moves money. The price comes from the row, so it cannot drift from what was charged.
  *
  * IS NOT TRUE, not = false: the table is not in the migrations, so its default cannot be checked here,
- * and a NULL would never match. A refund that could not land lets go, so a later /discard can pay it.
+ * and a NULL would never match. A refund that could not land lets go, so /discard can pay a completed
+ * mockup. A failed render has no Discard button, so for that one addToWallet's log line is the record.
  */
 async function refundGeneration(
   userId: string,

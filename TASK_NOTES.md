@@ -332,13 +332,19 @@ Decisions:
 - /discard and refundGeneration share one claim on mockup_generations.refunded, IS NOT TRUE because the table is not in the
   migrations. The price now comes from the row, and a refund that fails lets go so a later /discard can pay it.
 - Cancelling a payout: the delete is the claim. payout_requests is not in the migrations either, so no new status value.
-- payout.failed: the claim moved from the route into handlePayoutFailed, so it reads the row in the same statement and an
-  error throws for Stripe to retry. Same rule as unwindCashout: the transfer is reversed before any ITC goes back.
+- payout.failed: the claim moved from the route into handlePayoutFailed. Same rule as unwindCashout: the transfer is reversed
+  before any ITC goes back. Stripe's redelivery is the retry: anything that stops short with nothing lost throws, so the row
+  only stays 'failed' once the ITC landed or may have. An idempotency key makes two deliveries one reversal.
+- A wallet whose balance is NULL is locked with IS NULL: eq.null can never match, so it could never have been credited.
+- An ITC purchase whose write errored answers 200: the dedupe reads a ledger row that does not exist yet, so a redelivery
+  would credit twice. addToWallet's log line is the record.
 - Clawbacks floor at zero through clawBackFromWallet, and a wallet already below zero stays where it is.
 - Admin adjust is one try and a 409: the number was typed against the balance that was read.
 - wallet.ts:1047 fixed now, not left dormant: it is one call. /discard fixed, not just documented.
 - Give-back retries went from 5 to 10 with a random spread: 8 refunds at once lost 58 of 160 tries on real Postgres without it.
 
+Known and left: a death between the cancel's delete and its credit loses the request (payout_requests has no status known
+to be safe to claim with). A failed render whose refund also failed has no Discard button, so the log line is the record.
 Left alone: user-products.ts:744 (card 948f9e12) and scripts/inline-3d-dragon.ts (one-off, never deployed).
 creator-studio.ts:297 ignores refundITC's answer: c0e6f9b8 moves that latch from output to input, so a release written here
 would be wrong once it lands.
@@ -350,11 +356,14 @@ would be wrong once it lands.
 - `backend/routes/wallet.ts`, `backend/routes/realistic-mockups.ts`, `backend/routes/gift-cards.ts`, `backend/routes/stripe.ts`
 - `backend/routes/admin/wallet.ts`, `backend/worker/ai-jobs-worker.ts` (runs the royalty sweep)
 - `backend/routes/itc-credit-lock.test.ts` (new), `backend/routes/itc-charge-lock.test.ts` (fake learns neq and not)
+- `backend/routes/itc-charge-lock-rest.test.ts` (unwindCashout says so on the row when its give-back fails)
 - `TASK_NOTES.md`
 
 ### Work log (append-only)
 - 2026-11-05 (iahhm): every credit site routed through the lock; npm run verify 250 files / 3600 pass. The test file run
   against 4a73bf2d's source erases at every site, E:/memory/watchtower/assets/c2257f7a/red-before-fix.txt.
+- 2026-11-05 (iahhm): an independent read found 6 gaps, 5 fixed and 1 documented; verify 250 files / 3610 pass. The rig's first
+  control took the lock and the claims off together and showed 0 extra payments: two payments wrote one number. Split in two.
 
 ## Current request (2026-11-05) — keep engine names out of customer error text (task 7d5d7d86, vinny-carbone)
 

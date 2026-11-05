@@ -12,7 +12,7 @@ import {
   takeFromWallet,
 } from './itc-wallet.js'
 
-type Wallet = { itc_balance: number }
+type Wallet = { itc_balance: number | null }
 
 /** One wallet, the two calls the lock makes, and a hook that runs just before each write lands. */
 const fakeDb = (wallet: Wallet, hooks: { beforeWrite?: (write: number) => void; readError?: string; writeError?: string } = {}) => {
@@ -30,8 +30,8 @@ const fakeDb = (wallet: Wallet, hooks: { beforeWrite?: (write: number) => void; 
         }),
       }),
       update: (patch: Wallet) => ({
-        eq: () => ({
-          eq: (_column: string, expected: number) => ({
+        eq: () => {
+          const lockedOn = (expected: number | null) => ({
             select: async () => {
               seen.writes++
               hooks.beforeWrite?.(seen.writes)
@@ -40,8 +40,16 @@ const fakeDb = (wallet: Wallet, hooks: { beforeWrite?: (write: number) => void; 
               wallet.itc_balance = patch.itc_balance
               return { data: [{ itc_balance: wallet.itc_balance }], error: null }
             },
-          }),
-        }),
+          })
+          return {
+            eq: (_column: string, expected: number) => {
+              // SQL: = NULL matches nothing, and PostgREST sends eq.null to a numeric column as an error.
+              if (expected === null) throw new Error('eq on a NULL balance can never match')
+              return lockedOn(expected)
+            },
+            is: (_column: string, _null: null) => lockedOn(null),
+          }
+        },
       }),
     }),
   }
@@ -290,6 +298,14 @@ describe('addToWallet', () => {
     expect(back.outcome).toBe('failed')
     expect(seen.writes).toBe(0)
     expect(wallet.itc_balance).toBe(40)
+  })
+
+  it('credits a wallet whose balance is NULL: = NULL matches nothing, so it asks by name', async () => {
+    const wallet: Wallet = { itc_balance: null }
+    const { db } = fakeDb(wallet)
+
+    expect(await addToWallet(db, USER, 25, { site: SITE })).toEqual({ outcome: 'added', balanceBefore: 0, balanceAfter: 25 })
+    expect(wallet.itc_balance).toBe(25)
   })
 
   it('adds a NUMERIC that arrived as a string, instead of writing 40 and 25 as 4025', async () => {

@@ -30,6 +30,13 @@ const RETRY_SPREAD_MS = 10
 const waitBeforeRetry = (attempt: number) =>
   new Promise((done) => setTimeout(done, Math.random() * RETRY_SPREAD_MS * (attempt + 1)))
 
+/**
+ * The write only lands on the balance that was read. A column that is NULL equals nothing in SQL, so
+ * that case asks for it by name, or a wallet with no balance could never be credited at all.
+ */
+const onBalance = (write: any, read: unknown) =>
+  read == null ? write.is('itc_balance', null) : write.eq('itc_balance', read) // optimistic lock
+
 export const BALANCE_MOVED_MESSAGE = 'Your balance changed while we were charging it. Nothing was taken, please try again.'
 
 export type WalletTake =
@@ -158,12 +165,8 @@ export async function addToWallet(
 
     const balanceBefore = Number(wallet.itc_balance)
     const balanceAfter = balanceBefore + credit
-    const { data: written, error: writeError } = await db
-      .from('user_wallets')
-      .update({ itc_balance: balanceAfter })
-      .eq('user_id', userId)
-      .eq('itc_balance', wallet.itc_balance) // optimistic lock
-      .select('itc_balance')
+    const write = db.from('user_wallets').update({ itc_balance: balanceAfter }).eq('user_id', userId)
+    const { data: written, error: writeError } = await onBalance(write, wallet.itc_balance).select('itc_balance')
     if (writeError) return failed(writeError.message, true)
     if (written?.length) return { outcome: 'added', balanceBefore, balanceAfter }
     await waitBeforeRetry(attempt)
@@ -205,12 +208,8 @@ export async function clawBackFromWallet(
     if (taken === 0) return { outcome: 'taken', taken, shortfall, balanceBefore, balanceAfter: balanceBefore }
 
     const balanceAfter = balanceBefore - taken
-    const { data: written, error: writeError } = await db
-      .from('user_wallets')
-      .update({ itc_balance: balanceAfter })
-      .eq('user_id', userId)
-      .eq('itc_balance', wallet.itc_balance) // optimistic lock
-      .select('itc_balance')
+    const write = db.from('user_wallets').update({ itc_balance: balanceAfter }).eq('user_id', userId)
+    const { data: written, error: writeError } = await onBalance(write, wallet.itc_balance).select('itc_balance')
     if (writeError) return failed(writeError.message, true)
     if (written?.length) return { outcome: 'taken', taken, shortfall, balanceBefore, balanceAfter }
     await waitBeforeRetry(attempt)
@@ -227,12 +226,8 @@ export async function setWalletBalance(db: Db, userId: string, readBalance: numb
   const target = Number(newBalance)
   if (!Number.isFinite(target) || target < 0) return { outcome: 'failed', reason: `not a balance: ${newBalance}` }
 
-  const { data: written, error: writeError } = await db
-    .from('user_wallets')
-    .update({ itc_balance: target })
-    .eq('user_id', userId)
-    .eq('itc_balance', readBalance) // optimistic lock
-    .select('itc_balance')
+  const write = db.from('user_wallets').update({ itc_balance: target }).eq('user_id', userId)
+  const { data: written, error: writeError } = await onBalance(write, readBalance).select('itc_balance')
   if (writeError) return { outcome: 'failed', reason: writeError.message, maybeLanded: true }
   if (!written?.length) return { outcome: 'moving' }
   return { outcome: 'set', balanceBefore: Number(readBalance), balanceAfter: target }

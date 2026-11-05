@@ -592,6 +592,19 @@ describe('Stripe cashout: nothing is handed back once money has left', () => {
     expect(outside.transferReverse).not.toHaveBeenCalled()
   })
 
+  it('a give-back that cannot land says so on the row, instead of looking finished', async () => {
+    outside.transferCreate.mockRejectedValue(new Error('Stripe is down'))
+    let reads = 0
+    db.state.intercept = ({ table, op }) =>
+      table === 'user_wallets' && op === 'select' && ++reads === 2 ? { message: 'connection lost' } : null
+
+    await post('/api/wallet/connect/cashout', { amountItc: 5000 })
+
+    expect(balance()).toBe(START - 5000)
+    expect(request()).toMatchObject({ status: 'failed', failure_code: 'itc_not_returned' })
+    expect(logged()).toContain('ITC GIVE-BACK FAILED')
+  })
+
   it('a failed payout reverses the transfer before the ITC goes back', async () => {
     outside.payoutCreate.mockRejectedValue(new Error('Instant payouts are not available'))
 

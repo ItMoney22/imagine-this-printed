@@ -1148,7 +1148,7 @@ router.post('/webhook', async (req: Request, res: Response): Promise<any> => {
       case 'payout.failed': {
         const payout = event.data.object as Stripe.Payout
         if (event.account) {
-          // handlePayoutFailed takes its own claim, so a redelivery stops there.
+          // handlePayoutFailed takes its own claim, and throws when Stripe should deliver this again.
           req.log?.info({ payoutId: payout.id, account: event.account }, '[Stripe Connect Webhook] Payout failed')
           const { handlePayoutFailed } = await import('../services/stripe-connect.js')
           await handlePayoutFailed(payout, event.account)
@@ -1642,10 +1642,13 @@ async function handleITCPurchase(paymentIntent: Stripe.PaymentIntent, req: Reque
     return
   }
 
-  // Credit ITC to wallet. A failure throws, so Stripe delivers this again.
+  // Credit ITC to wallet. A failure throws, so Stripe delivers this again. Not one that may have
+  // landed: the dedupe above reads the ledger row, which does not exist yet, so a second delivery would
+  // credit it twice. addToWallet has logged who is owed what.
   const credit = await addToWallet(supabase, userId, itcAmountNum, { site: 'stripe/itc-purchase' })
   if (credit.outcome !== 'added') {
-    req.log?.error({ reason: credit.reason, userId }, 'Failed to update wallet')
+    req.log?.error({ reason: credit.reason, userId, paymentIntentId: paymentIntent.id }, 'Failed to update wallet')
+    if (credit.maybeLanded) return
     throw new Error('Failed to update wallet')
   }
   const newBalance = credit.balanceAfter
