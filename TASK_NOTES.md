@@ -124,7 +124,11 @@ Decisions:
   move onto it and answer byte for byte as they did.
 - buy-digital and payout-request do NOT retry a miss. Each has an "already bought / already pending" guard that runs
   before the charge, so re-reading and charging again walks past it: a double click would pay twice for one download,
-  or file two payouts. One try, then 409 with nothing taken, and the next try lands on the guard.
+  or file two payouts. One try, then 409 with nothing taken, and the next try lands on the guard. Measured: the plain
+  retry lost more than one price in 20 of 20 runs on both routes (67 charges for 20 downloads, 64 payouts for 20).
+- buy-digital reads the wallet BEFORE its ownership check, as payout-request already did. Reading after it, a click could
+  pass the check and then read a clean balance behind the first charge: 1 to 3 runs in 20. Now 0 of 60. Every answer is
+  the same, pinned by tests. Narrowed, not closed: only a unique key on the purchase closes it, and that is a migration.
 - imagination-ai.ts takes the charge out of the try whose catch refunds it. Every refusal there would otherwise refund a
   charge that never landed, which pays the customer for being refused. The lock makes refusals routine, so this is part
   of "nothing taken", not a separate fix.
@@ -146,6 +150,12 @@ Decisions:
 
 ### Work log (append-only)
 - 2026-11-05 (cole-iverson): scope written after reading all 12 sites and every caller, before any code.
+- 2026-11-05 (cole-iverson): tests first, 48 red on the unlocked code. The fake's reads aliased live rows and hid the mint
+  (a stale read updated itself), so reads now hand back copies; the mint test then went red, 55 ended at 80.
+- 2026-11-05 (cole-iverson): built at 50aa7734 and 69c523de. Real Postgres 18.6 + PostgREST 16.5, 3 runs: 0 of 60 erased on
+  all 7 with the lock, 12 to 59 of 60 with it removed; 8 at once on one charge's money: 0 free v 134 to 140. Failed upload:
+  0 up v 250 up over 10 tries. 64 deliberate breaks: 62 caught, 2 equivalent. verify 248 files, 3360 tests. Backend tsc clean.
+  Proof and the credit-site findings: E:/memory/watchtower/assets/08f10cb1/.
 
 ## Current request (2026-11-01) — Etsy pet order: --apply fixes the order and re-queues the line (task 4ef9db82, zero-earth019)
 

@@ -225,8 +225,9 @@ type Site = {
   charges: () => Record<string, any>[]
   /** What the customer got for the money: the row, or the answer, that proves it was served. */
   served: () => number
-  /** The answer when the wallet cannot pay. */
+  /** The answer when the wallet cannot pay, in the words the first check has always used. */
   shortStatus: number
+  shortWords?: string
   failedError: string
   /** A once-only route must not re-read and charge a second time past its own guard. */
   oneTry?: boolean
@@ -245,6 +246,7 @@ const SITES: Site[] = [
     charges: ledgerOf('design_download'),
     served: () => ledgerOf('design_download')().length,
     shortStatus: 402,
+    shortWords: 'You need 100 ITC credits to download. Current balance: 10 ITC',
     failedError: 'Failed to process payment',
   },
   {
@@ -266,6 +268,7 @@ const SITES: Site[] = [
     charges: () => rows('itc_transactions').filter((row) => row.reference === 'community_boost' && row.type === 'usage'),
     served: () => rows('community_boosts').length,
     shortStatus: 402,
+    shortWords: 'Insufficient ITC balance',
     failedError: 'Failed to deduct ITC',
   },
   {
@@ -282,6 +285,7 @@ const SITES: Site[] = [
     charges: () => rows('wallet_transactions').filter((row) => row.transaction_type === 'mockup_generation'),
     served: () => rows('mockup_generations').length,
     shortStatus: 402,
+    shortWords: 'Insufficient ITC balance. Required: 25, Available: 10',
     failedError: 'Failed to deduct ITC',
     ok: false,
   },
@@ -309,6 +313,7 @@ const SITES: Site[] = [
     charges: ledgerOf('feature_usage'),
     served: () => ledgerOf('feature_usage')().length,
     shortStatus: 400,
+    shortWords: 'Insufficient ITC balance',
     failedError: 'Failed to deduct ITC',
   },
 ]
@@ -428,7 +433,7 @@ describe.each(SITES)('$name', (site) => {
     expect(status).toBe(site.oneTry ? 409 : site.shortStatus)
     expect(balance()).toBe(10)
     expectNothingTaken()
-    if (!site.oneTry) expect(JSON.stringify(body)).toContain('10')
+    if (!site.oneTry) expect(JSON.stringify(body)).toContain(site.shortWords)
   })
 
   it('refuses with nothing taken when the balance will not hold still', async () => {
