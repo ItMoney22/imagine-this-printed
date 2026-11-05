@@ -78,6 +78,37 @@ Decisions:
   removed, 0 with it, with or without the guard index. A read-through found a worker that lost the latch closed the job,
   stranding a refund its holder was about to retry; fixed test first, it now waits and only gives up on a dead latch.
 
+## Current request (2026-11-05) — lock the ITC charge write in /create and /variations (task 8572ffe6, ada-brooks)
+
+Both charges read the balance, subtract, and write with no check that it still holds, so a credit landing in that gap
+is erased. Wallet 70, /create reads 70, a 50 ITC refund lands (120), the charge writes 20: the refund is gone.
+
+Decisions:
+- A lock miss RETRIES, 3 attempts like the refunds, and re-checks the balance on every read. Failing the request would
+  turn a customer's refund into a failed paid click. The re-check matters because a spend can land in the gap too, and
+  nothing in the database stops a wallet going negative: decrement_itc and its non-negative CHECK are recorded as never
+  applied (supabase/migrations/MIGRATION_LEDGER.md), which is also why this is the lock and not that RPC.
+- Too little left after a re-read answers the 402 the client already handles, with the fresh balance. A balance that
+  keeps moving past 3 attempts answers 409 with nothing taken, as imagination-station.ts does.
+- The refund code is not touched: takeFromWallet sits beside it and copies the lock. 948f9e12 generalises
+  addBackGenerationCost and refundGenerationCharge, so sharing a helper with them now would collide with that card.
+- Based on Marcus's cc4e440c, not main: the refund, the test file and the job stamp only exist there.
+
+### File shortlist (approved scope — 2026-11-05 charge lock)
+- `backend/routes/user-products.ts`: takeFromWallet + refuseCharge, used by the take-write in POST /create and POST
+  /:id/variations. The /variations refund stays as it is: card 948f9e12.
+- `backend/routes/user-products.create-refund.test.ts`: the race tests, one set per route
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-05 (ada-brooks): scope filed; branch fast-forwarded to cc4e440c (it sat 68 behind main, and the lock and the
+  test file the card names only exist on that branch).
+- 2026-11-05 (ada-brooks): lock built on both routes; 16 new route tests, 13 red first (wallet left at 20 where 70 is
+  right, the card's own example), 21 of 21 deliberate breaks caught. Real Postgres + PostgREST, real routes against the
+  real worker refund, 60 races a route, run twice: 0 refunds erased with the lock, 18-22 of 60 on /create and 48-53 of 60
+  on /variations with the lock line removed. The first rig run was thrown out: its control erased 0 of 60 on /create, so
+  it never reached the race. Same rig found the unlocked charge gave 7 free designs per 8 parallel clicks; now 0.
+
 ## Current request (2026-11-01) — Etsy pet order: --apply fixes the order and re-queues the line (task 4ef9db82, zero-earth019)
 
 Follow-up of 5d007181 (ada-brooks 7daf849; this branch is a fast-forward of it). A held Etsy pet ornament line, re-run

@@ -378,6 +378,163 @@ describe('the refund adds to whatever is in the wallet now', () => {
   })
 })
 
+const PRODUCT = 'product-1'
+const VARIATION_COST = 25
+
+const askForVariations = async () => {
+  const { port } = server.address() as AddressInfo
+  const res = await fetch(`http://127.0.0.1:${port}/api/user-products/${PRODUCT}/variations`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ variationType: 'style' }),
+  })
+  return { status: res.status, body: (await res.json()) as Record<string, any> }
+}
+
+const walletWrite = (call: { table: string; op: string }) => call.table === 'user_wallets' && call.op === 'update'
+const setBalance = (itc: number) => {
+  db.state.tables.user_wallets[0].itc_balance = itc
+}
+
+// The charge has read the balance by the time it writes, so moving the wallet just before that
+// write lands is the gap itself. Only the first write: the retry has to be allowed through.
+const inTheGap = (move: (balance: number) => number) => {
+  let hit = false
+  db.state.intercept = (call) => {
+    if (walletWrite(call) && !hit) {
+      hit = true
+      setBalance(move(balance()))
+    }
+    return undefined
+  }
+  return () => hit
+}
+
+describe.each([
+  { route: 'POST /create', cost: COST, reference: 'design_generation', send: createDesign },
+  { route: 'POST /:id/variations', cost: VARIATION_COST, reference: 'design_variation', send: askForVariations },
+])('$route cannot write over a balance that moved after it read it', ({ cost, reference, send }) => {
+  const chargeRows = () => ledger().filter((row) => row.reference === reference)
+  const jobs = () => db.state.tables.ai_jobs ?? []
+
+  beforeEach(() => {
+    db.state.tables.products = [
+      { id: PRODUCT, description: 'A red fox.', metadata: { creator_id: USER, original_prompt: 'a red fox' } },
+    ]
+  })
+
+  it('keeps a refund that lands between the read and the write', async () => {
+    setBalance(70)
+    const raced = inTheGap((itc) => itc + 50)
+
+    const { status } = await send()
+
+    expect(raced()).toBe(true)
+    expect(status).toBe(200)
+    expect(balance()).toBe(120 - cost)
+  })
+
+  it('writes the balance the charge really left on the ledger', async () => {
+    setBalance(70)
+    inTheGap((itc) => itc + 50)
+
+    await send()
+
+    expect(chargeRows()).toHaveLength(1)
+    expect(chargeRows()[0]).toMatchObject({ amount: -cost, balance_after: 120 - cost })
+  })
+
+  it('keeps a spend that lands in the gap, and charges on top of it', async () => {
+    inTheGap((itc) => itc - 30)
+
+    const { status } = await send()
+
+    expect(status).toBe(200)
+    expect(balance()).toBe(START - 30 - cost)
+    expect(chargeRows()[0].balance_after).toBe(START - 30 - cost)
+  })
+
+  it('takes nothing, and says what is really there, when the gap spent the money', async () => {
+    setBalance(70)
+    inTheGap(() => cost - 1)
+
+    const { status, body } = await send()
+
+    expect(status).toBe(402)
+    expect(body).toMatchObject({ required: cost, current: cost - 1 })
+    expect(balance()).toBe(cost - 1)
+    expect(ledger()).toHaveLength(0)
+    expect(jobs()).toHaveLength(0)
+  })
+
+  it('takes nothing and says so when the balance will not hold still', async () => {
+    let moved = 0
+    db.state.intercept = (call) => {
+      if (walletWrite(call)) {
+        moved++
+        setBalance(balance() + 1)
+      }
+      return undefined
+    }
+
+    const { status, body } = await send()
+
+    expect(status).toBe(409)
+    expect(body.error).toMatch(/nothing was taken/i)
+    expect(balance()).toBe(START + moved)
+    expect(moved).toBeGreaterThan(1)
+    expect(ledger()).toHaveLength(0)
+    expect(jobs()).toHaveLength(0)
+  })
+
+  it('takes nothing and queues nothing when the charge write fails', async () => {
+    failOn('user_wallets', 'update')
+
+    const { status, body } = await send()
+
+    expect(status).toBe(500)
+    expect(body).toEqual({ error: 'Failed to process payment' })
+    expect(balance()).toBe(START)
+    expect(ledger()).toHaveLength(0)
+    expect(jobs()).toHaveLength(0)
+  })
+
+  it('takes nothing when the wallet cannot be read again after a miss', async () => {
+    let writes = 0
+    let reads = 0
+    db.state.intercept = (call) => {
+      if (walletWrite(call) && ++writes === 1) setBalance(balance() + 50)
+      if (call.table === 'user_wallets' && call.op === 'select' && writes > 0 && ++reads === 1) {
+        return { message: 'the database said no' }
+      }
+      return undefined
+    }
+
+    const { status, body } = await send()
+
+    expect(status).toBe(500)
+    expect(body).toEqual({ error: 'Failed to process payment' })
+    expect(balance()).toBe(START + 50)
+    expect(ledger()).toHaveLength(0)
+    expect(jobs()).toHaveLength(0)
+  })
+
+  it('charges once on a quiet wallet, with no second write', async () => {
+    let writes = 0
+    db.state.intercept = (call) => {
+      if (walletWrite(call)) writes++
+      return undefined
+    }
+
+    const { status } = await send()
+
+    expect(status).toBe(200)
+    expect(writes).toBe(1)
+    expect(balance()).toBe(START - cost)
+    expect(chargeRows()).toHaveLength(1)
+  })
+})
+
 describe('a refund is paid once, and a failed one is not silent', () => {
   it('does not pay twice when the reply dies after an early refund', async () => {
     db.state.intercept = (call) => {
