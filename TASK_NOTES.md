@@ -112,6 +112,41 @@ Decisions:
   the lock every time (409, nothing taken, proven on the rig) and would otherwise leave no trace. Test first; every proof
   re-run on this tip: 18 new route tests, 23 of 23 breaks caught, race 0 erased against 20 and 53 of 60 with no lock.
 
+## Current request (2026-11-05) — the same lock on the other 7 ITC charges (task 08f10cb1, cole-iverson)
+
+POST /download, /:productId/buy-digital, community boost-paid, realistic-mockups generate, imagination-pricing deductITC,
+wallet payout-request and the /deduct-itc fallback all read the balance, subtract and write with no check it still holds.
+Based on Ada's f33b13f2 (SHIP b649db25), not main: the card's line numbers and the shape to copy only exist there.
+
+Decisions:
+- ONE helper, backend/services/itc-wallet.ts, moved out of user-products.ts. Seven copies of a money lock is seven places
+  to get it wrong; it takes the client as an argument because imagination-pricing has its own. /create and /variations
+  move onto it and answer byte for byte as they did.
+- buy-digital and payout-request do NOT retry a miss. Each has an "already bought / already pending" guard that runs
+  before the charge, so re-reading and charging again walks past it: a double click would pay twice for one download,
+  or file two payouts. One try, then 409 with nothing taken, and the next try lands on the guard.
+- imagination-ai.ts takes the charge out of the try whose catch refunds it. Every refusal there would otherwise refund a
+  charge that never landed, which pays the customer for being refused. The lock makes refusals routine, so this is part
+  of "nothing taken", not a separate fix.
+- studio-flow.ts meterITC catches a refused charge. It is async middleware on Express 4, so a throw there is an unhandled
+  rejection on an API with no handler for one, not a 500.
+- SCOPE WIDENED, ONE ARGUMENT: realistic-mockups /generate passes the balance from BEFORE the charge to refundGeneration,
+  which adds the cost to it, so a failed upload leaves the customer 25 up. It now passes the balance the charge left. The
+  stale unlocked write inside refundGeneration stays, listed with the other credit sites.
+- The 5 credit sites are read and listed, not fixed (the card's default): follow-up card.
+- Not the RPC: decrement_itc and its CHECK are recorded as never applied. Applying them needs its own ruling.
+
+### File shortlist (approved scope — 2026-11-05 charge lock, the other 7)
+- `backend/services/itc-wallet.ts` (+ test, new)
+- `backend/routes/user-products.ts`, `backend/routes/community.ts`, `backend/routes/realistic-mockups.ts`, `backend/routes/wallet.ts`
+- `backend/services/imagination-pricing.ts`, `backend/services/imagination-ai.ts` (charge out of the refunding try)
+- `backend/routes/studio-flow.ts` (+ `studio-flow.test.ts`, meterITC answers a refusal)
+- `backend/routes/itc-charge-lock.test.ts`, `backend/services/imagination-pricing.charge-lock.test.ts` (new)
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-05 (cole-iverson): scope written after reading all 12 sites and every caller, before any code.
+
 ## Current request (2026-11-01) — Etsy pet order: --apply fixes the order and re-queues the line (task 4ef9db82, zero-earth019)
 
 Follow-up of 5d007181 (ada-brooks 7daf849; this branch is a fast-forward of it). A held Etsy pet ornament line, re-run

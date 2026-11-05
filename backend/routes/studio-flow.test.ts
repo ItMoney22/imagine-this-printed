@@ -224,6 +224,38 @@ describe('ITC metering', () => {
   })
 })
 
+// meterITC is async middleware on Express 4: nothing catches a rejection from it. A refused charge
+// that throws out of here is an unhandled rejection on an API with no handler for one, so the
+// process exits instead of the customer getting an answer (task 08f10cb1).
+describe('a refused charge', () => {
+  const create = () => routeHandlers('post', '/step/create')
+  const MOVED = 'Your balance changed while we were charging it. Nothing was taken, please try again.'
+
+  it.each([
+    ['the money was spent after the check', 'Insufficient ITC balance', 402],
+    ['the balance would not hold still', MOVED, 409],
+    ['the charge write failed', 'Failed to deduct ITC: connection lost', 500],
+  ])('answers instead of throwing when %s', async (_label, message, status) => {
+    deductITC.mockRejectedValueOnce(new Error(message))
+    const [, meter] = create()
+    const res = makeRes()
+    const next = vi.fn()
+    await expect(meter(req(), res, next)).resolves.toBeUndefined()
+    expect(res.statusCode).toBe(status)
+    expect(res.body.error).toBeTruthy()
+    expect(next).not.toHaveBeenCalled()
+    expect(refundITC).not.toHaveBeenCalled()
+  })
+
+  it('names no database detail in the answer', async () => {
+    deductITC.mockRejectedValueOnce(new Error('Failed to deduct ITC: connection lost'))
+    const [, meter] = create()
+    const res = makeRes()
+    await meter(req(), res, vi.fn())
+    expect(res.body.error).not.toContain('connection lost')
+  })
+})
+
 describe('DELETE /:id/step/draft', () => {
   const discard = () => routeHandlers('delete', '/:id/step/draft').slice(-1)[0]
 

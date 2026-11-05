@@ -8,6 +8,7 @@ import { supabase } from '../lib/supabase.js'
 import * as gcsStorage from '../services/gcs-storage.js'
 import { sniffImageContentType, extForImageContentType } from '../services/google-cloud-storage.js'
 import { requireAuth } from '../middleware/supabaseAuth.js'
+import { takeFromWallet, refuseCharge } from '../services/itc-wallet.js'
 import Replicate from 'replicate'
 
 const router = express.Router()
@@ -100,22 +101,27 @@ router.post('/generate', requireAuth, async (req: Request, res: Response): Promi
     }
 
     // Deduct ITC from wallet
-    const newBalance = wallet.itc_balance - GENERATION_COST
+    const site = 'realistic-mockups'
+    const take = await takeFromWallet(supabase, userId, wallet.itc_balance, GENERATION_COST, { site })
 
-    const { error: updateError } = await supabase
-      .from('user_wallets')
-      .update({ itc_balance: newBalance })
-      .eq('user_id', userId)
-
-    if (updateError) {
+    if (take.outcome !== 'taken') {
       // Rollback generation record
       await supabase
         .from('mockup_generations')
         .delete()
         .eq('id', generation.id)
 
-      return res.status(500).json({ ok: false, error: 'Failed to deduct ITC' })
+      return refuseCharge(res, take, {
+        site,
+        envelope: { ok: false },
+        short: (current) => ({
+          status: 402,
+          body: { error: `Insufficient ITC balance. Required: ${GENERATION_COST}, Available: ${current}` },
+        }),
+        failed: { error: 'Failed to deduct ITC' },
+      })
     }
+    const newBalance = take.balanceAfter
 
     // Log transaction
     const { error: wtErr } = await supabase
@@ -124,7 +130,7 @@ router.post('/generate', requireAuth, async (req: Request, res: Response): Promi
         user_id: userId,
         transaction_type: 'mockup_generation',
         amount: -GENERATION_COST,
-        balance_before: wallet.itc_balance,
+        balance_before: take.balanceBefore,
         balance_after: newBalance,
         reference_id: generation.id,
         reference_type: 'mockup',
@@ -150,8 +156,10 @@ router.post('/generate', requireAuth, async (req: Request, res: Response): Promi
     } catch (uploadError: any) {
       console.error('[realistic-mockups] GCS upload error:', uploadError)
 
-      // Refund and mark as failed
-      await refundGeneration(userId, generation.id, wallet.itc_balance, GENERATION_COST)
+      // Refund and mark as failed. refundGeneration adds to the balance it is given, so this has to
+      // be what the charge left: the balance from before the charge would pay the customer 25 ITC
+      // on top of their refund, for any picture that fails to upload (task 08f10cb1).
+      await refundGeneration(userId, generation.id, newBalance, GENERATION_COST)
       await supabase
         .from('mockup_generations')
         .update({ status: 'failed', error_message: 'Failed to upload design' })

@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express'
 import { requireAuth, optionalAuth, requireRole } from '../middleware/supabaseAuth.js'
 import { supabase } from '../lib/supabase.js'
+import { takeFromWallet, refuseCharge } from '../services/itc-wallet.js'
 
 const router = Router()
 
@@ -444,16 +445,16 @@ router.post('/posts/:id/boost-paid', requireAuth, async (req: Request, res: Resp
     }
 
     // Deduct ITC from booster
-    const newBalance = wallet.itc_balance - amount
-    const { error: deductError } = await supabase
-      .from('user_wallets')
-      .update({ itc_balance: newBalance })
-      .eq('user_id', userId)
-
-    if (deductError) {
-      console.error('[community/boost-paid] Deduct error:', deductError)
-      return res.status(500).json({ error: 'Failed to deduct ITC' })
+    const site = 'community/boost-paid'
+    const take = await takeFromWallet(supabase, userId, wallet.itc_balance, amount, { site })
+    if (take.outcome !== 'taken') {
+      return refuseCharge(res, take, {
+        site,
+        short: (current) => ({ status: 402, body: { error: 'Insufficient ITC balance', required: amount, current } }),
+        failed: { error: 'Failed to deduct ITC' },
+      })
     }
+    const newBalance = take.balanceAfter
 
     // Log the deduction (itc_transactions live schema: type/amount/balance_after/reference/metadata)
     const { error: boostTxError } = await supabase.from('itc_transactions').insert({

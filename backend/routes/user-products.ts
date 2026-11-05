@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express'
 import { supabase } from '../lib/supabase.js'
 import { normalizeProduct } from '../services/ai-product.js'
 import { chargeStamp } from '../services/itc-charge-refund.js'
+import { takeFromWallet, refuseCharge } from '../services/itc-wallet.js'
 import { slugify, generateUniqueSlug } from '../utils/slugify.js'
 import { requireAuth } from '../middleware/supabaseAuth.js'
 import { getPrediction, GHOST_MANNEQUIN_SUPPORTED_CATEGORIES, GHOST_MANNEQUIN_SUPPORTED_PRODUCT_TYPES } from '../services/replicate.js'
@@ -15,9 +16,6 @@ const GENERATION_COST_ITC = 50
 
 // How many times a refund re-reads a balance that moved under it before it gives up.
 const REFUND_WRITE_ATTEMPTS = 3
-
-// How many times a charge re-reads a balance that moved under it before it gives up.
-const CHARGE_WRITE_ATTEMPTS = 3
 
 /**
  * Add the generation cost back to whatever is in the wallet now, under the optimistic lock
@@ -77,63 +75,22 @@ async function refundGenerationCharge(userId: string, debitId: string | null): P
   }
 }
 
-type WalletTake =
-  | { outcome: 'taken'; balanceAfter: number }
-  | { outcome: 'short'; current: number }
-  | { outcome: 'moving' }
-  | { outcome: 'failed'; reason: string }
+const SITE = 'user-products'
 
-/**
- * Take a charge under the same optimistic lock as addBackGenerationCost, so a credit that lands
- * after the route read the balance survives instead of being written over. A miss reads again
- * rather than failing: a refund landing is no reason to refuse a paid click. Every re-read checks
- * the balance afresh, because a spend can land in the gap too and the database does not stop a
- * wallet going negative (decrement_itc and its CHECK are recorded as never applied).
- */
-async function takeFromWallet(userId: string, readBalance: number, cost: number): Promise<WalletTake> {
-  let balance = readBalance
-  for (let attempt = 0; attempt < CHARGE_WRITE_ATTEMPTS; attempt++) {
-    if (attempt > 0) {
-      const { data: wallet, error: readError } = await supabase
-        .from('user_wallets')
-        .select('itc_balance')
-        .eq('user_id', userId)
-        .single()
-      if (readError || !wallet) return { outcome: 'failed', reason: readError?.message ?? 'wallet not found' }
-      balance = wallet.itc_balance
-      if (Number(balance) < cost) return { outcome: 'short', current: Number(balance) }
-    }
-
-    const balanceAfter = Number(balance) - cost
-    const { data: written, error: writeError } = await supabase
-      .from('user_wallets')
-      .update({ itc_balance: balanceAfter })
-      .eq('user_id', userId)
-      .eq('itc_balance', balance) // optimistic lock
-      .select('itc_balance')
-    if (writeError) return { outcome: 'failed', reason: writeError.message }
-    if (written?.length) return { outcome: 'taken', balanceAfter }
-  }
-  console.error('[user-products] ⚠️ ITC charge refused, the balance kept moving:', { userId, cost })
-  return { outcome: 'moving' }
-}
-
-/** Answer a charge that took nothing. */
-function refuseCharge(res: Response, take: Exclude<WalletTake, { outcome: 'taken' }>, cost: number) {
-  if (take.outcome === 'short') {
-    return res.status(402).json({
+/** What these routes answer for a charge that took nothing. */
+const creditRefusal = (cost: number, action: string) => ({
+  site: SITE,
+  short: (current: number) => ({
+    status: 402,
+    body: {
       error: 'Insufficient ITC credits',
       required: cost,
-      current: take.current,
-      message: `You need ${cost} ITC credits to generate a design. Current balance: ${take.current} ITC`
-    })
-  }
-  if (take.outcome === 'moving') {
-    return res.status(409).json({ error: 'Your balance changed while we were charging it. Nothing was taken, please try again.' })
-  }
-  console.error('[user-products] ❌ Failed to deduct ITC credits:', take.reason)
-  return res.status(500).json({ error: 'Failed to process payment' })
-}
+      current,
+      message: `You need ${cost} ITC credits to ${action}. Current balance: ${current} ITC`
+    }
+  }),
+  failed: { error: 'Failed to process payment' },
+})
 
 /**
  * POST /api/user-products/create
@@ -211,8 +168,8 @@ router.post('/create', requireAuth, async (req: Request, res: Response): Promise
     }
 
     // Step 0b: Deduct ITC credits BEFORE generation starts
-    const take = await takeFromWallet(userId, wallet.itc_balance, GENERATION_COST_ITC)
-    if (take.outcome !== 'taken') return refuseCharge(res, take, GENERATION_COST_ITC)
+    const take = await takeFromWallet(supabase, userId, wallet.itc_balance, GENERATION_COST_ITC, { site: SITE })
+    if (take.outcome !== 'taken') return refuseCharge(res, take, creditRefusal(GENERATION_COST_ITC, 'generate a design'))
     const newBalance = take.balanceAfter
     openCharge = { userId, debitId: null }
 
@@ -703,8 +660,8 @@ router.post('/:id/variations', requireAuth, async (req: Request, res: Response):
     }
 
     // Deduct credits
-    const take = await takeFromWallet(userId, wallet.itc_balance, VARIATION_COST_ITC)
-    if (take.outcome !== 'taken') return refuseCharge(res, take, VARIATION_COST_ITC)
+    const take = await takeFromWallet(supabase, userId, wallet.itc_balance, VARIATION_COST_ITC, { site: SITE })
+    if (take.outcome !== 'taken') return refuseCharge(res, take, creditRefusal(VARIATION_COST_ITC, 'generate a design'))
     const newBalance = take.balanceAfter
 
     // Log transaction (itc_transactions live schema: type/amount/balance_after/reference/metadata)
@@ -1412,16 +1369,9 @@ router.post('/download', requireAuth, async (req: Request, res: Response): Promi
     }
 
     // Deduct ITC credits
-    const newBalance = wallet.itc_balance - DOWNLOAD_COST_ITC
-    const { error: deductError } = await supabase
-      .from('user_wallets')
-      .update({ itc_balance: newBalance })
-      .eq('user_id', userId)
-
-    if (deductError) {
-      console.error('[user-products] ❌ Failed to deduct ITC credits:', deductError)
-      return res.status(500).json({ error: 'Failed to process payment' })
-    }
+    const take = await takeFromWallet(supabase, userId, wallet.itc_balance, DOWNLOAD_COST_ITC, { site: SITE })
+    if (take.outcome !== 'taken') return refuseCharge(res, take, creditRefusal(DOWNLOAD_COST_ITC, 'download'))
+    const newBalance = take.balanceAfter
 
     // Log the transaction (itc_transactions live schema: type/amount/balance_after/reference/metadata)
     const { error: dlTxError } = await supabase
@@ -1532,10 +1482,17 @@ router.post('/:productId/buy-digital', requireAuth, async (req: Request, res: Re
     if ((wallet.itc_balance || 0) < costItc) {
       return res.status(402).json({ error: 'Insufficient ITC', required: costItc, current: wallet.itc_balance || 0 })
     }
-    const newBalance = (wallet.itc_balance || 0) - costItc
-    const { error: dErr } = await supabase
-      .from('user_wallets').update({ itc_balance: newBalance }).eq('user_id', userId)
-    if (dErr) return res.status(500).json({ error: 'Failed to process payment' })
+    // One try: the "already owned" guard above has run, and a retry would charge a double click
+    // twice. The 409 sends the customer back through that guard.
+    const take = await takeFromWallet(supabase, userId, wallet.itc_balance, costItc, { site: SITE, attempts: 1 })
+    if (take.outcome !== 'taken') {
+      return refuseCharge(res, take, {
+        site: SITE,
+        short: (current) => ({ status: 402, body: { error: 'Insufficient ITC', required: costItc, current } }),
+        failed: { error: 'Failed to process payment' },
+      })
+    }
+    const newBalance = take.balanceAfter
 
     // Ledger (live itc_transactions shape).
     const { error: txErr } = await supabase.from('itc_transactions').insert({

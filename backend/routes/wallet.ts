@@ -24,6 +24,7 @@ import { validateCouponForOrder, recordCouponUsage } from './coupons.js'
 import { sanitizeAttribution, DIRECT_ATTRIBUTION } from '../services/order-attribution.js'
 import { isStoreReferralCode } from '../services/store-referral.js'
 import { liveOptInStamp } from '../services/print-live.js'
+import { takeFromWallet, refuseCharge } from '../services/itc-wallet.js'
 
 const router = Router()
 
@@ -419,17 +420,18 @@ router.post('/payout-request', requireAuth, async (req: Request, res: Response):
     const feeUsd = grossUsd * (PAYOUT_FEE_PERCENT / 100)
     const netUsd = grossUsd - feeUsd
 
-    // Deduct ITC from wallet
-    const newBalance = wallet.itc_balance - amount_itc
-    const { error: deductError } = await supabase
-      .from('user_wallets')
-      .update({ itc_balance: newBalance })
-      .eq('user_id', userId)
-
-    if (deductError) {
-      console.error('[wallet/payout-request] Deduct error:', deductError)
-      return res.status(500).json({ error: 'Failed to deduct ITC' })
+    // Deduct ITC from wallet. One try: the pending-request guard above has run, and a retry would
+    // file a second payout from a double click. The 409 sends the customer back through that guard.
+    const site = 'wallet/payout-request'
+    const take = await takeFromWallet(supabase, userId, wallet.itc_balance, amount_itc, { site, attempts: 1 })
+    if (take.outcome !== 'taken') {
+      return refuseCharge(res, take, {
+        site,
+        short: (current) => ({ status: 400, body: { error: 'Insufficient ITC balance', required: amount_itc, current } }),
+        failed: { error: 'Failed to deduct ITC' },
+      })
     }
+    const newBalance = take.balanceAfter
 
     // Log the transaction (itc_transactions live schema: type/amount/balance_after/reference/metadata)
     const { error: payoutLedgerError } = await supabase.from('itc_transactions').insert({
@@ -702,6 +704,7 @@ router.post('/deduct-itc', requireAuth, async (req: Request, res: Response): Pro
 
     let newBalance: number | null = null
     let usedFallback = false
+    const site = 'wallet/deduct-itc'
 
     if (rpcError) {
       // PGRST202 = function not in schema cache (migration not yet applied)
@@ -710,11 +713,11 @@ router.post('/deduct-itc', requireAuth, async (req: Request, res: Response): Pro
         console.error('[wallet/deduct-itc] RPC error:', rpcError)
         return res.status(500).json({ error: rpcError.message })
       }
-      console.warn('[wallet/deduct-itc] decrement_itc RPC not yet installed — falling back to legacy read-then-write (TOCTOU window present until migration is applied)')
+      console.warn('[wallet/deduct-itc] decrement_itc RPC not yet installed — falling back to the locked read-then-write')
       usedFallback = true
 
-      // Legacy path. Same code as before; race window narrowed only by Postgres
-      // row-level write contention. Apply the migration to close it fully.
+      // Fallback path, and the live one while the RPC is missing from prod. The write only
+      // lands if the balance is still the one read here (services/itc-wallet.ts).
       const { data: wallet, error: walletError } = await supabase
         .from('user_wallets')
         .select('itc_balance')
@@ -730,15 +733,15 @@ router.post('/deduct-itc', requireAuth, async (req: Request, res: Response): Pro
           current: wallet.itc_balance,
         })
       }
-      newBalance = wallet.itc_balance - amount
-      const { error: updateError } = await supabase
-        .from('user_wallets')
-        .update({ itc_balance: newBalance })
-        .eq('user_id', userId)
-      if (updateError) {
-        console.error('[wallet/deduct-itc] Update error:', updateError)
-        return res.status(500).json({ error: 'Failed to deduct ITC' })
+      const take = await takeFromWallet(supabase, userId, wallet.itc_balance, amount, { site })
+      if (take.outcome !== 'taken') {
+        return refuseCharge(res, take, {
+          site,
+          short: (current) => ({ status: 400, body: { error: 'Insufficient ITC balance', required: amount, current } }),
+          failed: { error: 'Failed to deduct ITC' },
+        })
       }
+      newBalance = take.balanceAfter
     } else {
       // RPC returns NULL when the wallet is missing OR the balance was
       // insufficient. Distinguish so the user gets the right error.

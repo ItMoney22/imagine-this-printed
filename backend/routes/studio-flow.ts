@@ -29,6 +29,7 @@ import { supabase } from '../lib/supabase.js'
 import { requireAuth } from '../middleware/supabaseAuth.js'
 import { requireCreator } from '../middleware/requireCreator.js'
 import { pricingService } from '../services/imagination-pricing.js'
+import { BALANCE_MOVED_MESSAGE } from '../services/itc-wallet.js'
 import stepFlowRouter from './admin/ai-products-step-flow.js'
 import { handleAIProductCreate } from './admin/ai-products.js'
 
@@ -108,7 +109,17 @@ function meterITC(reason: string, multiplier: number) {
       })
       return
     }
-    await pricingService.deductITC(uid, cost, reason)
+    // A refusal has to be answered here. This is async middleware on Express 4, so a throw would
+    // be an unhandled rejection, and the API has no handler for one: the process would exit.
+    try {
+      await pricingService.deductITC(uid, cost, reason)
+    } catch (error: any) {
+      const message = String(error?.message ?? '')
+      if (message === BALANCE_MOVED_MESSAGE) res.status(409).json({ error: message })
+      else if (/insufficient/i.test(message)) res.status(402).json({ error: `That step costs ${cost} ITC. Top up in your Wallet.`, needed: cost })
+      else res.status(500).json({ error: 'Could not charge your wallet' })
+      return
+    }
     ;(req as any).itcCharged = cost
 
     let settled = false
