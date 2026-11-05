@@ -23,6 +23,7 @@ import { monitorHealthAndOrders } from '../services/order-monitor.js'
 import { sweepMissingSeoPacks } from '../services/seo-pack.js'
 import { claimOnce } from '../lib/webhook-helpers.js'
 import { settleFailedPaidJobs } from '../services/itc-charge-refund.js'
+import { addToWallet, takeFromWallet } from '../services/itc-wallet.js'
 import sharp from 'sharp'
 import Replicate from 'replicate'
 
@@ -1579,11 +1580,46 @@ const ITC_3D_COSTS = {
   convert: 50
 }
 
+const JOB_CHARGE_REFERENCE = '3d_model'
+const JOB_REFUND_REFERENCE = '3d_model_refund'
+
 /**
- * Deduct ITC from user's wallet
+ * What this job has paid and been paid back, from the ledger. The 12-minute sweep at the top of
+ * processQueuedJobs puts a stuck job back in the queue and it runs from the top again, so a job whose
+ * worker died mid-run reaches its charge a second time. Null means the ledger could not be read.
  */
-async function deductItc(userId: string, amount: number, description: string): Promise<boolean> {
+async function jobLedger(userId: string, jobId: string): Promise<{ charges: number; refunds: number } | null> {
+  const { data, error } = await supabase
+    .from('itc_transactions')
+    .select('reference')
+    .eq('user_id', userId)
+    .eq('metadata->>job_id', jobId)
+    .in('reference', [JOB_CHARGE_REFERENCE, JOB_REFUND_REFERENCE])
+  if (error || !data) {
+    console.error('[worker] ❌ Could not read the ledger for job:', jobId, error?.message)
+    return null
+  }
+  const charges = data.filter((row: any) => row.reference === JOB_CHARGE_REFERENCE).length
+  return { charges, refunds: data.length - charges }
+}
+
+/**
+ * Deduct ITC from user's wallet, once per job. True means this job stands paid for.
+ *
+ * Default retry on the charge, not one try: claimQueuedJob is one atomic write, so only one run of a
+ * job gets here at a time and there is nobody for a retry to double-charge. A job the customer is
+ * waiting on should not fail because a refund landed in the gap.
+ */
+async function deductItc(jobId: string, userId: string, amount: number, description: string): Promise<boolean> {
+  let balanceAfter: number
   try {
+    const paid = await jobLedger(userId, jobId)
+    if (!paid) return false
+    if (paid.charges > paid.refunds) {
+      console.log('[worker] ⏭️ Job already paid for, not charging again:', jobId)
+      return true
+    }
+
     // Get current balance
     const { data: wallet, error: fetchError } = await supabase
       .from('user_wallets')
@@ -1597,19 +1633,19 @@ async function deductItc(userId: string, amount: number, description: string): P
     }
 
     // Deduct ITC
-    const { error: updateError } = await supabase
-      .from('user_wallets')
-      .update({
-        itc_balance: wallet.itc_balance - amount,
-        updated_at: new Date().toISOString()
-      })
-      .eq('user_id', userId)
-
-    if (updateError) {
-      console.error('[worker] ❌ Failed to deduct ITC:', updateError)
+    const take = await takeFromWallet(supabase, userId, wallet.itc_balance, amount, { site: 'worker/3d-model' })
+    if (take.outcome !== 'taken') {
+      console.error('[worker] ❌ ITC charge refused for', description, take)
       return false
     }
+    balanceAfter = take.balanceAfter
+  } catch (error: any) {
+    console.error('[worker] ❌ ITC deduction error:', error.message)
+    return false
+  }
 
+  // The ITC is gone by here. Whatever happens to the ledger row, this job has paid.
+  try {
     // Log transaction — live itc_transactions schema is
     // (user_id, type, amount, reference, balance_after, metadata, created_at).
     // The old insert wrote description/reference_type (nonexistent cols) with
@@ -1618,48 +1654,38 @@ async function deductItc(userId: string, amount: number, description: string): P
       user_id: userId,
       type: 'debit',
       amount: -amount,
-      balance_after: wallet.itc_balance - amount,
-      reference: '3d_model',
-      metadata: { source: '3d_model', description: `3D Model: ${description}`, status: 'completed' }
+      balance_after: balanceAfter,
+      reference: JOB_CHARGE_REFERENCE,
+      metadata: { source: '3d_model', job_id: jobId, description: `3D Model: ${description}`, status: 'completed' }
     })
     if (ledgerError) console.error('[worker] ❌ ITC deduct ledger insert failed:', ledgerError.message)
-
-    console.log('[worker] 💰 Deducted', amount, 'ITC for', description)
-    return true
   } catch (error: any) {
-    console.error('[worker] ❌ ITC deduction error:', error.message)
-    return false
+    console.error('[worker] ❌ ITC deduct ledger insert threw:', error.message)
   }
+
+  console.log('[worker] 💰 Deducted', amount, 'ITC for', description)
+  return true
 }
 
 /**
- * Refund ITC to user's wallet on failure
+ * Refund ITC to user's wallet on failure. Only ever called for a job that stands paid for, and pays
+ * once per charge: a run that lost its ledger row still gets its money back, a second run does not.
  */
-async function refundItc(userId: string, amount: number, description: string): Promise<void> {
+async function refundItc(jobId: string, userId: string, amount: number, description: string): Promise<void> {
   try {
-    const { data: wallet } = await supabase
-      .from('user_wallets')
-      .select('itc_balance')
-      .eq('user_id', userId)
-      .single()
+    const paid = await jobLedger(userId, jobId)
+    if (paid && paid.refunds > 0 && paid.refunds >= paid.charges) return
 
-    if (!wallet) return
-
-    await supabase
-      .from('user_wallets')
-      .update({
-        itc_balance: wallet.itc_balance + amount,
-        updated_at: new Date().toISOString()
-      })
-      .eq('user_id', userId)
+    const back = await addToWallet(supabase, userId, amount, { site: 'worker/3d-model' })
+    if (back.outcome !== 'added') return
 
     const { error: refundLedgerError } = await supabase.from('itc_transactions').insert({
       user_id: userId,
       type: 'credit',
       amount: amount,
-      balance_after: wallet.itc_balance + amount,
-      reference: '3d_model_refund',
-      metadata: { source: '3d_model', description: `Refund: ${description}`, status: 'refund' }
+      balance_after: back.balanceAfter,
+      reference: JOB_REFUND_REFERENCE,
+      metadata: { source: '3d_model', job_id: jobId, description: `Refund: ${description}`, status: 'refund' }
     })
     if (refundLedgerError) console.error('[worker] ❌ ITC refund ledger insert failed:', refundLedgerError.message)
 
@@ -1690,11 +1716,12 @@ async function process3DModelConcept(job: any) {
   const { model_id, user_id, prompt, style, source_image_url } = job.input
   const isRemix = !!source_image_url
   console.log('[worker] 🎨 Starting 3D concept generation for model:', model_id, isRemix ? '(remix)' : '(fresh)')
+  let charged = false
 
   try {
     // Deduct ITC
-    const deducted = await deductItc(user_id, ITC_3D_COSTS.concept, isRemix ? 'Concept remix' : 'Concept generation')
-    if (!deducted) {
+    charged = await deductItc(job.id, user_id, ITC_3D_COSTS.concept, isRemix ? 'Concept remix' : 'Concept generation')
+    if (!charged) {
       throw new Error('Insufficient ITC balance')
     }
 
@@ -1853,8 +1880,9 @@ async function process3DModelConcept(job: any) {
   } catch (error: any) {
     console.error('[worker] ❌ 3D concept generation failed:', error.message)
 
-    // Refund ITC on failure
-    await refundItc(user_id, ITC_3D_COSTS.concept, isRemix ? 'Concept remix failed' : 'Concept generation failed')
+    // Refund ITC on failure. A refused charge took nothing, so it is owed nothing: this catch used to
+    // pay a short wallet the price of the job it could not afford.
+    if (charged) await refundItc(job.id, user_id, ITC_3D_COSTS.concept, isRemix ? 'Concept remix failed' : 'Concept generation failed')
 
     // Update model status
     await supabase
@@ -1884,11 +1912,12 @@ async function process3DModelConcept(job: any) {
 async function process3DModelAngles(job: any) {
   const { model_id, user_id, style, concept_image_url } = job.input
   console.log('[worker] 🔄 Starting 3D angle generation for model:', model_id)
+  let charged = false
 
   try {
     // Deduct ITC
-    const deducted = await deductItc(user_id, ITC_3D_COSTS.angles, 'Multi-view generation')
-    if (!deducted) {
+    charged = await deductItc(job.id, user_id, ITC_3D_COSTS.angles, 'Multi-view generation')
+    if (!charged) {
       throw new Error('Insufficient ITC balance')
     }
 
@@ -1993,8 +2022,8 @@ async function process3DModelAngles(job: any) {
   } catch (error: any) {
     console.error('[worker] ❌ 3D angle generation failed:', error.message)
 
-    // Refund ITC on failure
-    await refundItc(user_id, ITC_3D_COSTS.angles, 'Angle generation failed')
+    // Refund ITC on failure, only if it was taken
+    if (charged) await refundItc(job.id, user_id, ITC_3D_COSTS.angles, 'Angle generation failed')
 
     // Update model status
     await supabase
@@ -2024,11 +2053,12 @@ async function process3DModelAngles(job: any) {
 async function process3DModelTrellis(job: any) {
   const { model_id, user_id, angle_images } = job.input
   console.log('[worker] 🎲 Starting TRELLIS 3D conversion for model:', model_id)
+  let charged = false
 
   try {
     // Deduct ITC
-    const deducted = await deductItc(user_id, ITC_3D_COSTS.convert, '3D conversion')
-    if (!deducted) {
+    charged = await deductItc(job.id, user_id, ITC_3D_COSTS.convert, '3D conversion')
+    if (!charged) {
       throw new Error('Insufficient ITC balance')
     }
 
@@ -2114,8 +2144,8 @@ async function process3DModelTrellis(job: any) {
   } catch (error: any) {
     console.error('[worker] ❌ TRELLIS conversion failed:', error.message)
 
-    // Refund ITC on failure
-    await refundItc(user_id, ITC_3D_COSTS.convert, '3D conversion failed')
+    // Refund ITC on failure, only if it was taken
+    if (charged) await refundItc(job.id, user_id, ITC_3D_COSTS.convert, '3D conversion failed')
 
     // Update model status
     await supabase
@@ -2153,10 +2183,11 @@ async function process3DModelTripo(job: any) {
 
   const tier = SIZE_TIERS[size_tier] || SIZE_TIERS.small
   console.log('[worker] 🎲 Tripo3D job —', tier.label, 'tier — model:', model_id)
+  let charged = false
 
   try {
-    const deducted = await deductItc(user_id, tier.itcCost, `3D ${tier.label} conversion`)
-    if (!deducted) throw new Error('Insufficient ITC balance')
+    charged = await deductItc(job.id, user_id, tier.itcCost, `3D ${tier.label} conversion`)
+    if (!charged) throw new Error('Insufficient ITC balance')
 
     const { data: model } = await supabase
       .from('user_3d_models')
@@ -2271,7 +2302,7 @@ async function process3DModelTripo(job: any) {
     console.log('[worker] ✅ Tripo3D job completed:', model_id)
   } catch (error: any) {
     console.error('[worker] ❌ Tripo3D conversion failed:', error.message)
-    await refundItc(user_id, tier.itcCost, `3D ${tier.label} conversion failed`)
+    if (charged) await refundItc(job.id, user_id, tier.itcCost, `3D ${tier.label} conversion failed`)
     await supabase
       .from('user_3d_models')
       .update({

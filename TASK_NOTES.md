@@ -269,6 +269,48 @@ Decisions:
   main + 580c4f3 + Dr Dill's discount codes f9d8117 (SHIP a7a8eba8) on one branch; StoreManager imports + TASK_NOTES
   unioned; referral migration renamed 20261026210000 -> 20261026211000 (the inbox owns 210000) with its ledger row.
 
+## Current request (2026-11-05) — lock the remaining ITC charges, Stripe cashout first (task 7829adc6, ty-vale)
+
+The charges 08f10cb1 did not reach: the Stripe cashout, itc-to-credit, process-full-itc-payment, the three designer tools,
+the worker's 3D jobs and the ITC part of a card order. Based on Cole's 6179140d (SHIP 0bf3d966), not main: the shared
+helper only exists there. Full audit: E:/memory/watchtower/assets/7829adc6/audit.md.
+
+Decisions:
+- Cashout takes one try: /connect/cashout's pending-request guard runs first and is a plain read. The charge is out of
+  the try whose catch paid it back. Nothing goes back once money has moved: a transfer with no payout is reversed first, a
+  reversal that fails keeps the ITC taken and marks the row, and a payout that went out stands even if its records fail.
+- Designer tools: the price comes BEFORE the paid work, so a refusal costs nothing and no finished work is ever in
+  question. Work that then fails gives the price back, once. This is the "refuse before the work" option on the card.
+- order-payment: no more Math.max(0, ...). A short wallet has nothing taken, and the order goes On Hold, still paid, with
+  orders.metadata.itc_shortfall and a bell. It keeps the default retry: its claim is one atomic UPDATE, so only one
+  delivery gets there. The worker keeps it too, for the same reason (claimQueuedJob).
+- A guard that is a plain read takes attempts: 1; a guard that is one atomic write does not. Written on the helper.
+  That found two more: creator-studio /select-image (replay guard) and studio-flow meterShotsOnce (studio_billing stamp)
+  both ran a plain-read guard into deductITC's default retry. deductITC and meterITC now take attempts. Narrowed, not
+  closed: the stamp lands when the response finishes, so a second click during a long first one still pays.
+- Worker: a job charges once, keyed by metadata.job_id on the ledger row, because the 12-minute sweep re-runs a stuck job
+  from the top. A refused charge is no longer refunded by the catch around it.
+- addToWallet added beside takeFromWallet, in the shape c2257f7a asks for: the give-backs on these paths needed it. That
+  closes stripe-connect's two stale write-backs and worker refundItc on that card's list. The rest stay with it.
+- takeForStoreCredit: both balances in one statement, both locked. Two writes could lose the ITC between them.
+- takeFromWallet refuses a NaN or negative cost: NaN goes over the wire as null and blanks the wallet.
+- SCOPE WIDENED, ONE SITE: 3d-models purchase-download charged through a deduct_itc function no migration defines and prod
+  does not have (404 PGRST202), error ignored, so every licence was free. Locked like the rest, and its licence write is
+  conditional, because a real Postgres still paid twice in 2 of 20 runs without that.
+- Not the RPC: decrement_itc stays unapplied. It needs David's ruling, filed as an APPROVE card.
+
+### File shortlist (approved scope — 2026-11-05 remaining charges)
+- `backend/services/itc-wallet.ts` (+ test), `backend/services/stripe-connect.ts`, `backend/services/order-payment.ts`
+- `backend/routes/wallet.ts`, `backend/routes/designer.ts`, `backend/routes/3d-models.ts`
+- `backend/worker/ai-jobs-worker.ts`
+- `backend/services/imagination-pricing.ts` (+ `.charge-lock.test.ts`), `backend/routes/creator-studio.ts`,
+  `backend/routes/studio-flow.ts` (+ test): one try past a plain-read guard, added to scope after the guard sweep
+- `backend/routes/itc-charge-lock-rest.test.ts` (new), `backend/routes/checkout.live-opt-in.test.ts` (its fake reads back a write)
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-05 (ty-vale): read all 9 listed sites and every caller first; red run on the unlocked code, then the fixes.
+
 ## Current request (2026-11-05) — keep engine names out of customer error text (task 7d5d7d86, vinny-carbone)
 
 ### File shortlist (approved scope — 2026-11-05 engine error scrub)

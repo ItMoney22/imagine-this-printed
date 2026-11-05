@@ -92,7 +92,7 @@ async function walletBalance(uid: string): Promise<number> {
  * instead of throwing, so a catch block would never see the failure and the
  * customer would silently eat the charge for a step that did nothing.
  */
-function meterITC(reason: string, multiplier: number) {
+function meterITC(reason: string, multiplier: number, chargeOptions: { attempts?: number } = {}) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     const uid = userId(req)
     const cost = Math.round((await perImageCost()) * multiplier)
@@ -112,7 +112,7 @@ function meterITC(reason: string, multiplier: number) {
     // A refusal has to be answered here. This is async middleware on Express 4, so a throw would
     // be an unhandled rejection, and the API has no handler for one: the process would exit.
     try {
-      await pricingService.deductITC(uid, cost, reason)
+      await pricingService.deductITC(uid, cost, reason, chargeOptions)
     } catch (error: any) {
       const message = String(error?.message ?? '')
       if (message === BALANCE_MOVED_MESSAGE) res.status(409).json({ error: message })
@@ -246,7 +246,8 @@ async function meterShotsOnce(req: Request, res: Response, next: NextFunction): 
     next()
     return
   }
-  await meterITC('studio_flow_shots', SHOTS_MULTIPLIER)(req, res, async () => {
+  // One try: the studio_billing stamp above is a plain read, and a retry would bill the fan-out twice.
+  await meterITC('studio_flow_shots', SHOTS_MULTIPLIER, { attempts: 1 })(req, res, async () => {
     // Stamp only on a response that actually queued something; a failure has
     // already been refunded by the meter's own finish handler.
     res.on('finish', () => {

@@ -192,7 +192,7 @@ describe('ITC metering', () => {
     const res = makeRes()
     await meter(r, res, () => {})
     await handler(r, res, () => {})
-    expect(deductITC).toHaveBeenCalledWith('u1', 10, 'studio_flow_generate')
+    expect(deductITC).toHaveBeenCalledWith('u1', 10, 'studio_flow_generate', {})
     expect((r as any).studioOwnerId).toBe('u1')
     expect(res.body.productId).toBe('new-1')
     expect(refundITC).not.toHaveBeenCalled()
@@ -297,7 +297,8 @@ describe('the mockup fan-out is charged once per build', () => {
     const first = await fire('p1')
     expect(first.passed).toBe(true)
     expect(deductITC).toHaveBeenCalledTimes(1)
-    expect(deductITC).toHaveBeenCalledWith('u1', 50, 'studio_flow_shots')
+    // One try: the stamp is a plain read, so a retry could bill the whole fan-out twice (task 7829adc6).
+    expect(deductITC).toHaveBeenCalledWith('u1', 50, 'studio_flow_shots', { attempts: 1 })
 
     // An extra colour approved later adds a shot — one more render, not a
     // second whole fan-out to pay for.

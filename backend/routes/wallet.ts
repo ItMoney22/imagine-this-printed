@@ -24,7 +24,7 @@ import { validateCouponForOrder, recordCouponUsage } from './coupons.js'
 import { sanitizeAttribution, DIRECT_ATTRIBUTION } from '../services/order-attribution.js'
 import { isStoreReferralCode } from '../services/store-referral.js'
 import { liveOptInStamp } from '../services/print-live.js'
-import { takeFromWallet, refuseCharge } from '../services/itc-wallet.js'
+import { BALANCE_MOVED_MESSAGE, takeFromWallet, takeForStoreCredit, refuseCharge, type WalletTake } from '../services/itc-wallet.js'
 
 const router = Router()
 
@@ -583,13 +583,13 @@ router.delete('/payout-request/:id', requireAuth, async (req: Request, res: Resp
 router.post('/itc-to-credit', requireAuth, async (req: Request, res: Response): Promise<any> => {
   try {
     const userId = req.user?.sub
-    const { amount_itc } = req.body
+    const amount_itc = Number(req.body.amount_itc)
 
     if (!userId) {
       return res.status(401).json({ error: 'Unauthorized' })
     }
 
-    if (!amount_itc || amount_itc <= 0) {
+    if (!Number.isFinite(amount_itc) || amount_itc <= 0) {
       return res.status(400).json({ error: 'Invalid amount' })
     }
 
@@ -614,22 +614,20 @@ router.post('/itc-to-credit', requireAuth, async (req: Request, res: Response): 
 
     // Convert ITC to USD store credit (1 ITC = $0.01)
     const creditAmount = amount_itc * ITC_TO_USD
-    const newItcBalance = wallet.itc_balance - amount_itc
-    const newUsdBalance = (wallet.usd_balance || 0) + creditAmount
 
-    // Update wallet
-    const { error: updateError } = await supabase
-      .from('user_wallets')
-      .update({
-        itc_balance: newItcBalance,
-        usd_balance: newUsdBalance
+    // Update wallet. No guard above this charge to walk past, so the default retry stands: every
+    // conversion that lands pays for its own credit.
+    const site = 'wallet/itc-to-credit'
+    const take = await takeForStoreCredit(supabase, userId, wallet, amount_itc, creditAmount, { site })
+    if (take.outcome !== 'taken') {
+      return refuseCharge(res, take, {
+        site,
+        short: (current) => ({ status: 400, body: { error: 'Insufficient ITC balance', required: amount_itc, current } }),
+        failed: { error: 'Failed to convert ITC' },
       })
-      .eq('user_id', userId)
-
-    if (updateError) {
-      console.error('[wallet/itc-to-credit] Update error:', updateError)
-      return res.status(500).json({ error: 'Failed to convert ITC' })
     }
+    const newItcBalance = take.balanceAfter
+    const newUsdBalance = take.usdAfter
 
     // Log the transaction (itc_transactions live schema: type/amount/balance_after/reference/metadata)
     const { error: convLedgerError } = await supabase.from('itc_transactions').insert({
@@ -1089,6 +1087,24 @@ router.post('/refund-itc', requireAuth, async (req: Request, res: Response): Pro
 })
 
 /**
+ * Take back an order whose ITC charge was refused. It was written as paid, so if the delete fails it
+ * must at least stop saying so, or it ships for nothing.
+ */
+async function rollBackUnpaidOrder(orderId: string, orderNumber: string): Promise<void> {
+  const { error: deleteError } = await supabase.from('orders').delete().eq('id', orderId)
+  if (!deleteError) return
+
+  console.error('[wallet/process-full-itc-payment] ⚠️ Refused order would not delete:', orderNumber, deleteError.message)
+  const { error: cancelError } = await supabase
+    .from('orders')
+    .update({ status: 'cancelled', payment_status: 'failed' })
+    .eq('id', orderId)
+  if (cancelError) {
+    console.error('[wallet/process-full-itc-payment] ⚠️ UNPAID ORDER STILL MARKED PAID:', orderNumber, cancelError.message)
+  }
+}
+
+/**
  * POST /api/wallet/process-full-itc-payment
  * Process a full order payment using ITC tokens
  * Deducts ITC from user's wallet and creates an order
@@ -1153,9 +1169,6 @@ router.post('/process-full-itc-payment', requireAuth, async (req: Request, res: 
         available: currentBalance
       })
     }
-
-    // Calculate new balance
-    const newBalance = currentBalance - itcAmount
 
     // Generate order number
     const orderNumber = `ITP-ITC-${Date.now().toString(36).toUpperCase()}`
@@ -1252,18 +1265,24 @@ router.post('/process-full-itc-payment', requireAuth, async (req: Request, res: 
       return res.status(500).json({ error: 'Failed to create order' })
     }
 
-    // Deduct ITC from wallet
-    const { error: updateError } = await supabase
-      .from('user_wallets')
-      .update({ itc_balance: newBalance })
-      .eq('user_id', userId)
-
-    if (updateError) {
-      console.error('[wallet/process-full-itc-payment] Wallet update error:', updateError)
-      // Rollback order if wallet update fails
-      await supabase.from('orders').delete().eq('id', order.id)
-      return res.status(500).json({ error: 'Failed to process payment' })
+    // Deduct ITC from wallet. The order above already says paid, so anything but a taken charge
+    // has to take that order back, a throw included.
+    const site = 'wallet/process-full-itc-payment'
+    let take: WalletTake
+    try {
+      take = await takeFromWallet(supabase, userId, wallet.itc_balance, itcAmount, { site })
+    } catch (chargeError: any) {
+      take = { outcome: 'failed', reason: chargeError.message }
     }
+    if (take.outcome !== 'taken') {
+      await rollBackUnpaidOrder(order.id, orderNumber)
+      return refuseCharge(res, take, {
+        site,
+        short: (current) => ({ status: 400, body: { error: 'Insufficient ITC balance', required: itcAmount, available: current } }),
+        failed: { error: 'Failed to process payment' },
+      })
+    }
+    const newBalance = take.balanceAfter
 
     // Log the ITC transaction (live schema: type/amount/reference/balance_after/metadata —
     // the old reference_type/reference_id/description columns don't exist, so this
@@ -1504,9 +1523,9 @@ router.post('/connect/cashout', requireAuth, async (req: Request, res: Response)
       return res.status(401).json({ error: 'Unauthorized' })
     }
 
-    const { amountItc } = req.body
+    const amountItc = Number(req.body.amountItc)
 
-    if (!amountItc || amountItc < MINIMUM_CASHOUT_ITC) {
+    if (!Number.isFinite(amountItc) || amountItc < MINIMUM_CASHOUT_ITC) {
       return res.status(400).json({
         error: `Minimum cashout is ${MINIMUM_CASHOUT_ITC} ITC ($${MINIMUM_CASHOUT_ITC * CONNECT_ITC_TO_USD})`,
         minimum: MINIMUM_CASHOUT_ITC
@@ -1530,7 +1549,7 @@ router.post('/connect/cashout', requireAuth, async (req: Request, res: Response)
     const result = await processInstantPayout(userId, amountItc)
 
     if (!result.success) {
-      return res.status(400).json({ error: result.error })
+      return res.status(result.error === BALANCE_MOVED_MESSAGE ? 409 : 400).json({ error: result.error })
     }
 
     console.log('[wallet/connect/cashout] ✅ Cashout processed:', result.payoutId)

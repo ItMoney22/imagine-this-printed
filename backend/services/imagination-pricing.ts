@@ -154,7 +154,8 @@ export class ImaginationPricingService {
     });
   }
 
-  async deductITC(userId: string, amount: number, reason: string): Promise<void> {
+  /** Pass attempts: 1 when a plain-read "already done" guard ran before this: see takeFromWallet. */
+  async deductITC(userId: string, amount: number, reason: string, { attempts }: { attempts?: number } = {}): Promise<void> {
     // Get current balance
     const { data: wallet, error: walletError } = await supabase
       .from('user_wallets')
@@ -171,7 +172,7 @@ export class ImaginationPricingService {
     }
 
     // Deduct balance. A throw here means nothing was taken, so a caller must not refund it.
-    const take = await takeFromWallet(supabase, userId, wallet.itc_balance, amount, { site: 'imagination-pricing' });
+    const take = await takeFromWallet(supabase, userId, wallet.itc_balance, amount, { site: 'imagination-pricing', attempts });
     if (take.outcome === 'short') throw new Error('Insufficient ITC balance');
     if (take.outcome === 'moving') throw new Error(BALANCE_MOVED_MESSAGE);
     if (take.outcome === 'failed') throw new Error(`Failed to deduct ITC: ${take.reason}`);

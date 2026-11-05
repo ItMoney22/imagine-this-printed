@@ -2,7 +2,7 @@
 // routes/itc-charge-lock.test.ts and imagination-pricing.charge-lock.test.ts; this holds the parts
 // no single route can see: the retry budget, a re-read that fails, and the shape of a refusal.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BALANCE_MOVED_MESSAGE, refuseCharge, takeFromWallet } from './itc-wallet.js'
+import { addToWallet, BALANCE_MOVED_MESSAGE, refuseCharge, takeForStoreCredit, takeFromWallet } from './itc-wallet.js'
 
 type Wallet = { itc_balance: number }
 
@@ -185,5 +185,199 @@ describe('refuseCharge', () => {
   ] as const)('carries the route envelope on %s', (_name, take) => {
     const res = refuseCharge(fakeRes(), take, { ...answers, envelope: { ok: false } }) as any
     expect(res.body.ok).toBe(false)
+  })
+})
+
+describe('a charge that is not a number', () => {
+  it.each([[Number.NaN], [Number.POSITIVE_INFINITY], [-5]])('refuses %s without touching the wallet', async (cost) => {
+    const wallet = { itc_balance: 100 }
+    const { db, seen } = fakeDb(wallet)
+
+    const take = await takeFromWallet(db, USER, 100, cost, { site: SITE })
+
+    expect(take.outcome).toBe('failed')
+    expect(wallet.itc_balance).toBe(100)
+    expect(seen.writes).toBe(0)
+  })
+})
+
+describe('addToWallet', () => {
+  it('adds to a fresh read, not to whatever the caller last saw', async () => {
+    const wallet = { itc_balance: 40 }
+    const { db } = fakeDb(wallet)
+
+    const back = await addToWallet(db, USER, 25, { site: SITE })
+
+    expect(back).toEqual({ outcome: 'added', balanceBefore: 40, balanceAfter: 65 })
+    expect(wallet.itc_balance).toBe(65)
+  })
+
+  it('reads again when the wallet moves under it, so neither side is lost', async () => {
+    const wallet = { itc_balance: 40 }
+    const { db, seen } = fakeDb(wallet, {
+      beforeWrite: (write) => {
+        if (write === 1) wallet.itc_balance = 10
+      },
+    })
+
+    const back = await addToWallet(db, USER, 25, { site: SITE })
+
+    expect(back).toEqual({ outcome: 'added', balanceBefore: 10, balanceAfter: 35 })
+    expect(wallet.itc_balance).toBe(35)
+    expect(seen.writes).toBe(2)
+  })
+
+  it('writes nothing on a failed read: a blip must never wipe the wallet', async () => {
+    const wallet = { itc_balance: 5000 }
+    const { db, seen } = fakeDb(wallet, { readError: 'connection lost' })
+
+    const back = await addToWallet(db, USER, 10, { site: SITE })
+
+    expect(back.outcome).toBe('failed')
+    expect(wallet.itc_balance).toBe(5000)
+    expect(seen.writes).toBe(0)
+  })
+
+  it('says who is owed what when it gives up on a wallet that will not hold still', async () => {
+    const wallet = { itc_balance: 40 }
+    const { db, seen } = fakeDb(wallet, {
+      beforeWrite: () => {
+        wallet.itc_balance += 1
+      },
+    })
+
+    const back = await addToWallet(db, USER, 25, { site: SITE })
+
+    expect(back.outcome).toBe('failed')
+    expect(seen.writes).toBe(5)
+    const line = JSON.stringify((console.error as any).mock.calls[0])
+    expect(line).toContain('ITC GIVE-BACK FAILED')
+    expect(line).toContain(USER)
+    expect(line).toContain('25')
+  })
+
+  it('reports a failed write the same way', async () => {
+    const { db } = fakeDb({ itc_balance: 40 }, { writeError: 'connection lost' })
+
+    const back = await addToWallet(db, USER, 25, { site: SITE })
+
+    expect(back).toEqual({ outcome: 'failed', reason: 'connection lost' })
+    expect(JSON.stringify((console.error as any).mock.calls[0])).toContain('ITC GIVE-BACK FAILED')
+  })
+})
+
+describe('takeForStoreCredit', () => {
+  type TwoBalances = { itc_balance: number; usd_balance: number | null }
+
+  /** One wallet with both balances; the write only lands if both are still what the caller read. */
+  const twoColumnDb = (wallet: TwoBalances, hooks: { beforeWrite?: (write: number) => void; writeError?: string } = {}) => {
+    const seen = { reads: 0, writes: 0, nullLocks: 0 }
+    const landing = (patch: TwoBalances, expected: { itc: number; usd: number | null }) => ({
+      select: async () => {
+        seen.writes++
+        hooks.beforeWrite?.(seen.writes)
+        if (hooks.writeError) return { data: null, error: { message: hooks.writeError } }
+        if (wallet.itc_balance !== expected.itc || wallet.usd_balance !== expected.usd) return { data: [], error: null }
+        Object.assign(wallet, patch)
+        return { data: [{ itc_balance: wallet.itc_balance }], error: null }
+      },
+    })
+    const db = {
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            single: async () => {
+              seen.reads++
+              return { data: { ...wallet }, error: null }
+            },
+          }),
+        }),
+        update: (patch: TwoBalances) => ({
+          eq: () => ({
+            eq: (_itc: string, itc: number) => ({
+              eq: (_usd: string, usd: number) => landing(patch, { itc, usd }),
+              is: () => {
+                seen.nullLocks++
+                return landing(patch, { itc, usd: null })
+              },
+            }),
+          }),
+        }),
+      }),
+    }
+    return { db, seen }
+  }
+
+  it('moves both balances in one write', async () => {
+    const wallet = { itc_balance: 530, usd_balance: 2 }
+    const { db, seen } = twoColumnDb(wallet)
+
+    const take = await takeForStoreCredit(db, USER, { ...wallet }, 500, 5, { site: SITE })
+
+    expect(take).toEqual({ outcome: 'taken', balanceBefore: 530, balanceAfter: 30, usdAfter: 7 })
+    expect(wallet).toEqual({ itc_balance: 30, usd_balance: 7 })
+    expect(seen.writes).toBe(1)
+  })
+
+  it('a store credit landing in the gap is kept, with no ITC change to warn it', async () => {
+    const wallet = { itc_balance: 530, usd_balance: 2 }
+    const { db } = twoColumnDb(wallet, {
+      beforeWrite: (write) => {
+        if (write === 1) wallet.usd_balance = 12
+      },
+    })
+
+    await takeForStoreCredit(db, USER, { itc_balance: 530, usd_balance: 2 }, 500, 5, { site: SITE })
+
+    expect(wallet).toEqual({ itc_balance: 30, usd_balance: 17 })
+  })
+
+  it('asks for NULL by name, because NULL equals nothing in SQL', async () => {
+    const wallet = { itc_balance: 530, usd_balance: null }
+    const { db, seen } = twoColumnDb(wallet)
+
+    const take = await takeForStoreCredit(db, USER, { ...wallet }, 500, 5, { site: SITE })
+
+    expect(take.outcome).toBe('taken')
+    expect(seen.nullLocks).toBe(1)
+    expect(wallet).toEqual({ itc_balance: 30, usd_balance: 5 })
+  })
+
+  it('re-checks the balance after a miss and refuses with nothing taken', async () => {
+    const wallet = { itc_balance: 530, usd_balance: 0 }
+    const { db } = twoColumnDb(wallet, {
+      beforeWrite: (write) => {
+        if (write === 1) wallet.itc_balance = 100
+      },
+    })
+
+    const take = await takeForStoreCredit(db, USER, { itc_balance: 530, usd_balance: 0 }, 500, 5, { site: SITE })
+
+    expect(take).toEqual({ outcome: 'short', current: 100 })
+    expect(wallet).toEqual({ itc_balance: 100, usd_balance: 0 })
+  })
+
+  it('gives up with nothing taken on a balance that will not hold still', async () => {
+    const wallet = { itc_balance: 530, usd_balance: 0 }
+    const { db, seen } = twoColumnDb(wallet, {
+      beforeWrite: () => {
+        wallet.itc_balance += 1
+      },
+    })
+
+    const take = await takeForStoreCredit(db, USER, { itc_balance: 530, usd_balance: 0 }, 500, 5, { site: SITE })
+
+    expect(take).toEqual({ outcome: 'moving' })
+    expect(seen.writes).toBe(3)
+    expect(wallet.usd_balance).toBe(0)
+  })
+
+  it('a failed write answers failed', async () => {
+    const wallet = { itc_balance: 530, usd_balance: 0 }
+    const { db } = twoColumnDb(wallet, { writeError: 'connection lost' })
+
+    const take = await takeForStoreCredit(db, USER, { ...wallet }, 500, 5, { site: SITE })
+
+    expect(take).toEqual({ outcome: 'failed', reason: 'connection lost' })
   })
 })

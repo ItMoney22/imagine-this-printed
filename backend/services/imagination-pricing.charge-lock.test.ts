@@ -164,6 +164,14 @@ describe('deductITC', () => {
     expect(logged()).toContain(USER)
   })
 
+  it('takes one try when a route has a guard above it, and refuses a miss with nothing taken', async () => {
+    const writes = inTheGap(() => setBalance(START + CREDIT))
+    await expect(pricingService.deductITC(USER, COST, 'generate', { attempts: 1 })).rejects.toThrow(MOVED)
+    expect(writes()).toBe(1)
+    expect(balance()).toBe(START + CREDIT)
+    expect(ledger()).toHaveLength(0)
+  })
+
   it('refuses with nothing taken when the charge write fails', async () => {
     db.state.intercept = ({ table, op }) => (table === 'user_wallets' && op === 'update' ? { message: 'connection lost' } : null)
     await expect(pricingService.deductITC(USER, COST, 'generate')).rejects.toThrow('Failed to deduct ITC: connection lost')

@@ -34,6 +34,7 @@ import { payStoreReferralCut } from './store-referral.js'
 import { processOrderCompletion } from './order-reward-service.js'
 import { processReferralFirstPurchase } from './referral-service.js'
 import { findCouponIdByCode, recordCouponUsage } from '../routes/coupons.js'
+import { takeFromWallet, type WalletRefusal } from './itc-wallet.js'
 
 /**
  * Where the paid order came from, for logging and for the team alert's subject.
@@ -129,63 +130,8 @@ export async function applyPaidCheckoutOrder(
   // Process ITC credit deduction if applicable
   const itcAmount = parseFloat(itcCreditAmount || '0')
   if (itcAmount > 0 && userId) {
-    try {
-      // Get current wallet balance
-      const { data: wallet, error: walletError } = await supabase
-        .from('user_wallets')
-        .select('itc_balance')
-        .eq('user_id', userId)
-        .single()
-
-      if (walletError || !wallet) {
-        log?.error({ err: walletError, userId }, 'Failed to fetch wallet for ITC deduction')
-      } else {
-        const currentBalance = parseFloat(wallet.itc_balance || '0')
-        const newBalance = Math.max(0, currentBalance - itcAmount)
-
-        // Deduct ITC from wallet
-        const { error: updateError } = await supabase
-          .from('user_wallets')
-          .update({
-            itc_balance: newBalance,
-            updated_at: new Date().toISOString()
-          })
-          .eq('user_id', userId)
-
-        if (updateError) {
-          log?.error({ err: updateError, userId }, 'Failed to deduct ITC from wallet')
-        } else {
-          // Record the transaction (itc_transactions live schema:
-          // type/amount/balance_after/reference/metadata — the old reason/usd_value
-          // columns don't exist, so this ledger insert silently failed)
-          const { error: creditLedgerError } = await supabase
-            .from('itc_transactions')
-            .insert({
-              user_id: userId,
-              type: 'purchase_payment',
-              amount: -itcAmount, // Negative for deduction
-              balance_after: newBalance,
-              reference: orderId,
-              metadata: {
-                description: `Store credit applied to order ${orderNumber}`,
-                usd_value: parseFloat(itcCreditUSD || '0')
-              },
-              created_at: new Date().toISOString()
-            })
-          if (creditLedgerError) log?.error({ err: creditLedgerError, userId }, 'Failed to log ITC store-credit ledger')
-
-          log?.info({
-            userId,
-            itcDeducted: itcAmount,
-            newBalance,
-            orderId
-          }, 'ITC store credit deducted successfully')
-        }
-      }
-    } catch (itcError: any) {
-      log?.error({ err: itcError, userId, itcAmount }, 'Error processing ITC credit deduction')
-      // Don't throw - order payment succeeded, ITC issue is secondary
-    }
+    const refusal = await takeOrderItc(userId, itcAmount, orderId, orderNumber, itcCreditUSD, log)
+    if (refusal) await holdOrderForItc(orderId, orderNumber, itcAmount, refusal, log)
   }
 
   // Get order details for notification/email
@@ -320,6 +266,121 @@ export async function applyPaidCheckoutOrder(
   }, '✅ Checkout order payment processed successfully')
 
   return { claimed: true }
+}
+
+/**
+ * Take the ITC this card order was discounted by. It is priced in at checkout and taken here, after the
+ * card has paid, so the wallet can have moved by any amount in between. Answers why it took nothing, or
+ * null when it took the lot. Never throws: the card money is in, and a retry would not get past the claim.
+ *
+ * Default retry, not one try: the claim in applyPaidCheckoutOrder is one atomic UPDATE, so only one
+ * delivery reaches this, and a refund landing in the gap must not put a paid order on hold.
+ */
+async function takeOrderItc(
+  userId: string,
+  itcAmount: number,
+  orderId: string,
+  orderNumber: string | undefined,
+  itcCreditUSD: string | undefined,
+  log?: Logger
+): Promise<WalletRefusal | null> {
+  try {
+    const { data: wallet, error: walletError } = await supabase
+      .from('user_wallets')
+      .select('itc_balance')
+      .eq('user_id', userId)
+      .single()
+
+    if (walletError || !wallet) {
+      log?.error({ err: walletError, userId }, 'Failed to fetch wallet for ITC deduction')
+      return { outcome: 'failed', reason: walletError?.message ?? 'wallet not found' }
+    }
+    if (Number(wallet.itc_balance) < itcAmount) {
+      return { outcome: 'short', current: Number(wallet.itc_balance) }
+    }
+
+    const take = await takeFromWallet(supabase, userId, wallet.itc_balance, itcAmount, { site: 'order-payment' })
+    if (take.outcome !== 'taken') return take
+
+    // Record the transaction (itc_transactions live schema:
+    // type/amount/balance_after/reference/metadata — the old reason/usd_value
+    // columns don't exist, so this ledger insert silently failed). The ITC is taken by now, so a
+    // failure here is logged, never answered as a refusal: order-refunds reads this row to pay back.
+    const { error: creditLedgerError } = await supabase
+      .from('itc_transactions')
+      .insert({
+        user_id: userId,
+        type: 'purchase_payment',
+        amount: -itcAmount, // Negative for deduction
+        balance_after: take.balanceAfter,
+        reference: orderId,
+        metadata: {
+          description: `Store credit applied to order ${orderNumber}`,
+          usd_value: parseFloat(itcCreditUSD || '0')
+        },
+        created_at: new Date().toISOString()
+      })
+      .then(
+        (answer) => answer,
+        (error: any) => ({ error })
+      )
+    if (creditLedgerError) log?.error({ err: creditLedgerError, userId }, 'Failed to log ITC store-credit ledger')
+
+    log?.info({
+      userId,
+      itcDeducted: itcAmount,
+      newBalance: take.balanceAfter,
+      orderId
+    }, 'ITC store credit deducted successfully')
+    return null
+  } catch (itcError: any) {
+    log?.error({ err: itcError, userId, itcAmount }, 'Error processing ITC credit deduction')
+    return { outcome: 'failed', reason: itcError.message }
+  }
+}
+
+/**
+ * The card paid but the ITC part did not, so the customer has paid less than the order costs. This
+ * used to floor the wallet at zero and carry on, which gave that part away and wrote a ledger row for
+ * ITC nobody took. Nothing is taken now: the order waits On Hold for the team to collect the difference
+ * or release it. It stays paid, because the card money is real and a refund has to find it.
+ */
+async function holdOrderForItc(
+  orderId: string,
+  orderNumber: string | undefined,
+  itcAmount: number,
+  refusal: WalletRefusal,
+  log?: Logger
+): Promise<void> {
+  const available = refusal.outcome === 'short' ? refusal.current : null
+  log?.error({ orderId, itcAmount, refusal }, '⚠️ ITC part of a paid order was not taken, holding the order')
+  try {
+    const { data: row } = await supabase.from('orders').select('metadata').eq('id', orderId).single()
+    const { error: holdError } = await supabase
+      .from('orders')
+      .update({
+        status: 'on_hold',
+        metadata: {
+          ...(row?.metadata ?? {}),
+          itc_shortfall: { requested: itcAmount, taken: 0, available, reason: refusal.outcome, at: new Date().toISOString() }
+        },
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', orderId)
+    if (holdError) log?.error({ err: holdError, orderId }, '⚠️ Could not hold an order short of its ITC')
+
+    const { error: bellError } = await supabase.from('admin_notifications').insert({
+      type: 'itc_shortfall',
+      title: `⚠️ Order ${orderNumber || orderId} on hold: ITC not taken`,
+      message:
+        `The card paid, but the ${itcAmount} ITC this order was discounted by could not be taken` +
+        (available === null ? '.' : ` (the wallet holds ${available}).`) +
+        ' Collect the difference or release the order.'
+    })
+    if (bellError) log?.error({ err: bellError, orderId }, '[itc-shortfall] admin_notifications insert failed')
+  } catch (error: any) {
+    log?.error({ err: error, orderId }, '⚠️ Could not hold an order short of its ITC')
+  }
 }
 
 /**

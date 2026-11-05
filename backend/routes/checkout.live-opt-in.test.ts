@@ -28,7 +28,8 @@ let wallet: { itc_balance: number }
 function query(table: string) {
   let pending: Record<string, any> | null = null
   const result = () => {
-    if (table === 'user_wallets') return { data: wallet, error: null }
+    // A locked charge reads back the rows it wrote, as an array; a plain read wants the one row.
+    if (table === 'user_wallets') return { data: pending ? [wallet] : wallet, error: null }
     if (table !== 'orders') return { data: table === 'order_items' ? [] : null, error: null }
     if (pending) order = { ...(order ?? { id: ORDER }), ...pending }
     return { data: order, error: null }

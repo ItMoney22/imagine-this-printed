@@ -27,6 +27,7 @@ import { normalizeProduct } from '../services/ai-product.js'
 import { slugify, generateUniqueSlug } from '../utils/slugify.js'
 import { applyImageSelection } from '../services/product-build.js'
 import { processImageJobInline } from './admin/ai-products.js'
+import { BALANCE_MOVED_MESSAGE } from '../services/itc-wallet.js'
 import { pricingService } from '../services/imagination-pricing.js'
 import { transcribeAudio } from '../services/transcribe.js'
 import { generateVoiceResponse } from '../services/voiceGenerator.js'
@@ -351,7 +352,9 @@ router.post('/:id/select-image', requireAuth, requireCreator, rateLimit(6), asyn
     if (balance < cost) {
       return res.status(402).json({ error: `Building ${pickedIds.length} product${pickedIds.length > 1 ? 's' : ''} needs ${cost} ITC and you have ${Math.floor(balance)}. Top up in your Wallet.`, needed: cost, balance })
     }
-    await pricingService.deductITC(userId, cost, 'creator_studio_build')
+    // One try: the replay guard above is a plain read, so two clicks can both pass it, and a retry
+    // would charge the second past it. The 409 sends the customer back through that guard.
+    await pricingService.deductITC(userId, cost, 'creator_studio_build', { attempts: 1 })
     charged = cost
 
     const result = await applyImageSelection({
@@ -380,7 +383,7 @@ router.post('/:id/select-image', requireAuth, requireCreator, rateLimit(6), asyn
       await pricingService.refundITC(userId, charged, 'creator_studio_build_failed').catch(() => {})
     }
     req.log?.error({ error }, '[creator-studio] ❌ select failed')
-    return res.status(500).json({ error: error.message || 'Selection failed' })
+    return res.status(error.message === BALANCE_MOVED_MESSAGE ? 409 : 500).json({ error: error.message || 'Selection failed' })
   }
 })
 
