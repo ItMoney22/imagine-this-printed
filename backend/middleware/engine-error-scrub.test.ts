@@ -35,6 +35,12 @@ describe('namesEngine', () => {
     'gemini-2.5-flash returned nothing',
     'OpenRouter 503',
     'typesafe/jev-1.13 refused',
+    'Voice generation failed: GOOGLE_API_KEY is not configured',
+    'REPLICATE_API_TOKEN missing',
+    'TRIPO_API_KEY missing',
+    'XAI_API_KEY is not set',
+    'GROK_API_KEY is not set',
+    'Google refused the request',
   ])('flags %s', (text) => {
     expect(namesEngine(text)).toBe(true)
   })
@@ -61,6 +67,8 @@ describe('namesEngine', () => {
     'This design replicates a trademark',
     'Wallet not found',
     'image/png only',
+    'Upload to storage.googleapis.com timed out',
+    'The googly eyes design is sold out',
   ])('leaves %s alone', (text) => {
     expect(namesEngine(text)).toBe(false)
   })

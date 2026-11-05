@@ -9,8 +9,10 @@ import * as gcsStorage from '../services/gcs-storage.js'
 import { sniffImageContentType, extForImageContentType } from '../services/google-cloud-storage.js'
 import { requireAuth } from '../middleware/supabaseAuth.js'
 import Replicate from 'replicate'
+import { scrubEngineErrors, scrubEngineText } from '../middleware/engine-error-scrub.js'
 
 const router = express.Router()
+router.use(scrubEngineErrors)
 
 // Initialize Replicate client
 const replicate = new Replicate({
@@ -207,7 +209,10 @@ router.get('/:generationId/status', requireAuth, async (req: Request, res: Respo
       generationId: generation.id,
       status: generation.status,
       mockupUrl: generation.mockup_url,
-      errorMessage: generation.error_message,
+      // The render runs after /generate has answered, so its failure only ever reaches
+      // the customer here, inside a 200. null lets the screen's own line tell them they
+      // were refunded.
+      errorMessage: await scrubEngineText(req, generation.error_message, null),
       createdAt: generation.created_at
     })
 

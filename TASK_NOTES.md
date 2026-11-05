@@ -150,6 +150,28 @@ Decisions:
   browser (real page + router + role-cache, fake Supabase): customer clean at 1400 and 390, admin raw, ITC line verbatim.
   verify green: 209 files, 2816 tests, tsc clean.
 
+## Current request (2026-11-05) — mount the engine scrub on the remaining routers (task dd4f4e9c, marcus-wolfe)
+
+Mounted on 9 of the 12: user-products, ai/voice-chat, realistic-mockups, ai/design-assistant, designer,
+ai/mr-imagine-chat, ai/voice, ai/transcribe, ai/chat. Skipped: image-flow (every engine route is requireAuth +
+requireAdmin), team-plate (same, and public /preview answers fixed lines), ai/replicate-callback (signed webhook,
+the caller is Replicate). All nine use the shared requireAuth/optionalAuth, which set req.user.id.
+
+### File shortlist (approved scope — 2026-11-05 scrub mounts)
+- `backend/middleware/engine-error-scrub.ts` (+ test): `scrubEngineText` for a stored error inside a 200; Google and
+  provider env names added to the list
+- The nine routers above: one `router.use` line each
+- `backend/routes/realistic-mockups.ts`, `backend/routes/user-products.ts`, `backend/routes/ai/voice-chat.ts`: scope
+  widened past the mount: a job that fails after its call answered reaches the customer inside a 200, which the mount
+  cannot see, and MakeProductModal prints the mockup one on screen
+- `backend/routes/imagination-station.ts` (+ `backend/routes/engine-error-scrub.test.ts`): generate's `failures[]`
+- `backend/routes/engine-error-scrub-routers.test.ts` (new): every mounted router, real auth, signed tokens
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-05 (marcus-wolfe): nine mounts, three 200 paths and generate's failures[] done; 105 tests pass in the three
+  scrub suites, backend tsc and tsc -b clean. Mutation proof next.
+
 ## Current request (2026-10-29) — weekly Etsy shop review
 
 - Review the live Etsy storefront against the 2026-10-22 baseline.

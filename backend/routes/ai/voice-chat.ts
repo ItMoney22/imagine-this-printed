@@ -8,6 +8,7 @@ import { generateAssistantResponse, resetConversation, getDesignData, setGenerat
 import { generateProductImage } from '../../services/replicate.js'
 import { buildDTFPrompt } from '../../services/dtf-optimizer.js'
 import crypto from 'crypto'
+import { scrubEngineErrors, scrubEngineText } from '../../middleware/engine-error-scrub.js'
 
 // Voice-chat emits a 17-line emoji-prefixed trace per request: useful when
 // debugging the multi-stage pipeline (transcribe → assistant → TTS) live
@@ -17,6 +18,7 @@ import crypto from 'crypto'
 const debugLog: typeof console.log = process.env.DEBUG_VOICE ? console.log.bind(console) : () => {}
 
 const router = Router()
+router.use(scrubEngineErrors)
 const upload = multer({ storage: multer.memoryStorage() })
 
 /**
@@ -223,13 +225,19 @@ router.post('/generate-designs', requireAuth, async (req: Request, res: Response
       succeeded: result.outputs.filter((o: any) => o.status === 'succeeded').length,
     })
 
+    // A model that failed rides in this 200 with its raw error. The cleaned list is
+    // what gets stored too: /design-data and the next turn hand the stored one back.
+    const designs = await Promise.all(
+      result.outputs.map(async (output: any) => ({ ...output, error: await scrubEngineText(req, output.error) })),
+    )
+
     // Store generated designs in conversation state
-    setGeneratedDesigns(userId, result.outputs)
+    setGeneratedDesigns(userId, designs)
 
     // Return the generated designs
     res.json({
       success: true,
-      designs: result.outputs,
+      designs,
       message: 'Designs generated successfully',
     })
   } catch (error: any) {

@@ -2,8 +2,10 @@ import { Router, Request, Response } from 'express'
 import { generateVoiceResponse, isPersona, PERSONAS } from '../../services/voiceGenerator.js'
 import { requireAuth } from '../../middleware/supabaseAuth.js'
 import { supabase } from '../../lib/supabase.js'
+import { scrubEngineErrors } from '../../middleware/engine-error-scrub.js'
 
 const router = Router()
+router.use(scrubEngineErrors)
 
 // Per-user rate limit on TTS. Each `/synthesize` call costs real money on
 // Gemini TTS (billed per second of audio), so a buggy

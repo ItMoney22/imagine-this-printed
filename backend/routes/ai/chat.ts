@@ -7,12 +7,14 @@ import { createNotification, checkAgentAvailability } from '../admin/support.js'
 import { optionalAuth } from '../../middleware/supabaseAuth.js'
 import { pingChristinaAboutTicket } from '../../services/support-ping.js'
 import { startLiveChat } from '../../services/live-chat.js'
+import { scrubEngineErrors } from '../../middleware/engine-error-scrub.js'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 dotenv.config()
 
 const router = Router()
+router.use(scrubEngineErrors)
 
 // Server-controlled allowlist. Mr. Imagine intentionally serves anonymous
 // visitors, but we cannot let the client pick the model — that's a wide-open

@@ -37,6 +37,10 @@ const ENGINE_WORDS = new RegExp(
     String.raw`\bfal[._-](ai|run|key)\b`,
     // The brains behind Mr. Imagine on these same routers
     String.raw`\bgemini`, 'openrouter', 'claude', 'anthropic', String.raw`\bjev\b`,
+    // Mr. Imagine's voice runs on Google's key, and "GOOGLE_API_KEY is not configured"
+    // is a real reply. An underscore is a word character, so the bounded names above
+    // miss their own env vars: REPLICATE_API_TOKEN needs this line too.
+    String.raw`\bgoogle\b`, String.raw`\b(google|replicate|tripo|xai|grok)_\w+`,
   ].join('|'),
   'i',
 )
@@ -57,11 +61,15 @@ function bodyNamesEngine(body: unknown): boolean {
   return isErrorBody(body) && Object.values(body).some((v) => typeof v === 'string' && namesEngine(v))
 }
 
+function customerLine(text: string): string {
+  return DECLINED.test(text) ? ENGINE_DECLINED_LINE : ENGINE_FAILED_LINE
+}
+
 function scrubbed(body: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(
     Object.entries(body).map(([key, value]) => {
       if (typeof value !== 'string' || !namesEngine(value)) return [key, value]
-      return [key, DECLINED.test(value) ? ENGINE_DECLINED_LINE : ENGINE_FAILED_LINE]
+      return [key, customerLine(value)]
     }),
   )
 }
@@ -70,6 +78,19 @@ async function isAdmin(req: Request): Promise<boolean> {
   const userId = req.user?.id
   if (!userId) return false
   return (await getCachedRole(userId).catch(() => null)) === 'admin'
+}
+
+// scrubEngineErrors only reads failure statuses. A job that fails after its call has
+// answered reaches the customer inside a 200 instead, so a route handing back a stored
+// error passes it through here. `replacement` is for a screen with a better line of its
+// own. This does not log: the raw text stays on the row, and these routes get polled.
+export async function scrubEngineText(
+  req: Request,
+  text: string | null | undefined,
+  replacement?: string | null,
+): Promise<string | null | undefined> {
+  if (typeof text !== 'string' || !namesEngine(text) || (await isAdmin(req))) return text
+  return replacement === undefined ? customerLine(text) : replacement
 }
 
 export function scrubEngineErrors(req: Request, res: Response, next: NextFunction): void {

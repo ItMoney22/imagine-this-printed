@@ -6,8 +6,10 @@ import { uploadImageFromUrl, uploadImageFromBuffer } from '../services/google-cl
 import { uploadFile } from '../services/gcs-storage.js'
 import { removeBackgroundToBuffer } from '../services/background-removal.js'
 import { logItcTransaction } from '../utils/wallet-logger.js'
+import { scrubEngineErrors } from '../middleware/engine-error-scrub.js'
 
 const router = Router()
+router.use(scrubEngineErrors)
 
 // Initialize Replicate client
 const replicate = new Replicate({
