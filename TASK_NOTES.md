@@ -269,6 +269,38 @@ Decisions:
   main + 580c4f3 + Dr Dill's discount codes f9d8117 (SHIP a7a8eba8) on one branch; StoreManager imports + TASK_NOTES
   unioned; referral migration renamed 20261026210000 -> 20261026211000 (the inbox owns 210000) with its ledger row.
 
+## Current request (2026-11-05) — price the full-ITC order on the server (task 4d3f88f6, cole-iverson)
+
+POST /api/wallet/process-full-itc-payment took itcAmount, usdEquivalent and every item price from the browser: a $500 item
+with itcAmount 1 answered 200, took 1 ITC and wrote the order as paid. Based on Ty's 4a73bf2d (SHIP 60839d9a), which changes
+the same route. Kit and proof: E:/memory/watchtower/assets/4d3f88f6/.
+
+### File shortlist (approved scope — 2026-11-05 full-ITC pricing)
+- `backend/routes/wallet.ts` (+ new `wallet.full-itc-pricing.test.ts`), `backend/services/order-pricing.ts` (+ test),
+  `src/pages/Checkout.tsx` (+ new `Checkout.full-itc.test.tsx`)
+- `backend/routes/itc-charge-lock-rest.test.ts`, `backend/routes/checkout.live-opt-in.test.ts`: fixtures only. They sent a
+  browser price the route no longer reads, so they now carry a catalog row and the server's number.
+- `TASK_NOTES.md`
+
+Decisions:
+- The charge is calculateOrderPricing's totalCents with no ITC credit, so shipping and tax are part of a full-ITC price. The
+  page still sends a customer with shipping or tax to card plus ITC credit, so in practice it states products only.
+- Refusal: 400 with `{ error, itcAmount, pricing }`, the shape /checkout-payment-intent uses. Compares ITC only: at 1 ITC =
+  1 cent the USD figure is the same number, so usdEquivalent is not read at all. No tolerance: ITC is a whole number.
+- orders.metadata.items[].price is now the server's unit price with extras, from the new pricing.lineCents, so a line adds up
+  to orders.subtotal. Card orders keep their snapshot; this route alone changed.
+- The coupon comes from the engine too (new pricing.couponId), so validateCouponForOrder left this route.
+- Checkout: Math.ceil(x / 0.01) stated 1 ITC too many on 926 of the 30,000 prices from $0.01 to $300 ($1.11 was 112), which an
+  exact check would refuse for good. Now Math.round(x * 100).
+
+### Work log (append-only)
+- 2026-11-05 (cole-iverson): route, engine and page built. Red first 36 of 43 on the old code; 35 of 35 deliberate breaks
+  caught; real Postgres + PostgREST: $500 at itcAmount 1 refused with wallet untouched, control on the old route 200 and paid;
+  lock held, 40 of 40 rivals landed, 0 erased. npm run verify 251 files, 3558 passed, 4 skipped; tsc 0 both sides. Walked
+  the built site at 1400 and 390 on a local stand-in: stale 2,000 refused, 2,500 shown, second press paid 2,500.
+- 2026-11-05 (cole-iverson): the read-only itc_full count is NOT run. Sifu declined the database key (db73bdc0), so it sits
+  in assets/4d3f88f6/itc-full-mismatch-count.sql, proven on known rows, on a card for Nine.
+
 ## Current request (2026-11-05) — lock the remaining ITC charges, Stripe cashout first (task 7829adc6, ty-vale)
 
 The charges 08f10cb1 did not reach: the Stripe cashout, itc-to-credit, process-full-itc-payment, the three designer tools,

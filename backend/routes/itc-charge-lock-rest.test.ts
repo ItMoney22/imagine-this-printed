@@ -305,7 +305,9 @@ type Site = {
   oneTry?: boolean
 }
 
-const ITEMS = [{ id: 'line-1', product: { id: 'product-1', name: 'Tee', price: 7, images: [] }, quantity: 1 }]
+// A real catalog row: the full-ITC order is priced from it, not from this cart line (task 4d3f88f6).
+const PRODUCT = '77777777-7777-4777-8777-777777777777'
+const ITEMS = [{ id: 'line-1', product: { id: PRODUCT, name: 'Tee', price: 7, images: [] }, quantity: 1 }]
 
 const SITES: Site[] = [
   {
@@ -341,8 +343,8 @@ const SITES: Site[] = [
       post('/api/wallet/process-full-itc-payment', {
         items: ITEMS,
         itcAmount: 700,
-        usdEquivalent: '7.00',
         shipping: { email: 'buyer@example.com' },
+        shippingType: 'pickup',
       }),
     charges: ledger((row) => row.type === 'purchase_payment'),
     served: () => rows('orders').length,
@@ -409,6 +411,7 @@ const seed = (itc: number) => {
   db.state.tables = {
     user_wallets: [{ user_id: USER, itc_balance: itc, usd_balance: 0 }],
     itc_transactions: [],
+    products: [{ id: PRODUCT, price: 7, category: 'apparel', metadata: {} }],
     stripe_connect_accounts: [
       {
         id: 'connect-row-1',
@@ -714,8 +717,8 @@ describe('process-full-itc-payment: a refusal leaves no paid order behind', () =
     post('/api/wallet/process-full-itc-payment', {
       items: ITEMS,
       itcAmount: 700,
-      usdEquivalent: '7.00',
       shipping: { email: 'buyer@example.com' },
+      shippingType: 'pickup',
     })
 
   beforeEach(() => seed(730))
