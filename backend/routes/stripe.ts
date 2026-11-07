@@ -40,6 +40,7 @@ import { QR_STAND, QR_FIELD, isQrStandLineId, readQrStandFields } from '../share
 import { verifyResellerRef } from '../services/qr-stand-reseller.js'
 import { resolveStoreReferral } from '../services/store-referral.js'
 import { liveOptInStamp } from '../services/print-live.js'
+import { notifyInvoicePaid, type PaidInvoiceRow } from '../services/invoice-paid-alert.js'
 
 const router = Router()
 
@@ -1845,30 +1846,28 @@ async function handlePaymentFailure(paymentIntent: Stripe.PaymentIntent, req: Re
 // FOUNDER INVOICE HANDLERS (ported from routes/webhooks.ts)
 // ===============================
 
-// Handle invoice.paid — credit the founder's ITC wallet with their earnings
+// Handle invoice.paid — mark the row paid, tell the team, and credit the founder's
+// ITC wallet when the invoice has one. An admin invoice has a blank founder_id:
+// every invoice from the admin Create Invoice modal does, and it still gets paid.
 async function handleInvoicePaid(stripeInvoice: Stripe.Invoice, req: Request) {
   const founderId = stripeInvoice.metadata?.founder_id
-
-  if (!founderId) {
-    req.log?.info({ invoiceId: stripeInvoice.id }, '[Invoice Webhook] Not a founder invoice, skipping')
-    return
-  }
 
   const { claimOnce } = await import('../lib/webhook-helpers.js')
 
   // Idempotency claim — same atomic pattern as the checkout-order guard in
   // handleCheckoutOrderPayment above: flip status to 'paid' only if it isn't
   // already, so a redelivered invoice.paid can't credit founder earnings twice.
-  const claim = await claimOnce<{ id: string; founder_earnings_cents: number; subtotal_cents: number }>(
+  const stripePaidAt = stripeInvoice.status_transitions?.paid_at
+  const claim = await claimOnce<PaidInvoiceRow & { id: string; founder_earnings_cents: number; subtotal_cents: number }>(
     supabase
       .from('founder_invoices')
       .update({
         status: 'paid',
-        paid_at: new Date().toISOString()
+        paid_at: stripePaidAt ? new Date(stripePaidAt * 1000).toISOString() : new Date().toISOString()
       })
       .eq('stripe_invoice_id', stripeInvoice.id)
       .neq('status', 'paid')
-      .select('id, founder_earnings_cents, subtotal_cents')
+      .select('id, founder_earnings_cents, subtotal_cents, client_name, client_email, line_items, memo')
   )
 
   if (claim.error) {
@@ -1876,10 +1875,18 @@ async function handleInvoicePaid(stripeInvoice: Stripe.Invoice, req: Request) {
     throw new Error('Failed to update invoice status')
   }
   if (!claim.claimed || !claim.row) {
-    req.log?.info({ invoiceId: stripeInvoice.id }, '[Invoice Webhook] Invoice already paid — duplicate webhook delivery, skipping')
+    req.log?.info({ invoiceId: stripeInvoice.id }, '[Invoice Webhook] No unpaid row for this invoice — duplicate delivery or not ours, skipping')
     return
   }
   const invoice = claim.row
+
+  // Behind the claim, so a redelivery can't alert twice. Swallows its own failures.
+  await notifyInvoicePaid(invoice, stripeInvoice, req.log as any)
+
+  if (!founderId) {
+    req.log?.info({ invoiceId: invoice.id }, '[Invoice Webhook] Admin invoice paid')
+    return
+  }
 
   const founderEarningsCents = invoice.founder_earnings_cents
   const founderEarningsUSD = founderEarningsCents / 100
@@ -1944,20 +1951,14 @@ async function handleInvoicePaid(stripeInvoice: Stripe.Invoice, req: Request) {
 
 // Handle invoice.payment_failed — mark the invoice overdue (Stripe will retry)
 async function handleInvoicePaymentFailed(stripeInvoice: Stripe.Invoice, req: Request) {
-  const founderId = stripeInvoice.metadata?.founder_id
-
-  if (!founderId) {
-    req.log?.info({ invoiceId: stripeInvoice.id }, '[Invoice Webhook] Not a founder invoice, skipping')
-    return
-  }
-
-  // No wallet mutation here, so no strict claim is needed — just guard
-  // against downgrading an invoice Stripe has already reported as paid.
+  // No wallet mutation here, so no strict claim is needed — just guard against
+  // downgrading an invoice Stripe has reported as paid, or reopening a voided one.
   const { error } = await supabase
     .from('founder_invoices')
     .update({ status: 'overdue' })
     .eq('stripe_invoice_id', stripeInvoice.id)
     .neq('status', 'paid')
+    .neq('status', 'void')
 
   if (error) {
     req.log?.error({ err: error, invoiceId: stripeInvoice.id }, '[Invoice Webhook] Failed to update invoice status')

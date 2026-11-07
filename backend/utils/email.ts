@@ -567,6 +567,45 @@ export const sendNewOrderTeamEmail = async (opts: {
 }
 
 /**
+ * Tells the team an invoice was paid: who, how much, what for (task 1af37caf). Same
+ * recipients as sendNewOrderTeamEmail. It takes no address from the invoice, so the
+ * client who paid can never be on it.
+ */
+export const sendInvoicePaidTeamEmail = async (opts: {
+  payer: string
+  amount: number
+  description: string
+  invoiceNumber: string
+}): Promise<boolean> => {
+  const recipients = (
+    process.env.PRINT_WORKER_EMAILS ||
+    process.env.ADMIN_ALERT_EMAIL ||
+    process.env.SUPPORT_EMAIL ||
+    'wecare@imaginethisprinted.com'
+  )
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean)
+
+  const money = `$${opts.amount.toFixed(2)}`
+  const results = await Promise.all(recipients.map(to => sendEmail({
+    templateKey: 'invoice_paid_team',
+    aiUsed: false,
+    to,
+    subject: `Invoice ${opts.invoiceNumber} paid: ${money}`,
+    htmlContent: `
+      <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">
+        <h1 style="color: #7c3aed; margin: 0 0 20px 0;">Invoice paid</h1>
+        <p style="color: #374151; font-size: 16px; margin: 0 0 8px 0;"><strong>${esc(opts.payer)}</strong> paid <strong>${money}</strong></p>
+        <p style="color: #374151; font-size: 16px; margin: 0 0 8px 0;">For: ${esc(opts.description)}</p>
+        <p style="color: #6b7280; font-size: 14px; margin: 0;">Invoice ${esc(opts.invoiceNumber)}</p>
+      </div>
+    `
+  })))
+  return results.some(Boolean)
+}
+
+/**
  * Send notification email to admins when a new wholesale application is
  * submitted (Watchtower task 0af32316). Mirrors sendNewSupportTicketEmail's
  * shape/recipient convention (ADMIN_ALERT_EMAIL, falling back to SUPPORT_EMAIL,

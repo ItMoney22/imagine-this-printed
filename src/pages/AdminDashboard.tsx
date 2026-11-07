@@ -4,6 +4,7 @@ import { useToast } from '../hooks/useToast'
 import { useSearchParams, useNavigate, Link } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import api, { aiProducts, adminApi, API_BASE, etsy, apiFetch } from '../lib/api'
+import { revenueCollected, type RevenueInvoice } from '../utils/revenue-collected'
 import { buildProductGallery } from '../lib/product-gallery'
 import { productKindOf } from '../lib/product-kind'
 import { STUDIO_SIZE_KEYS } from '../../backend/shared/metal-art'
@@ -363,6 +364,7 @@ const AdminDashboard: React.FC = () => {
     totalUsers: 0,
     totalOrders: 0,
     totalRevenue: 0,
+    paidInvoices: 0,
     activeVendors: 0,
     pendingApprovals: 0,
     modelsUploaded: 0,
@@ -745,14 +747,25 @@ const AdminDashboard: React.FC = () => {
       // which is a separate bug that once made revenue read $0)
       const { data: orders } = await supabase
         .from('orders')
-        .select('total, status, payment_status')
+        .select('id, total, status, payment_status')
+
+      // Through the API, not the table: RLS on founder_invoices shows a browser only
+      // the invoices that user created, so a second admin would read a smaller
+      // number. A failed read leaves the card on orders alone, not blank.
+      let invoices: RevenueInvoice[] | null = null
+      try {
+        const { data } = await api.get('/api/invoices')
+        invoices = data?.invoices ?? null
+      } catch (error) {
+        console.error('Error loading invoices for Revenue Collected:', error)
+      }
 
       const allOrders = orders || []
       const isReversed = (order: { status?: string | null }) =>
         REVERSED_ORDER_STATUSES.includes(String(order.status || '').toLowerCase())
 
       const paidOrders = allOrders.filter(o => o.payment_status === 'paid' && !isReversed(o))
-      const totalRevenue = paidOrders.reduce((sum, order) => sum + (Number(order.total) || 0), 0)
+      const { total: totalRevenue, paidInvoices } = revenueCollected(paidOrders, invoices)
       const totalOrders = paidOrders.length
 
       // The other half of the truth: checkouts that never paid. Not revenue,
@@ -807,6 +820,7 @@ const AdminDashboard: React.FC = () => {
         totalUsers: totalUsers || 0,
         totalOrders,
         totalRevenue,
+        paidInvoices,
         activeVendors: activeVendors || 0,
         pendingApprovals,
         modelsUploaded: modelsUploaded || 0,
@@ -2481,7 +2495,7 @@ const AdminDashboard: React.FC = () => {
           <StatCard
             label="Revenue Collected"
             value={`$${systemMetrics.totalRevenue.toFixed(2)}`}
-            sub={`${systemMetrics.totalOrders} paid order${systemMetrics.totalOrders === 1 ? '' : 's'}`}
+            sub={`${systemMetrics.totalOrders} paid order${systemMetrics.totalOrders === 1 ? '' : 's'}${systemMetrics.paidInvoices ? ` + ${systemMetrics.paidInvoices} paid invoice${systemMetrics.paidInvoices === 1 ? '' : 's'}` : ''}`}
             tone="emerald"
             actionLabel="Opens Order Management"
             onClick={() => navigate('/admin/orders?tab=all')}

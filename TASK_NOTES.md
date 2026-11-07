@@ -1,5 +1,26 @@
 # TASK_NOTES
 
+## Current request (2026-11-07) — paid admin invoices stayed unpaid, missed Collected, alerted nobody (task 1af37caf, zero-earth019)
+
+David 11/7: "we got a invoice paid from someone on ITP i got no indication ... its not even counted on money collected."
+handleInvoicePaid returned at its first line on a blank metadata.founder_id, which every admin invoice has.
+
+Decisions:
+- David's alert: bell + team email (how a paid order reports) plus household notify, because neither of the first two is his phone. No Becky ping: an invoice is not an order row.
+- Revenue Collected counts an invoice unless its order_id points at an order already counted as paid; then the order is the record.
+- The dashboard reads invoices through GET /api/invoices, not the table: RLS shows a browser only the invoices that user created. That route is already live, so no Vercel/Render skew.
+- paid_at is Stripe's status_transitions.paid_at on both paths, falling back to now.
+
+### File shortlist (approved scope — 2026-11-07 invoices)
+- `backend/routes/stripe.ts`, `backend/routes/stripe.invoice-paid.test.ts` (new)
+- `backend/services/invoice-paid-alert.ts` (new), `backend/utils/email.ts`
+- `backend/scripts/backfill-paid-invoices.ts` (new; dry run unless --apply)
+- `src/pages/AdminDashboard.tsx`, `src/types/index.ts`, `src/utils/revenue-collected.ts` (+ test, new)
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-07 (zero-earth019): replay test 6 red on the old handler, then 18/18 with the fix; full suite 245 files / 3215 pass; root tsc 0, backend tsc the 6 known TS2742. Walked a local build on made-up data at 1400 and 390. Backfill NOT run: no ITP Stripe or database key reaches this window.
+
 ## Current request (2026-11-04) — request logs stop carrying secret headers, then PRINT_BRIDGE_TOKEN rotates (task f2cadac6, sifu)
 
 pino-http wrote every request's headers to the host's logs in plain text: the bridge token on every 5-minute pull,
