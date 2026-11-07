@@ -6,7 +6,7 @@ David 11/7: "we got a invoice paid from someone on ITP i got no indication ... i
 handleInvoicePaid returned at its first line on a blank metadata.founder_id, which every admin invoice has.
 
 Decisions:
-- David's alert: bell + team email (how a paid order reports) plus household notify, because neither of the first two is his phone. No Becky ping: an invoice is not an order row.
+- David's alert: bell + team email (how a paid order reports) plus household notify with channels ['email'], because neither of the first two is addressed to him. No Becky ping: an invoice is not an order row.
 - Revenue Collected counts an invoice unless its order_id points at an order already counted as paid; then the order is the record.
 - The dashboard reads invoices through GET /api/invoices, not the table: RLS shows a browser only the invoices that user created. That route is already live, so no Vercel/Render skew.
 - paid_at is Stripe's status_transitions.paid_at on both paths, falling back to now.
@@ -20,6 +20,7 @@ Decisions:
 
 ### Work log (append-only)
 - 2026-11-07 (zero-earth019): replay test 6 red on the old handler, then 18/18 with the fix; full suite 245 files / 3215 pass; root tsc 0, backend tsc the 6 known TS2742. Walked a local build on made-up data at 1400 and 390. Backfill NOT run: no ITP Stripe or database key reaches this window.
+- 2026-11-07 (zero-earth019): a live delivery check on household notify answered 200 with sent:false, "no channels enabled": production has no default channel. The alert now names email and logs when no channel delivered.
 
 ## Current request (2026-11-04) — request logs stop carrying secret headers, then PRINT_BRIDGE_TOKEN rotates (task f2cadac6, sifu)
 

@@ -2,10 +2,9 @@
 //
 // David 2026-11-07: "we got a invoice paid from someone on ITP i got no indication".
 // A paid order already reaches the team on the admin bell and the team email, so a
-// paid invoice uses those two. Neither is David's own phone, so it also goes to him
-// through davidtrinidad.com's household notify, the road the image credit outage
-// alert takes. Becky's order ping is left out: it tells Christina there is a job to
-// make, and an invoice is not an order row.
+// paid invoice uses those two. Neither is addressed to David himself, so it also goes
+// to him by email through davidtrinidad.com's household notify. Becky's order ping is
+// left out: it tells Christina there is a job to make, and an invoice is not an order row.
 //
 // Every channel is tried once and swallows its own failure. By the time this runs
 // the money is in and the row is claimed, so nothing here may fail the delivery.
@@ -85,10 +84,16 @@ export async function notifyInvoicePaid(row: PaidInvoiceRow, invoice: Stripe.Inv
     const res = await fetch(`${base}/api/notify/household`, {
       method: 'POST',
       headers: { 'x-internal-secret': secret, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ to: 'david', subject: title, body: `ITP: ${line}`, urgency: 'normal', event: 'itp.invoice_paid' }),
+      // Email is named because the route's default list is Telegram, Discord and SMS, none
+      // of them on in production: left out, it answers 200 and sends nothing (2026-11-07).
+      body: JSON.stringify({ to: 'david', subject: title, body: `ITP: ${line}`, urgency: 'normal', event: 'itp.invoice_paid', channels: ['email'] }),
       signal: AbortSignal.timeout(5000),
     })
-    if (!res.ok) log?.error({ status: res.status, invoiceId: invoice.id }, '[invoice-paid-alert] household notify refused')
+    // A 200 only means the route ran. Delivery is in the per-channel results.
+    const reply = (await res.json().catch(() => null)) as { results?: Array<{ sent?: boolean; reason?: string }> } | null
+    if (!res.ok || !reply?.results?.some(result => result.sent)) {
+      log?.error({ status: res.status, results: reply?.results, invoiceId: invoice.id }, '[invoice-paid-alert] David was not reached')
+    }
   } catch (err: any) {
     log?.error({ err, invoiceId: invoice.id }, '[invoice-paid-alert] household notify failed')
   }

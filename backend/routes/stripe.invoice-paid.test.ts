@@ -87,7 +87,7 @@ beforeAll(async () => {
   globalThis.fetch = (async (url: any, init: any) => {
     if (String(url).startsWith(base)) return realFetch(url, init)
     outbound.push({ url: String(url), headers: init?.headers, body: JSON.parse(init?.body ?? '{}') })
-    return { ok: true, status: 200 } as Response
+    return { ok: true, status: 200, json: async () => ({ ok: true, results: [{ sent: true }] }) } as unknown as Response
   }) as typeof fetch
 })
 
@@ -173,6 +173,8 @@ describe('invoice.paid on an admin invoice (blank founder_id)', () => {
     expect(outbound[0].url).toBe('https://watchtower.test/api/notify/household')
     expect(outbound[0].headers['x-internal-secret']).toBe('test-watchtower-secret')
     expect(outbound[0].body.to).toBe('david')
+    // Named on purpose: left to its defaults the route answers 200 and sends nothing.
+    expect(outbound[0].body.channels).toEqual(['email'])
     expect(outbound[0].body.body).toContain('Jalynn Simmons')
     expect(outbound[0].body.body).toContain('$100.00')
     expect(outbound[0].body.body).toContain('Custom shirt Order Drummer 5- XL')
@@ -210,6 +212,22 @@ describe('invoice.paid on an admin invoice (blank founder_id)', () => {
     expect(row('row-admin').status).toBe('paid')
     expect(tables.admin_notifications).toHaveLength(1)
     expect(emails.teamAlert).toHaveLength(1)
+  })
+
+  it('logs an error when the notify route answers 200 but delivered nothing', async () => {
+    // Measured live 2026-11-07: 200 with {sent:false, reason:'no channels enabled'}.
+    const { notifyInvoicePaid } = await import('../services/invoice-paid-alert.js')
+    const before = globalThis.fetch
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, results: [{ recipient: 'david', channel: 'in_app', sent: false, reason: 'no channels enabled' }] }),
+    })) as unknown as typeof fetch
+    const log = { error: vi.fn() }
+    await notifyInvoicePaid(invoiceRow() as any, stripeInvoice('in_admin', '') as any, log as any)
+    globalThis.fetch = before
+    expect(log.error).toHaveBeenCalledTimes(1)
+    expect(log.error.mock.calls[0][1]).toContain('David was not reached')
   })
 
   it('an invoice this site never issued touches nothing and alerts nobody', async () => {
