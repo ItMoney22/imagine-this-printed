@@ -384,6 +384,31 @@ const UserProfilePage = () => {
     }
   }
 
+  // Map profile for header (memoized to avoid re-creating object on every render).
+  // Every hook stays ABOVE the early returns below: this memo used to sit after
+  // them, so the loading render ran one hook fewer than the loaded render and
+  // React threw #310 (task e04ad2b2). Null while loading or on error.
+  const headerProfile = useMemo(() => {
+    if (!profile) return null
+    return {
+      id: profile.id,
+      username: profile.username,
+      display_name: profile.display_name || '',
+      avatar_url: profile.avatar_url,
+      cover_image_url: profile.cover_image_url,
+      bio: profile.bio || '',
+      location: profile.location || '',
+      website: profile.website || '',
+      role: profile.role,
+      joined_date: profile.created_at,
+      social_links: {
+        twitter: profile.social_twitter || undefined,
+        instagram: profile.social_instagram || undefined,
+        tiktok: profile.social_tiktok || undefined
+      }
+    }
+  }, [profile])
+
   // Loading state
   if (isLoading) {
     return (
@@ -450,24 +475,8 @@ const UserProfilePage = () => {
     )
   }
 
-  // Map profile for header (memoized to avoid re-creating object on every render)
-  const headerProfile = useMemo(() => ({
-    id: profile.id,
-    username: profile.username,
-    display_name: profile.display_name || '',
-    avatar_url: profile.avatar_url,
-    cover_image_url: profile.cover_image_url,
-    bio: profile.bio || '',
-    location: profile.location || '',
-    website: profile.website || '',
-    role: profile.role,
-    joined_date: profile.created_at,
-    social_links: {
-      twitter: profile.social_twitter || undefined,
-      instagram: profile.social_instagram || undefined,
-      tiktok: profile.social_tiktok || undefined
-    }
-  }), [profile])
+  // headerProfile is guaranteed set past the early returns (profile is non-null there).
+  if (!headerProfile) return null
 
   // Tabs configuration
   const tabs: { id: TabType; label: string; icon: React.ReactNode; hidden?: boolean }[] = [
