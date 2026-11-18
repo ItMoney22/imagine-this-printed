@@ -430,6 +430,8 @@ export async function runFlare(req: FlareRequest, userId: string): Promise<Flare
     mask,
     n: req.variations,
     model: flareModelFor(req.quality),
+    // One llm_spend row per Flare Lab run, per tool: app:imagine-this-printed/flare-<op> (task 59895fbb).
+    spendAction: `flare-${req.op}`,
   })
 
   return {
