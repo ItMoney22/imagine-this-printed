@@ -2703,7 +2703,7 @@ const ImaginationStation: React.FC = () => {
             <ToolRow label="Print Cleanup" art="cleanup" price={labPrice} onClick={() => openLab('cleanup')} title="Clean noise and dirty edges before printing" />
             <ToolRow label="Restyle" art="restyle" price={labPrice} onClick={() => openLab('restyle')} />
             <ToolRow label="Variations" art="variations" price={labPrice} onClick={() => openLab('variations')} title="More versions of this design" />
-            <ToolRow label="Reimagine" art="reimagine" price={`${getFeaturePrice('reimagine_standard') || 1} ITC`} onClick={() => (activeDesign ? openReimagineItForDesign(activeDesign.id) : needDesign())} />
+            <ToolRow label="Reimagine" art="reimagine" price={`${getFeaturePrice('reimagine_standard') || 7} ITC`} onClick={() => (activeDesign ? openReimagineItForDesign(activeDesign.id) : needDesign())} />
             <ToolRow label="Enhance" art="enhance" price={priceLabel('enhance')} onClick={() => (activeDesign ? handleDesignEnhance() : needDesign())} busy={isEnhancing} />
             <ToolRow label="Halftone" art="halftone" price="Free" note="dot-screen" onClick={() => (activeDesign ? handleDesignHalftone() : needDesign())} busy={isHalftoning} />
             <ToolRow label="More Lab tools" icon={<Sparkle className="w-4 h-4" />} price={labPrice} note="text swap, team colors, blend" onClick={() => openLab('text')} title="Text Swap, Reference Blend, Clear Background, Team Colors" />
@@ -3356,7 +3356,7 @@ const ImaginationStation: React.FC = () => {
           layerName={reimagineItLayer.metadata?.name || 'Selected Image'}
           onAcceptReimaged={handleReimagineItAccept}
           onKeepOriginal={handleReimagineItKeepOriginal}
-          standardCost={getFeaturePrice('reimagine_standard') || 1}
+          standardCost={getFeaturePrice('reimagine_standard') || 7}
           premiumCost={getFeaturePrice('reimagine_premium') || 50}
         />
       )}

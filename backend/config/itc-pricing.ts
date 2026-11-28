@@ -85,3 +85,52 @@ export function isValidPackageAmount(usdAmount: number): boolean {
 export function getValidPackageAmounts(): number[] {
   return ITC_PACKAGES.map(pkg => pkg.priceUSD)
 }
+
+// ---------------------------------------------------------------------------
+// No-loss floor prices (money audit 2026-11-27, ITP lines P2-P5; David: "make sure we
+// don't lose money at all"). ITC bought in the deepest pack is worth the least real money:
+// 10,000 ITC for $70, less Stripe's 2.9% + 30c, is 0.6767 cents an ITC. A price must cover
+// the worst vendor cost x 1.2 even then: ceil(cost x 1.2 / net dollars per ITC).
+// Re-denominating ITC at 1.4 cents and re-cutting the packs is card 029fb6f3 (David's tap);
+// the floor follows ITC_PACKAGES, so a re-cut moves it by itself.
+// ---------------------------------------------------------------------------
+const STRIPE_PERCENT = 0.029
+const STRIPE_FIXED_USD = 0.3
+
+export const DEEPEST_PACK_NET_USD_PER_ITC = Math.min(
+  ...ITC_PACKAGES.map((p) => (p.priceUSD * (1 - STRIPE_PERCENT) - STRIPE_FIXED_USD) / p.itcAmount)
+)
+
+/** The fewest ITC that still cover `worstCostUsd` x 1.2 at the deepest pack. */
+export function noLossItc(worstCostUsd: number): number {
+  // Round to 1e-9 first so float noise (0.0408 / 0.006767 = 6.029...) can't add a whole ITC.
+  return Math.ceil(Math.round(((worstCostUsd * 1.2) / DEEPEST_PACK_NET_USD_PER_ITC) * 1e9) / 1e9)
+}
+
+/** Worst vendor cost per use, read 2026-11-27 (money-audit-20261127.md). */
+export const FLOOR_WORST_COST_USD = {
+  reimagine_standard: 0.034, // google/nano-banana-2-lite on Replicate, an image
+  room_mockup: 0.026, // gpt-image edit, medium (card 029fb6f3 sheet)
+  voice_line: 0.008, // Gemini 3.8 Flash TTS per started 10 s, p90 at the 2027-01-01 price
+  '3d_convert': 0.5, // Tripo v3.1 image to model, HD texture
+} as const
+
+export type FloorFeature = keyof typeof FLOOR_WORST_COST_USD
+
+export const FLOOR_ITC = Object.fromEntries(
+  Object.entries(FLOOR_WORST_COST_USD).map(([k, cost]) => [k, noLossItc(cost)])
+) as Record<FloorFeature, number>
+
+/** A database price (or a promo's 0) never lands under the floor. */
+export function floorCost(feature: FloorFeature, dbCost: number | null | undefined): number {
+  const n = Number(dbCost)
+  return Number.isFinite(n) && n > FLOOR_ITC[feature] ? n : FLOOR_ITC[feature]
+}
+
+/** 10 seconds of speech, counted generously as 125 characters (12.5 a second). */
+export const VOICE_CHARS_PER_10S = 125
+
+/** A voice line costs FLOOR_ITC.voice_line per started 10 seconds. */
+export function voiceLineItc(text: string): number {
+  return Math.max(1, Math.ceil((text || '').length / VOICE_CHARS_PER_10S)) * FLOOR_ITC.voice_line
+}

@@ -29,7 +29,7 @@ import { applyImageSelection } from '../services/product-build.js'
 import { processImageJobInline } from './admin/ai-products.js'
 import { pricingService } from '../services/imagination-pricing.js'
 import { transcribeAudio } from '../services/transcribe.js'
-import { generateVoiceResponse } from '../services/voiceGenerator.js'
+import { speakPaid } from '../services/paid-call.js'
 import { uploadImageFromBuffer } from '../services/google-cloud-storage.js'
 
 const router = Router()
@@ -683,9 +683,10 @@ router.post('/turn', requireAuth, requireCreator, rateLimit(20), turnUpload.sing
     // ---- 3. Speak it in his own voice (Gemini 3.8 Flash TTS, services/voiceGenerator.ts)
     let audioUrl: string | null = null
     try {
-      audioUrl = await generateVoiceResponse(reply)
+      // 2 ITC per started 10 seconds (money audit 2026-11-27, P4); a short wallet stays silent.
+      audioUrl = (await speakPaid(userId, reply)).audioUrl
     } catch (err: any) {
-      // Voice is a nicety — a TTS outage must never break the build.
+      // Voice is a nicety — a TTS outage (or a short wallet) must never break the build.
       console.warn('[creator-studio] TTS unavailable for this turn:', err?.message)
     }
 

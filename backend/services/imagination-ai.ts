@@ -5,6 +5,7 @@ import { transparentFraction } from './bg-key.js';
 import { removeBackgroundToBuffer } from './background-removal.js';
 import { createClient } from '@supabase/supabase-js';
 import { pricingService } from './imagination-pricing.js';
+import { FLOOR_ITC, floorCost } from '../config/itc-pricing.js';
 import { AI_STYLES } from '../config/imagination-presets.js';
 import { removeBackgroundWithRemoveBg } from './removebg.js';
 import * as gcsStorage from './gcs-storage.js';
@@ -560,9 +561,10 @@ export class ImaginationAIService {
     const isStandalone = layerId === 'standalone';
 
     // Tiered reimagine pricing — look up from imagination_pricing table first;
-    // fall back to hardcoded values (1 / 50) if the rows haven't been seeded yet
-    // so nothing breaks without the migration.
-    const FALLBACK_COST_STANDARD = 1;
+    // fall back to hardcoded values if the rows haven't been seeded yet
+    // so nothing breaks without the migration. Standard was 1 ITC against a $0.034
+    // image; it never goes under the no-loss floor (7, money audit 2026-11-27, P2).
+    const FALLBACK_COST_STANDARD = FLOOR_ITC.reimagine_standard;
     const FALLBACK_COST_PREMIUM = 50;
 
     let cost: number;
@@ -581,6 +583,8 @@ export class ImaginationAIService {
     }
 
     const balance = itcBalance ?? 0;
+    if (tier === 'standard') cost = floorCost('reimagine_standard', cost);
+
     if (balance < cost) {
       throw new Error(`Insufficient ITC for ${tier} reimagine (need ${cost} ITC, have ${balance}).`);
     }

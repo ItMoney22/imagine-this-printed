@@ -20,6 +20,7 @@ import {
   ITC_TO_USD as CONNECT_ITC_TO_USD
 } from '../services/stripe-connect.js'
 import { ITC_TO_USD_RATE } from '../config/itc-pricing.js'
+import { checkCashable } from '../services/itc-earned.js'
 import { validateCouponForOrder, recordCouponUsage } from './coupons.js'
 import { sanitizeAttribution, DIRECT_ATTRIBUTION } from '../services/order-attribution.js'
 import { isStoreReferralCode } from '../services/store-referral.js'
@@ -401,6 +402,12 @@ router.post('/payout-request', requireAuth, async (req: Request, res: Response):
       })
     }
 
+    // Only earned ITC can be cashed out; bought ITC is spend-only (money audit 2026-11-27).
+    const earned = await checkCashable(userId, wallet.itc_balance, amount_itc)
+    if (!earned.ok) {
+      return res.status(400).json({ error: earned.error, code: 'itc_not_earned', cashable: earned.cashable })
+    }
+
     // Check for pending requests (prevent spam)
     const { data: pendingRequests } = await supabase
       .from('payout_requests')
@@ -608,6 +615,12 @@ router.post('/itc-to-credit', requireAuth, async (req: Request, res: Response): 
         required: amount_itc,
         current: wallet.itc_balance
       })
+    }
+
+    // Only earned ITC becomes store credit; bought ITC is spend-only (money audit 2026-11-27).
+    const earned = await checkCashable(userId, wallet.itc_balance, amount_itc)
+    if (!earned.ok) {
+      return res.status(400).json({ error: earned.error, code: 'itc_not_earned', cashable: earned.cashable })
     }
 
     // Convert ITC to USD store credit (1 ITC = $0.01)

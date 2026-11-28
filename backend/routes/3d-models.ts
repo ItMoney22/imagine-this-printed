@@ -12,6 +12,8 @@ import { SIZE_TIERS, PrintSizeTier } from '../services/tripo3d.js'
 import { requireRole } from '../middleware/supabaseAuth.js'
 import { signOwnModelFile, withPreviewLinks } from '../services/model-files.js'
 
+import { FLOOR_ITC, floorCost } from '../config/itc-pricing.js'
+
 const router = Router()
 
 const supabase = createClient(
@@ -23,7 +25,8 @@ const supabase = createClient(
 const ITC_COSTS = {
   concept: 20,
   angles: 30,
-  convert: 50,
+  // Tripo costs $0.50 a model; the no-loss floor is 89 (money audit 2026-11-27, P5).
+  convert: FLOOR_ITC['3d_convert'],
   download_personal: 200,   // Personal use download
   download_commercial: 500  // Commercial use download
 }
@@ -68,7 +71,7 @@ async function loadPricing(): Promise<void> {
       for (const row of data) {
         if (row.feature_key === '3d_concept') ITC_COSTS.concept = row.current_cost
         if (row.feature_key === '3d_angles') ITC_COSTS.angles = row.current_cost
-        if (row.feature_key === '3d_convert') ITC_COSTS.convert = row.current_cost
+        if (row.feature_key === '3d_convert') ITC_COSTS.convert = floorCost('3d_convert', row.current_cost)
       }
     }
   } catch (e) {

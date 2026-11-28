@@ -15,7 +15,7 @@ import storeDiscountsRouter from './vendor-store-discounts.js'
 import { pickMemories, type MemoryFact } from '../services/store-assistant-memory.js'
 import { fileStoreRequest } from '../services/store-requests.js'
 import { askStoreAssistant, type AssistantImage, type AssistantTurn } from '../services/store-assistant.js'
-import { generateVoiceResponse } from '../services/voiceGenerator.js'
+import { speakPaid, NotEnoughItc } from '../services/paid-call.js'
 import { QR_STAND, readQrStandFields, type QrStandFields } from '../shared/qr-stand.js'
 import { ensureStoreReferralCode, settleWaitingStoreReferrals, storeReferralOrders } from '../services/store-referral.js'
 import storeInboxRouter, { syncInboxOwner } from './vendor-store-inbox.js'
@@ -1107,8 +1107,11 @@ router.post('/manage/:slug/assistant/speak', requireAuth, requireStoreManager, a
   const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 1500) : ''
   if (!text) return res.status(400).json({ error: 'Nothing to say' })
   try {
-    return res.json({ audioUrl: await generateVoiceResponse(text, { persona: 'store-assistant' }) })
+    // 2 ITC per started 10 seconds from the manager's wallet (money audit 2026-11-27, P4).
+    const { audioUrl, cost } = await speakPaid(req.user!.sub, text, { persona: 'store-assistant' })
+    return res.json({ audioUrl, cost })
   } catch (error: any) {
+    if (error instanceof NotEnoughItc) return res.status(402).json({ error: error.message, code: error.code, cost: error.cost })
     req.log?.error({ err: error }, 'vendor-store assistant speak failed')
     return res.status(502).json({ error: 'Couldn’t read that out loud' })
   }

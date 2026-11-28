@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express'
-import { generateVoiceResponse, isPersona, PERSONAS } from '../../services/voiceGenerator.js'
+import { isPersona, PERSONAS } from '../../services/voiceGenerator.js'
+import { speakPaid, NotEnoughItc } from '../../services/paid-call.js'
 import { requireAuth } from '../../middleware/supabaseAuth.js'
 import { supabase } from '../../lib/supabase.js'
 
@@ -56,16 +57,21 @@ router.post('/synthesize', requireAuth, async (req: Request, res: Response): Pro
 
     req.log?.info({ textLength: text.length, persona }, '[voice] 🎤 Generating speech')
 
-    const audioUrl = await generateVoiceResponse(text, { persona })
+    // Voice lines were free (money audit 2026-11-27, P4): 2 ITC per started 10 seconds.
+    const { audioUrl, cost } = await speakPaid(userId, text, { persona })
 
-    req.log?.info({ persona, bytes: audioUrl.length }, '[voice] ✅ Speech generated')
+    req.log?.info({ persona, bytes: audioUrl.length, cost }, '[voice] ✅ Speech generated')
 
     res.json({
       audioUrl,
       text,
       persona,
+      cost,
     })
   } catch (error: any) {
+    if (error instanceof NotEnoughItc) {
+      return res.status(402).json({ error: error.message, code: error.code, cost: error.cost })
+    }
     req.log?.error({ error }, '[voice] ❌ Error')
     res.status(500).json({ error: error.message })
   }
