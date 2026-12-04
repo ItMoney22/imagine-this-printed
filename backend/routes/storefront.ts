@@ -910,7 +910,7 @@ router.get('/products/status', requireStorefrontSecret, async (req: Request, res
 // Body: { externalRef, orderType: 'store' | 'spa', itpShareCents, shippingCents,
 //         payment: { paymentIntentId, chargeId?, account?, livemode, amountCents },
 //         customer: { name, email, shipping },
-//         lines: [{ kind: 'shirt' | 'mug' | 'qr-stand' | 'metal', name?, quantity, size?, color?,
+//         lines: [{ kind: 'shirt' | 'mug' | 'qr-stand' | 'metal' | 'sticker', name?, quantity, size?, bundle?, color?,
 //                   backPrint?, printLocation?, retailCents?, frontPng?, backPng?, qr?: { link, caption, logoPng? } }] }
 // Reply: { orderId, orderNumber, itpShareCents, duplicate }
 router.post('/orders', requireStorefrontSecret, async (req: Request, res: Response): Promise<any> => {

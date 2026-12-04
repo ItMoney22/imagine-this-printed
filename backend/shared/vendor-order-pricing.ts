@@ -19,6 +19,9 @@
 //             METAL_ART_PRICES_CENTS: 4x6 $8.95, 8x10 $16.95), only the two panels
 //             pressed. First sender: the I AM Network's living metal prints (ITW task
 //             f496f876), a store line, so the fee below applies to it too.
+//   sticker   a bundle of UV DTF stickers of one design (1in or 1.5in; 25, 50, 100, 200
+//             or 500) at ITP's own bundle price (shared/uv-dtf-stickers.ts). quantity
+//             counts bundles. First sender: the I AM Network (ITW task 2b076e0e).
 //   fee       on a STORE line (the spa resells to its guests) ITP also keeps
 //             STOREFRONT_CREATOR_FEE_PERCENT (3) of the retail line, the same
 //             fee share a Merch Studio creator pays. Never on the stand: $17.95
@@ -29,8 +32,9 @@
 import { plusSizeUpchargeCents } from './catalog-capability.js'
 import { QR_STAND } from './qr-stand.js'
 import { METAL_ART_PRICES_CENTS, normalizeMetalSizeKey } from './metal-art.js'
+import { UV_DTF_STICKER_BUNDLE_CENTS, isStickerBundleCount, isStickerSizeKey } from './uv-dtf-stickers.js'
 
-export type VendorLineKind = 'shirt' | 'mug' | 'qr-stand' | 'metal'
+export type VendorLineKind = 'shirt' | 'mug' | 'qr-stand' | 'metal' | 'sticker'
 export type VendorOrderType = 'store' | 'spa'
 
 export interface VendorLine {
@@ -38,6 +42,8 @@ export interface VendorLine {
   quantity: number
   size?: string | null
   backPrint?: boolean
+  /** A sticker line: how many stickers are in the bundle. */
+  bundle?: number | null
   /** What the buyer paid for one unit (store orders). */
   retailCents?: number | null
 }
@@ -78,6 +84,12 @@ export function itpUnitCents(line: VendorLine, type: VendorOrderType, rules: Ven
     const size = normalizeMetalSizeKey(line.size)
     if (size !== '4x6' && size !== '8x10') throw new VendorPricingError('a metal line needs size 4x6 or 8x10')
     return METAL_ART_PRICES_CENTS[size]
+  }
+  if (line.kind === 'sticker') {
+    if (!isStickerSizeKey(line.size) || !isStickerBundleCount(line.bundle)) {
+      throw new VendorPricingError('a sticker line needs size 1in or 1.5in and a bundle of 25, 50, 100, 200 or 500')
+    }
+    return UV_DTF_STICKER_BUNDLE_CENTS[line.size][line.bundle]
   }
   const cost = rules.shirtBaseCents + (line.backPrint ? rules.backPrintCents : 0) + plusSizeUpchargeCents(line.size)
   return type === 'spa' ? Math.max(rules.shirtFloorCents, cost) : cost

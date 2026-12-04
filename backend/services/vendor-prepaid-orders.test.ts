@@ -246,6 +246,49 @@ describe('a metal print line (I AM Network)', () => {
   })
 })
 
+// ITW task 2b076e0e: the I AM Network's "print it as real stickers" orders come in
+// as a store order with one sticker line (one bundle of one design), at ITP's own
+// bundle price, the same share the network computed (ITW sticker-prints.ts) to the cent.
+describe('a UV DTF sticker bundle line (I AM Network)', () => {
+  const sticker = (over: Record<string, any> = {}) => ({ kind: 'sticker', name: 'I AM UV DTF stickers 1.5 inch x 100', quantity: 1, size: '1.5in', bundle: 100, retailCents: 2895, frontPng: PNG, ...over })
+
+  it('is priced per bundle from ITP\'s own table; any other size or count is refused', () => {
+    const rules = vendorPricingRules()
+    expect(itpUnitCents({ kind: 'sticker', quantity: 1, size: '1in', bundle: 25 }, 'store', rules)).toBe(600)
+    expect(itpUnitCents({ kind: 'sticker', quantity: 1, size: '1.5in', bundle: 500 }, 'store', rules)).toBe(10550)
+    expect(() => itpUnitCents({ kind: 'sticker', quantity: 1, size: '2in', bundle: 25 }, 'store', rules)).toThrow(/1in or 1.5in/)
+    expect(() => itpUnitCents({ kind: 'sticker', quantity: 1, size: '1in', bundle: 75 }, 'store', rules)).toThrow(/bundle/)
+  })
+
+  it('the network\'s share matches ITP\'s to the cent: 100 at 1.5 inch, $28.95 + $8.95 shipping = $33.32', () => {
+    expect(share([sticker()], 'store', 895)).toBe(3332)
+    expect(share([sticker({ size: '1in', bundle: 25, retailCents: 995 })], 'store', 895)).toBe(600 + 30 + 895)
+  })
+
+  it('lands paid with its art, size, bundle and the UV DTF category on the line', async () => {
+    process.env.STOREFRONT_PREPAID_VENDORS = 'iamnetwork'
+    const result = await createPrepaidVendorOrder({
+      vendor: 'iamnetwork',
+      body: body([sticker()], { externalRef: 'iam-sticker-1', orderType: 'store', shippingCents: 895, itpShareCents: 3332, payment: { paymentIntentId: 'pi_test10', livemode: false, amountCents: 3790 } }),
+    })
+    expect(result).toMatchObject({ duplicate: false, itpShareCents: 3332 })
+    expect(tables.order_items[0]).toMatchObject({
+      product_name: 'I AM UV DTF stickers 1.5 inch x 100',
+      quantity: 1,
+      unit_price: 23.5,
+      metadata: { vendor_line_kind: 'sticker', category: 'uv-dtf-stickers', print_type: 'uv_dtf', sticker_size: '1.5in', sticker_bundle: 100, cutlines: true, retail_unit_cents: 2895, itp_fee_cents: 87 },
+    })
+    expect(tables.order_items[0].metadata.print_file_refs.front).toBeTruthy()
+  })
+
+  it('refuses a bundle not on the menu', async () => {
+    process.env.STOREFRONT_PREPAID_VENDORS = 'iamnetwork'
+    const bad = await createPrepaidVendorOrder({ vendor: 'iamnetwork', body: body([sticker({ bundle: 1000 })], { orderType: 'store', itpShareCents: 1 }) }).catch((e) => e)
+    expect(bad.message).toMatch(/bundle of 25, 50, 100, 200 or 500/)
+    expect(tables.orders).toHaveLength(0)
+  })
+})
+
 // Task cb187ff5: the vendor site reads its order back, so its own row moves
 // from "submitted" on its own: ITP's stage, and tracking only when it is real.
 describe('reading a prepaid order back', () => {

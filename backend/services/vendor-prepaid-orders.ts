@@ -14,6 +14,11 @@
  *                base64 PNG stored like a shirt's; printLocation says which
  *                way it stands (portrait / landscape). First sender: the I AM
  *                Network's living metal prints (ITW task f496f876).
+ *   sticker      a bundle of UV DTF stickers of one design: size 1in / 1.5in,
+ *                bundle 25 / 50 / 100 / 200 / 500, the art a transparent PNG
+ *                of one sticker stored like a shirt's; the press gangs it on
+ *                the UV DTF sheet with cut lines. First sender: the I AM
+ *                Network (ITW task 2b076e0e).
  *   qr-stand     link + caption checked with the stand's own rules; the logo is
  *                re-encoded into qr-stand-logos/ exactly like the order page's
  *                upload, and the paid-order hook queues the Earth builder.
@@ -46,15 +51,16 @@ import {
   type VendorLineKind,
   type VendorOrderType,
 } from '../shared/vendor-order-pricing.js'
+import { isStickerBundleCount, isStickerSizeKey } from '../shared/uv-dtf-stickers.js'
 
 type Logger = { info?: Function; warn?: Function; error?: Function } | undefined
 
 /** A print file is a few MB at 300 DPI; a logo far less. */
 const MAX_PNG_BYTES = 25 * 1024 * 1024
-const KINDS: VendorLineKind[] = ['shirt', 'mug', 'qr-stand', 'metal']
+const KINDS: VendorLineKind[] = ['shirt', 'mug', 'qr-stand', 'metal', 'sticker']
 const METAL_SIZES = ['4x6', '8x10']
 const SHIRT_SIZES = ['S', 'M', 'L', 'XL', '2XL', '3XL']
-const DEFAULT_NAMES: Record<VendorLineKind, string> = { shirt: 'T-Shirt', mug: 'Mug', 'qr-stand': QR_STAND.name, metal: 'Metal Print' }
+const DEFAULT_NAMES: Record<VendorLineKind, string> = { shirt: 'T-Shirt', mug: 'Mug', 'qr-stand': QR_STAND.name, metal: 'Metal Print', sticker: 'UV DTF Stickers' }
 
 export class PrepaidOrderError extends Error {
   constructor(public status: number, message: string, public detail?: Record<string, unknown>) {
@@ -102,7 +108,7 @@ function parseLines(raw: unknown, type: VendorOrderType): ParsedLine[] {
   }
   return raw.map((l: any, i: number) => {
     const kind = l?.kind as VendorLineKind
-    if (!KINDS.includes(kind)) throw new PrepaidOrderError(400, `line ${i}: kind must be shirt, mug, qr-stand or metal`)
+    if (!KINDS.includes(kind)) throw new PrepaidOrderError(400, `line ${i}: kind must be shirt, mug, qr-stand, metal or sticker`)
     const quantity = Number(l.quantity)
     if (!Number.isInteger(quantity) || quantity < 1 || quantity > 99) {
       throw new PrepaidOrderError(400, `line ${i}: quantity must be 1 to 99`)
@@ -110,12 +116,17 @@ function parseLines(raw: unknown, type: VendorOrderType): ParsedLine[] {
     if (kind === 'qr-stand' && type === 'store') {
       throw new PrepaidOrderError(400, `line ${i}: the QR stand is ordered by the business, not sold in its store`)
     }
-    const size = kind === 'shirt' ? String(l.size ?? '').toUpperCase() : kind === 'metal' ? String(l.size ?? '').toLowerCase() : null
+    const size =
+      kind === 'shirt' ? String(l.size ?? '').toUpperCase() : kind === 'metal' || kind === 'sticker' ? String(l.size ?? '').toLowerCase() : null
     if (kind === 'shirt' && !SHIRT_SIZES.includes(size!)) {
       throw new PrepaidOrderError(400, `line ${i}: size must be one of ${SHIRT_SIZES.join(', ')}`)
     }
     if (kind === 'metal' && !METAL_SIZES.includes(size!)) {
       throw new PrepaidOrderError(400, `line ${i}: a metal print's size must be 4x6 or 8x10`)
+    }
+    const bundle = kind === 'sticker' ? Number(l.bundle) : null
+    if (kind === 'sticker' && (!isStickerSizeKey(size) || !isStickerBundleCount(bundle))) {
+      throw new PrepaidOrderError(400, `line ${i}: a sticker line needs size 1in or 1.5in and a bundle of 25, 50, 100, 200 or 500`)
     }
     const backPrint = kind === 'shirt' && l.backPrint === true
     const name = (typeof l.name === 'string' && l.name.trim() ? l.name.trim() : DEFAULT_NAMES[kind]).slice(0, 120)
@@ -136,6 +147,7 @@ function parseLines(raw: unknown, type: VendorOrderType): ParsedLine[] {
       quantity,
       size,
       backPrint,
+      bundle,
       retailCents: l.retailCents == null ? null : Number(l.retailCents),
       name,
       color,
@@ -305,6 +317,9 @@ export async function createPrepaidVendorOrder(input: PrepaidOrderInput, log?: L
       metadata: {
         vendor_line_kind: line.kind,
         ...(line.kind === 'metal' ? { category: 'metal-art', metal_size: line.size, substrate: 'aluminum' } : {}),
+        ...(line.kind === 'sticker'
+          ? { category: 'uv-dtf-stickers', print_type: 'uv_dtf', sticker_size: line.size, sticker_bundle: line.bundle, cutlines: true }
+          : {}),
         size: line.size ?? null,
         color: line.color,
         print_location: line.printLocation,
