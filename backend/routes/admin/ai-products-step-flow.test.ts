@@ -210,19 +210,24 @@ vi.mock('../../services/product-build.js', () => ({
 // upscaleArtwork are stubbed too since nothing here exercises the too_small
 // upscale path against a real back image.
 const measureArtwork = vi.fn()
+const ensurePrintResolution = vi.fn(async (): Promise<Map<string, any>> => new Map())
 vi.mock('../../services/step-flow/print-resolution.js', () => ({
   measureArtwork: (...args: any[]) => measureArtwork(...args),
   upscaleArtwork: vi.fn(),
-  ensurePrintResolution: vi.fn(async () => new Map()),
+  ensurePrintResolution: (...args: any[]) => (ensurePrintResolution as any)(...args),
 }))
 
 // The upload route names a design by looking at it; never a real vision call here.
 vi.mock('../../services/ai-product.js', () => ({ describeDesignForProduct: vi.fn() }))
 
+// A stored print file is signed per read (task cca4a8a3).
+const signObjectInBucket = vi.fn(async (bucket: string, path: string) => `https://storage.googleapis.com/${bucket}/${path}?Signature=fresh`)
+
 // /step/upload stores the artwork in GCS; never a real bucket write here.
 vi.mock('../../services/google-cloud-storage.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../services/google-cloud-storage.js')>()),
   uploadImageFromBuffer: vi.fn(async (_buffer: Buffer, path: string) => ({ publicUrl: `https://storage.test/${path}`, path })),
+  signObjectInBucket: (...args: any[]) => (signObjectInBucket as any)(...args),
 }))
 
 const stepFlowModule = await import('./ai-products-step-flow.js')
@@ -755,6 +760,149 @@ describe('POST /:id/step/adopt — design library into the Step Flow', () => {
     await handler({ params: { id: 'p1' }, body: {}, user: { id: 'u1', sub: 'u1' }, log: undefined }, res)
     expect(res.statusCode).toBe(200)
     expect(db.product_assets).toHaveLength(1)
+  })
+
+  it('keeps an upscaled press file out of the public gallery and off the public metadata', async () => {
+    const original = 'https://api.example.test/api/media/design-library/cats/avogato.png'
+    const link = 'https://storage.test/imagine-this-printed-products/print-ready/p1/a.png?Signature=y'
+    const ref = 'gs://imagine-this-printed-products/print-ready/p1/a.png'
+    seedLibraryDesign({ image: { width_px: 400, height_px: 400, has_alpha: true } })
+    ensurePrintResolution.mockResolvedValueOnce(new Map([[original, {
+      url: link, ref, path: 'print-ready/p1/a.png', width: 5000, height: 5000, upscaled: true, originalUrl: original,
+    }]]))
+
+    const handler = getRouteHandler('post', '/:id/step/adopt')
+    const res = makeRes()
+    await handler({ params: { id: 'p1' }, body: {}, user: { id: 'u1', sub: 'u1' }, log: undefined }, res)
+
+    expect(res.statusCode).toBe(200)
+    const product = db.products.find((p) => p.id === 'p1')
+    expect(product.images).toEqual([original])
+    expect(JSON.stringify(product.metadata)).not.toContain('Signature')
+    expect(product.metadata.print_upscale.results[0].to).toBe(ref)
+    // The team's working row keeps the link; the migration hides that row from the public.
+    const source = db.product_assets.find((a) => a.kind === 'source')
+    expect(source.url).toBe(link)
+    expect(source.path).toBe('print-ready/p1/a.png')
+  })
+
+  // Task cca4a8a3: products.metadata is public the moment a product goes active,
+  // so a two-sided tee must not carry a working link to its press file (or to
+  // David's source) when that happens.
+  describe('print_artwork on a two-sided tee', () => {
+    const PRIVATE = 'imagine-this-printed-products'
+    const G = 'https://storage.googleapis.com'
+    const front = `${G}/imagine-this-printed-main/products/front.png?GoogleAccessId=x&Signature=s1`
+    const back = `${G}/imagine-this-printed-main/products/back.png?GoogleAccessId=x&Signature=s2`
+    const pressLink = (name: string) => `${G}/${PRIVATE}/print-ready/p1/${name}.png?GoogleAccessId=x&Signature=press`
+    const pressRef = (name: string) => `gs://${PRIVATE}/print-ready/p1/${name}.png`
+    const upscaledTo = (from: string, name: string) => [from, {
+      url: pressLink(name), ref: pressRef(name), path: `print-ready/p1/${name}.png`,
+      width: 5000, height: 5000, upscaled: true, originalUrl: from,
+    }] as const
+
+    /** Every string in a value, with where it sits. */
+    function strings(value: any, at = 'metadata'): Array<[string, string]> {
+      if (typeof value === 'string') return [[at, value]]
+      if (Array.isArray(value)) return value.flatMap((v, i) => strings(v, `${at}[${i}]`))
+      if (value && typeof value === 'object') return Object.entries(value).flatMap(([k, v]) => strings(v, `${at}.${k}`))
+      return []
+    }
+
+    async function adoptUpscaledTee() {
+      const design = 'https://api.example.test/api/media/design-library/cats/avogato.png'
+      seedLibraryDesign({
+        image: { width_px: 400, height_px: 400, has_alpha: true },
+        print_artwork: { front_image: front, back_image: back },
+      })
+      ensurePrintResolution.mockResolvedValueOnce(new Map([
+        [design, { url: design, width: 5000, height: 5000, upscaled: false, path: null, originalUrl: design, skipped: 'already_big_enough' }],
+        upscaledTo(front, 'front'),
+        upscaledTo(back, 'back'),
+      ]) as any)
+      const handler = getRouteHandler('post', '/:id/step/adopt')
+      const res = makeRes()
+      await handler({ params: { id: 'p1' }, body: {}, user: { id: 'u1', sub: 'u1' }, log: undefined }, res)
+      expect(res.statusCode).toBe(200)
+      return db.products.find((p) => p.id === 'p1')!
+    }
+
+    it('an active product carries no signed link in its print_artwork or print_upscale', async () => {
+      const product = await adoptUpscaledTee()
+      product.status = 'active'
+
+      const { print_artwork, print_upscale } = product.metadata
+      const stored = strings({ print_artwork, print_upscale })
+      expect(stored.length).toBeGreaterThan(0)
+      expect(stored.filter(([, v]) => /Signature=|GoogleAccessId=/.test(v))).toEqual([])
+      expect(stored.filter(([, v]) => /^https?:/.test(v) && /imagine-this-printed-(products|main)/.test(v))).toEqual([])
+    })
+
+    it('no value anywhere in an active product\'s metadata is a link into the private bucket', async () => {
+      const product = await adoptUpscaledTee()
+      product.status = 'active'
+      expect(strings(product.metadata).filter(([, v]) => v.startsWith('http') && v.includes(PRIVATE))).toEqual([])
+    })
+
+    it('stores the press files as references and keeps the sources traceable', async () => {
+      const { metadata } = await adoptUpscaledTee()
+      expect(metadata.print_artwork.front_image).toBe(pressRef('front'))
+      expect(metadata.print_artwork.back_image).toBe(pressRef('back'))
+      expect(metadata.print_artwork.originals).toEqual({
+        front_image: 'gs://imagine-this-printed-main/products/front.png',
+        back_image: 'gs://imagine-this-printed-main/products/back.png',
+      })
+      expect(metadata.print_upscale.results.map((r: any) => r.from)).toContain('gs://imagine-this-printed-main/products/back.png')
+    })
+
+    it('still gives the back row a link readers can open, and the real object path', async () => {
+      await adoptUpscaledTee()
+      const backRow = db.product_assets.find((a) => a.asset_role === 'design_back')!
+      expect(backRow.url).toMatch(/^https:/)
+      expect(backRow.url).not.toContain('gs://')
+      expect(backRow.path).toBe('print-ready/p1/back.png')
+      expect(createWatermarkedDesignAsset).toHaveBeenCalledWith('p1', { id: backRow.id, url: backRow.url }, { side: 'back' })
+    })
+
+    it('signs the back row for the long life that row has always had', async () => {
+      await adoptUpscaledTee()
+      expect(signObjectInBucket).toHaveBeenCalledWith(PRIVATE, 'print-ready/p1/back.png', 365 * 24 * 60, undefined)
+    })
+
+    it('opens a stored reference before measuring it, and writes the reference back', async () => {
+      const design = 'https://api.example.test/api/media/design-library/cats/avogato.png'
+      seedLibraryDesign({
+        image: { width_px: 400, height_px: 400, has_alpha: true },
+        print_artwork: { back_image: pressRef('old') },
+      })
+      const opened = `${G}/${PRIVATE}/print-ready/p1/old.png?Signature=fresh`
+      ensurePrintResolution.mockImplementationOnce(async (urls: any) => {
+        expect(urls).toEqual([design, opened])
+        return new Map([
+          [design, { url: design, width: 5000, height: 5000, upscaled: false, path: null, originalUrl: design }],
+          upscaledTo(opened, 'new'),
+        ]) as any
+      })
+      const handler = getRouteHandler('post', '/:id/step/adopt')
+      const res = makeRes()
+      await handler({ params: { id: 'p1' }, body: {}, user: { id: 'u1', sub: 'u1' }, log: undefined }, res)
+
+      expect(res.statusCode).toBe(200)
+      const { metadata } = db.products.find((p) => p.id === 'p1')!
+      expect(metadata.print_artwork.back_image).toBe(pressRef('new'))
+      expect(metadata.print_artwork.originals.back_image).toBe(pressRef('old'))
+      expect(metadata.print_upscale.results.map((r: any) => r.from)).toContain(pressRef('old'))
+    })
+
+    it('adds no back row when a stored reference cannot be signed, and the adopt still answers', async () => {
+      seedLibraryDesign({ print_artwork: { back_image: pressRef('back') } })
+      signObjectInBucket.mockRejectedValueOnce(new Error('signing is down'))
+      const handler = getRouteHandler('post', '/:id/step/adopt')
+      const res = makeRes()
+      await handler({ params: { id: 'p1' }, body: {}, user: { id: 'u1', sub: 'u1' }, log: undefined }, res)
+      expect(res.statusCode).toBe(200)
+      expect(db.product_assets.filter((a) => a.asset_role === 'design_back')).toHaveLength(0)
+    })
   })
 
   it('is idempotent — a second adopt makes no second take and no second rembg', async () => {

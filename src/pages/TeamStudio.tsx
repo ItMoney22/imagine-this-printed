@@ -218,7 +218,13 @@ const TeamStudio: React.FC = () => {
       if (cancelled || !data) return
       setProductName(data.name ?? '')
       const images: string[] = Array.isArray(data.images) ? data.images : []
-      const tagged: string | undefined = (data as any)?.metadata?.print_artwork?.back_image
+      const stored: string | undefined = (data as any)?.metadata?.print_artwork?.back_image
+      // A press file is stored as a gs:// reference (task cca4a8a3), which a
+      // browser cannot open, so it asks for a fresh link.
+      const isRef = !!stored?.startsWith('gs://')
+      const links = isRef ? await teamStudioApi.printArtwork(productId).catch(() => null) : null
+      if (cancelled) return
+      const tagged = isRef ? links?.back_image ?? undefined : stored
       const list = [...new Set([tagged, ...images].filter(Boolean) as string[])]
       setCandidates(list)
       setChosenUrl(tagged || images[images.length - 1] || '')

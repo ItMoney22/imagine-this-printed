@@ -1927,6 +1927,9 @@ export const flareApi = {
 
 export const teamStudioApi = {
   getTemplate: (productId: string) => apiFetch(`/api/team-plate/${productId}/template`),
+  /** Fresh links to a product's press files. Admin only. */
+  printArtwork: (productId: string): Promise<{ front_image: string | null; back_image: string | null }> =>
+    apiFetch(`/api/team-plate/${productId}/print-artwork`),
   setSource: (productId: string, sourceUrl: string, canvasWidth?: number) =>
     apiFetch(`/api/team-plate/${productId}/source`, {
       method: 'POST',
