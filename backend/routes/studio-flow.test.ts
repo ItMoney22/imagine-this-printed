@@ -192,7 +192,7 @@ describe('ITC metering', () => {
     const res = makeRes()
     await meter(r, res, () => {})
     await handler(r, res, () => {})
-    expect(deductITC).toHaveBeenCalledWith('u1', 10, 'studio_flow_generate')
+    expect(deductITC).toHaveBeenCalledWith('u1', 10, 'studio_flow_generate', {})
     expect((r as any).studioOwnerId).toBe('u1')
     expect(res.body.productId).toBe('new-1')
     expect(refundITC).not.toHaveBeenCalled()
@@ -221,6 +221,38 @@ describe('ITC metering', () => {
     await handler(r, res, () => {})
     expect(deductITC).toHaveBeenCalled()
     expect(refundITC).toHaveBeenCalledWith('u1', 10, 'studio_flow_generate_failed')
+  })
+})
+
+// meterITC is async middleware on Express 4: nothing catches a rejection from it. A refused charge
+// that throws out of here is an unhandled rejection on an API with no handler for one, so the
+// process exits instead of the customer getting an answer (task 08f10cb1).
+describe('a refused charge', () => {
+  const create = () => routeHandlers('post', '/step/create')
+  const MOVED = 'Your balance changed while we were charging it. Nothing was taken, please try again.'
+
+  it.each([
+    ['the money was spent after the check', 'Insufficient ITC balance', 402],
+    ['the balance would not hold still', MOVED, 409],
+    ['the charge write failed', 'Failed to deduct ITC: connection lost', 500],
+  ])('answers instead of throwing when %s', async (_label, message, status) => {
+    deductITC.mockRejectedValueOnce(new Error(message))
+    const [, meter] = create()
+    const res = makeRes()
+    const next = vi.fn()
+    await expect(meter(req(), res, next)).resolves.toBeUndefined()
+    expect(res.statusCode).toBe(status)
+    expect(res.body.error).toBeTruthy()
+    expect(next).not.toHaveBeenCalled()
+    expect(refundITC).not.toHaveBeenCalled()
+  })
+
+  it('names no database detail in the answer', async () => {
+    deductITC.mockRejectedValueOnce(new Error('Failed to deduct ITC: connection lost'))
+    const [, meter] = create()
+    const res = makeRes()
+    await meter(req(), res, vi.fn())
+    expect(res.body.error).not.toContain('connection lost')
   })
 })
 
@@ -265,7 +297,8 @@ describe('the mockup fan-out is charged once per build', () => {
     const first = await fire('p1')
     expect(first.passed).toBe(true)
     expect(deductITC).toHaveBeenCalledTimes(1)
-    expect(deductITC).toHaveBeenCalledWith('u1', 50, 'studio_flow_shots')
+    // One try: the stamp is a plain read, so a retry could bill the whole fan-out twice (task 7829adc6).
+    expect(deductITC).toHaveBeenCalledWith('u1', 50, 'studio_flow_shots', { attempts: 1 })
 
     // An extra colour approved later adds a shot — one more render, not a
     // second whole fan-out to pay for.

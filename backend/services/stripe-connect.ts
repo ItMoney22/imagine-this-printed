@@ -5,6 +5,7 @@
 
 import Stripe from 'stripe'
 import { supabase } from '../lib/supabase.js'
+import { addToWallet, BALANCE_MOVED_MESSAGE, takeFromWallet } from './itc-wallet.js'
 
 // Initialize Stripe
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, {
@@ -289,6 +290,60 @@ export function calculateCashout(
 // Payout Processing
 // =============================================================================
 
+const CASHOUT_SITE = 'stripe-connect/cashout'
+
+/** Save why a cashout stopped. A row left 'processing' blocks every later cashout at the route's guard. */
+async function markCashoutFailed(cashoutRequestId: string | null, code: string, message: string): Promise<void> {
+  if (!cashoutRequestId) return
+  try {
+    const { error } = await supabase
+      .from('itc_cashout_requests')
+      .update({ status: 'failed', failure_code: code, failure_message: message })
+      .eq('id', cashoutRequestId)
+    if (error) console.error('[stripe-connect] could not mark cashout failed:', cashoutRequestId, error.message)
+  } catch (error: any) {
+    console.error('[stripe-connect] could not mark cashout failed:', cashoutRequestId, error.message)
+  }
+}
+
+/**
+ * Undo a cashout that took the ITC but never reached a payout. The ITC only goes back once the money
+ * is back: a transfer that landed with no payout sits on the customer's connected account, and handing
+ * the ITC back as well would let them cash out the same balance again.
+ */
+async function unwindCashout(
+  userId: string,
+  amountItc: number,
+  cashoutRequestId: string | null,
+  transferId: string | null,
+  cause: Error,
+): Promise<CashoutResult> {
+  if (transferId) {
+    try {
+      await stripe.transfers.createReversal(transferId, {
+        metadata: { cashout_request_id: cashoutRequestId ?? '', reason: 'payout_failed' },
+      })
+    } catch (reversalError: any) {
+      console.error('[stripe-connect] ⚠️ CASHOUT STRANDED, money is on the connected account and the ITC stays taken:', {
+        userId,
+        amountItc,
+        transferId,
+        cashoutRequestId,
+        reason: reversalError.message,
+      })
+      await markCashoutFailed(cashoutRequestId, 'transfer_not_reversed', reversalError.message)
+      return {
+        success: false,
+        error: 'We could not finish this cash-out, so your ITC is on hold. Contact us and we will sort it out.',
+      }
+    }
+  }
+
+  await addToWallet(supabase, userId, amountItc, { site: CASHOUT_SITE })
+  await markCashoutFailed(cashoutRequestId, 'payout_not_completed', cause.message)
+  return { success: false, error: cause.message || 'Payout processing failed' }
+}
+
 /**
  * Process an instant payout for ITC cash-out
  */
@@ -354,24 +409,24 @@ export async function processInstantPayout(
     return { success: false, error: 'Net payout amount is too small. Minimum payout is $1.00' }
   }
 
+  // 4. Take the ITC, outside the try below: a refusal took nothing, so nothing may go back. One try:
+  // /connect/cashout's pending-request guard has already run, and a retry would charge past it.
+  const take = await takeFromWallet(supabase, userId, wallet.itc_balance, amountItc, { site: CASHOUT_SITE, attempts: 1 })
+  if (take.outcome === 'short') return { success: false, error: 'Insufficient ITC balance' }
+  if (take.outcome === 'moving') return { success: false, error: BALANCE_MOVED_MESSAGE }
+  if (take.outcome === 'failed') {
+    console.error('[stripe-connect] ❌ Failed to deduct ITC:', take.reason)
+    return { success: false, error: 'Failed to deduct ITC from wallet' }
+  }
+  const newBalance = take.balanceAfter
+
+  let cashoutRequestId: string | null = null
+  let transferId: string | null = null
+  let transfer: Stripe.Transfer
+  let payout: Stripe.Payout
+  const payoutMethod = useInstant ? 'instant' : 'standard'
+
   try {
-    // 4. Deduct ITC from wallet
-    const newBalance = wallet.itc_balance - amountItc
-    const { error: deductError } = await supabase
-      .from('user_wallets')
-      .update({
-        // live user_wallets has updated_at, not last_itc_activity — the stale
-        // column made this update fail and threw "Failed to deduct ITC", which
-        // broke the entire ITC cashout (real money-out) flow.
-        itc_balance: newBalance,
-        updated_at: new Date().toISOString()
-      })
-      .eq('user_id', userId)
-
-    if (deductError) {
-      throw new Error('Failed to deduct ITC from wallet')
-    }
-
     // 5. Create cashout request record
     const { data: cashoutRequest, error: insertError } = await supabase
       .from('itc_cashout_requests')
@@ -391,16 +446,12 @@ export async function processInstantPayout(
       .single()
 
     if (insertError || !cashoutRequest) {
-      // Rollback wallet
-      await supabase
-        .from('user_wallets')
-        .update({ itc_balance: wallet.itc_balance })
-        .eq('user_id', userId)
       throw new Error('Failed to create cashout request')
     }
+    cashoutRequestId = cashoutRequest.id
 
     // 6. Transfer funds to connected account
-    const transfer = await stripe.transfers.create({
+    transfer = await stripe.transfers.create({
       amount: amountCents,
       currency: 'usd',
       destination: connectAccount.stripe_account_id,
@@ -414,11 +465,11 @@ export async function processInstantPayout(
       }
     })
 
+    transferId = transfer.id
     console.log('[stripe-connect] Transfer created:', transfer.id)
 
     // 7. Create payout on the connected account
-    const payoutMethod = useInstant ? 'instant' : 'standard'
-    const payout = await stripe.payouts.create(
+    payout = await stripe.payouts.create(
       {
         amount: amountCents,
         currency: 'usd',
@@ -432,7 +483,14 @@ export async function processInstantPayout(
     )
 
     console.log('[stripe-connect] Payout created:', payout.id, 'status:', payout.status)
+  } catch (error: any) {
+    console.error('[stripe-connect] Payout failed:', error)
+    return unwindCashout(userId, amountItc, cashoutRequestId, transferId, error)
+  }
 
+  // The money has left. Nothing from here on may hand the ITC back, so a failure below is logged
+  // and the cashout still answers as paid.
+  try {
     // 8. Update cashout request with Stripe IDs
     await supabase
       .from('itc_cashout_requests')
@@ -442,7 +500,7 @@ export async function processInstantPayout(
         status: payout.status === 'paid' ? 'paid' : 'processing',
         processed_at: new Date().toISOString()
       })
-      .eq('id', cashoutRequest.id)
+      .eq('id', cashoutRequestId)
 
     // 9. Log ITC transaction. Live itc_transactions schema is
     // (user_id,type,amount,reference,balance_after,metadata) — the old insert
@@ -453,7 +511,7 @@ export async function processInstantPayout(
       type: 'cashout',
       amount: -amountItc,
       balance_after: newBalance,
-      reference: cashoutRequest.id,
+      reference: cashoutRequestId,
       metadata: {
         description: `Cash out ${amountItc} ITC for $${calculation.netUsd.toFixed(2)} via ${payoutMethod} payout`,
         usd_value: calculation.netUsd,
@@ -466,24 +524,15 @@ export async function processInstantPayout(
       }
     })
     if (cashoutLedgerErr) console.error('[stripe-connect] cashout ledger insert failed:', cashoutLedgerErr.message)
-
-    return {
-      success: true,
-      payoutId: payout.id,
-      transferId: transfer.id,
-      cashoutRequestId: cashoutRequest.id
-    }
-
   } catch (error: any) {
-    console.error('[stripe-connect] Payout failed:', error)
+    console.error('[stripe-connect] ⚠️ Payout went out but its records did not save:', { payoutId: payout.id, cashoutRequestId, reason: error.message })
+  }
 
-    // Rollback: restore ITC balance
-    await supabase
-      .from('user_wallets')
-      .update({ itc_balance: wallet.itc_balance })
-      .eq('user_id', userId)
-
-    return { success: false, error: error.message || 'Payout processing failed' }
+  return {
+    success: true,
+    payoutId: payout.id,
+    transferId: transfer.id,
+    cashoutRequestId: cashoutRequestId ?? undefined
   }
 }
 

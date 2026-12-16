@@ -227,14 +227,14 @@ export class ImaginationAIService {
       enhancedPrompt = `${prompt}, ${styleConfig.prompt_suffix}, transparent background, PNG`;
     }
 
-    try {
-      // Deduct cost first (will refund on failure)
-      if (costCheck.cost > 0) {
-        await pricingService.deductITC(userId, costCheck.cost, 'generate');
-      } else if (costCheck.useFreeTrial) {
-        await pricingService.consumeFreeTrial(userId, 'generate');
-      }
+    // Deduct cost first, outside the try: its catch refunds, and a refused charge took nothing.
+    if (costCheck.cost > 0) {
+      await pricingService.deductITC(userId, costCheck.cost, 'generate');
+    } else if (costCheck.useFreeTrial) {
+      await pricingService.consumeFreeTrial(userId, 'generate');
+    }
 
+    try {
       // Call Replicate Flux 2 Pro — current default across the platform
       // (matches user-products.ts and services/replicate.ts). Migrated
       // 2026-07-28 (Watchtower 335a3416) from flux-1.1-pro-ultra: same
@@ -350,13 +350,14 @@ export class ImaginationAIService {
       throw new Error(costCheck.reason || 'Cannot proceed');
     }
 
-    try {
-      if (costCheck.cost > 0) {
-        await pricingService.deductITC(userId, costCheck.cost, 'bg_remove');
-      } else if (costCheck.useFreeTrial) {
-        await pricingService.consumeFreeTrial(userId, 'bg_remove');
-      }
+    // Outside the try: its catch refunds, and a refused charge took nothing.
+    if (costCheck.cost > 0) {
+      await pricingService.deductITC(userId, costCheck.cost, 'bg_remove');
+    } else if (costCheck.useFreeTrial) {
+      await pricingService.consumeFreeTrial(userId, 'bg_remove');
+    }
 
+    try {
       let processedUrl: string | undefined;
 
       // Colour key vs AI segmentation is decided in one place for the whole
@@ -415,13 +416,14 @@ export class ImaginationAIService {
       throw new Error(costCheck.reason || 'Cannot proceed');
     }
 
-    try {
-      if (costCheck.cost > 0) {
-        await pricingService.deductITC(userId, costCheck.cost, featureKey);
-      } else if (costCheck.useFreeTrial) {
-        await pricingService.consumeFreeTrial(userId, featureKey);
-      }
+    // Outside the try: its catch refunds, and a refused charge took nothing.
+    if (costCheck.cost > 0) {
+      await pricingService.deductITC(userId, costCheck.cost, featureKey);
+    } else if (costCheck.useFreeTrial) {
+      await pricingService.consumeFreeTrial(userId, featureKey);
+    }
 
+    try {
       console.log('[imagination-ai] upscaleImage input:', imageUrl.substring(0, 100) + '...', 'scale:', scaleFactor);
 
       // Recraft Crisp Upscale — top-rated for graphic design / illustration content (2026 benchmarks).
@@ -488,13 +490,14 @@ export class ImaginationAIService {
       throw new Error(costCheck.reason || 'Cannot proceed');
     }
 
-    try {
-      if (costCheck.cost > 0) {
-        await pricingService.deductITC(userId, costCheck.cost, 'enhance');
-      } else if (costCheck.useFreeTrial) {
-        await pricingService.consumeFreeTrial(userId, 'enhance');
-      }
+    // Outside the try: its catch refunds, and a refused charge took nothing.
+    if (costCheck.cost > 0) {
+      await pricingService.deductITC(userId, costCheck.cost, 'enhance');
+    } else if (costCheck.useFreeTrial) {
+      await pricingService.consumeFreeTrial(userId, 'enhance');
+    }
 
+    try {
       console.log('[imagination-ai] enhanceImage using Recraft Crisp Upscale, input:', imageUrl.substring(0, 100) + '...');
 
       // Use Recraft Crisp Upscale for better quality enhancement
@@ -585,9 +588,10 @@ export class ImaginationAIService {
       throw new Error(`Insufficient ITC for ${tier} reimagine (need ${cost} ITC, have ${balance}).`);
     }
 
-    try {
-      await pricingService.deductITC(userId, cost, `reimagine_${tier}`);
+    // Outside the try: its catch refunds, and a refused charge took nothing.
+    await pricingService.deductITC(userId, cost, `reimagine_${tier}`);
 
+    try {
       // If client passed a data URL (uploaded from browser), upload to GCS first so
       // Replicate can fetch it. Replicate's API has request-size limits that data URLs
       // can blow past for larger images.

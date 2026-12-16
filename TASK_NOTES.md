@@ -20,6 +20,143 @@ Decisions:
 - 2026-11-04 (sifu): redaction built, 7 tests; four deliberate breaks of the list each turned a test red. The real
   index.ts booted on fake env logged [redacted] for all six headers sent, zero raw values in stdout or stderr.
 
+## Current request (2026-11-05) — give back the 50 ITC when /create fails after charging (task fed33097, vinny-carbone)
+
+POST /api/user-products/create charges before it calls the model; a failure after that kept the 50 ITC.
+
+Decisions:
+- Not a copy of the /variations refund: that one writes back the balance it read before the slow call and writes no
+  ledger row, so there is no ledger shape to match. This adds to the live balance under the optimistic lock (routes/tryon.ts).
+- Refund row keys to the charge with metadata.refunded_transaction_id, the key itc_transactions_one_refund_per_debit
+  enforces. refund_itc_for_debit() refuses design_generation debits, so it is not used.
+- A failed ai_jobs insert now refunds and answers 500, as /variations does: it used to answer 200 and the page sat at 90%.
+
+### File shortlist (approved scope — 2026-11-05 /create refund)
+- `backend/routes/user-products.ts`: POST /create only; the charge row reads its id back, nothing else about the charge moves
+- `backend/routes/user-products.create-refund.test.ts` (new)
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-05 (vinny-carbone): scope filed; branch fast-forwarded to main 8720573b (it sat 68 behind).
+- 2026-11-05 (vinny-carbone): refund on the catch, both early 500s and the ai_jobs failure. 15 route tests through real
+  auth, 12 red first; 13 deliberate breaks all caught, a literal /variations copy turns 12 red. verify green: 244 files,
+  3212 tests. Sizing query NOT run on prod: Sifu refused the only key that reaches it, so it went to Nine on a card.
+
+## Current request (2026-11-05) — give the ITC back when a paid image job fails in the worker (task f6d2643f, marcus-wolfe)
+
+fec7dda5 (SHIP 40785280; this branch carries it, so either can land first) covers failures inside POST /create. A job that queues fine and
+then fails in the worker kept the 50 ITC. Same hole on /variations: three jobs on one 25 ITC charge.
+
+Decisions:
+- The worker settles from a sweep at the end of every tick, not from each failure site. 'failed' is written from four
+  places (worker catch, worker poll, /:id/status poll, replicate-callback), and a sweep that reads the status catches all
+  of them and retries a refund that hit a database blip.
+- The latch sits on the charge's own ledger row: metadata.refund_claim, compare-and-swap. NOT on ai_jobs.output: the admin
+  retry route wipes output, so the creator-studio latch copied here would pay twice. NOT per job: three variation jobs
+  share one charge, and the money is what can only be owed once.
+- The guard index (itc_transactions_one_refund_per_debit): its migration file reached main 11/4 (422951b4, train:
+  refund-guard), but nothing on record says that SQL ever ran on prod, and query 3 (card 91cf3f07) has not run. So live
+  state is UNKNOWN. The latch does not need the index either way. No new migration: 20261013120000 already holds it, is
+  idempotent, and is what to apply if query 3 comes back empty.
+- /variations: ONE refund row per charge, once all three jobs are done, for the share that failed: round(25 x failed / 3)
+  = 8, 17, 25. One row because the guard index allows one row per debit; waits because a blocked sibling may still deliver.
+- A blocked, queued or running job on the charge holds the whole charge. Blocked is held, not failed.
+
+### File shortlist (approved scope — 2026-11-05 worker refund)
+- `backend/services/itc-charge-refund.ts` (new): the sweep, the latch, the /variations rule
+- `backend/worker/ai-jobs-worker.ts`: one call at the end of processQueuedJobs
+- `backend/worker/ai-jobs-worker.charge-refund.test.ts` (new): real route + real worker loop + real admin retry
+- `backend/routes/user-products.ts`: POST /create and POST /:id/variations stamp the charge id on the job; the
+  /variations charge row reads its id back. Nothing else in /variations moves: its refund bugs are card 948f9e12.
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-05 (marcus-wolfe): scope filed; branch fast-forwarded to fec7dda5 (it sat 68 behind main, and the refund
+  shape the card names only exists on that commit).
+- 2026-11-05 (marcus-wolfe): sweep, latch and /variations rule built; 47 tests through the real routes, real worker loop
+  and real admin retry, 34 red first. Real Postgres + PostgREST, 8 racing sweeps x 40 charges: 39 overpaid with the latch
+  removed, 0 with it, with or without the guard index. A read-through found a worker that lost the latch closed the job,
+  stranding a refund its holder was about to retry; fixed test first, it now waits and only gives up on a dead latch.
+
+## Current request (2026-11-05) — lock the ITC charge write in /create and /variations (task 8572ffe6, ada-brooks)
+
+Both charges read the balance, subtract, and write with no check that it still holds, so a credit landing in that gap
+is erased. Wallet 70, /create reads 70, a 50 ITC refund lands (120), the charge writes 20: the refund is gone.
+
+Decisions:
+- A lock miss RETRIES, 3 attempts like the refunds, and re-checks the balance on every read. Failing the request would
+  turn a customer's refund into a failed paid click. The re-check matters because a spend can land in the gap too, and
+  nothing in the database stops a wallet going negative: decrement_itc and its non-negative CHECK are recorded as never
+  applied (supabase/migrations/MIGRATION_LEDGER.md), which is also why this is the lock and not that RPC.
+- Too little left after a re-read answers the 402 the client already handles, with the fresh balance. A balance that
+  keeps moving past 3 attempts answers 409 with nothing taken, as imagination-station.ts does.
+- The refund code is not touched: takeFromWallet sits beside it and copies the lock. 948f9e12 generalises
+  addBackGenerationCost and refundGenerationCharge, so sharing a helper with them now would collide with that card.
+- Based on Marcus's cc4e440c, not main: the refund, the test file and the job stamp only exist there.
+
+### File shortlist (approved scope — 2026-11-05 charge lock)
+- `backend/routes/user-products.ts`: takeFromWallet + refuseCharge, used by the take-write in POST /create and POST
+  /:id/variations. The /variations refund stays as it is: card 948f9e12.
+- `backend/routes/user-products.create-refund.test.ts`: the race tests, one set per route
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-05 (ada-brooks): scope filed; branch fast-forwarded to cc4e440c (it sat 68 behind main, and the lock and the
+  test file the card names only exist on that branch).
+- 2026-11-05 (ada-brooks): lock built on both routes; 16 new route tests, 13 red first (wallet left at 20 where 70 is
+  right, the card's own example), 21 of 21 deliberate breaks caught. Real Postgres + PostgREST, real routes against the
+  real worker refund, 60 races a route, run twice: 0 refunds erased with the lock, 18-22 of 60 on /create and 48-53 of 60
+  on /variations with the lock line removed. The first rig run was thrown out: its control erased 0 of 60 on /create, so
+  it never reached the race. Same rig found the unlocked charge gave 7 free designs per 8 parallel clicks; now 0.
+- 2026-11-05 (ada-brooks): a refused charge now logs who it hit: a balance with more digits than a JS number holds misses
+  the lock every time (409, nothing taken, proven on the rig) and would otherwise leave no trace. Test first; every proof
+  re-run on this tip: 18 new route tests, 23 of 23 breaks caught, race 0 erased against 20 and 53 of 60 with no lock.
+
+## Current request (2026-11-05) — the same lock on the other 7 ITC charges (task 08f10cb1, cole-iverson)
+
+POST /download, /:productId/buy-digital, community boost-paid, realistic-mockups generate, imagination-pricing deductITC,
+wallet payout-request and the /deduct-itc fallback all read the balance, subtract and write with no check it still holds.
+Based on Ada's f33b13f2 (SHIP b649db25), not main: the card's line numbers and the shape to copy only exist there.
+
+Decisions:
+- ONE helper, backend/services/itc-wallet.ts, moved out of user-products.ts. Seven copies of a money lock is seven places
+  to get it wrong; it takes the client as an argument because imagination-pricing has its own. /create and /variations
+  move onto it and answer byte for byte as they did.
+- buy-digital and payout-request do NOT retry a miss. Each has an "already bought / already pending" guard that runs
+  before the charge, so re-reading and charging again walks past it: a double click would pay twice for one download,
+  or file two payouts. One try, then 409 with nothing taken, and the next try lands on the guard. Measured: the plain
+  retry lost more than one price in 20 of 20 runs on both routes (67 charges for 20 downloads, 64 payouts for 20).
+- buy-digital reads the wallet BEFORE its ownership check, as payout-request already did. Reading after it, a click could
+  pass the check and then read a clean balance behind the first charge: 1 to 3 runs in 20. Now 0 of 60. Every answer is
+  the same, pinned by tests. Narrowed, not closed: only a unique key on the purchase closes it, and that is a migration.
+- imagination-ai.ts takes the charge out of the try whose catch refunds it. Every refusal there would otherwise refund a
+  charge that never landed, which pays the customer for being refused. The lock makes refusals routine, so this is part
+  of "nothing taken", not a separate fix.
+- studio-flow.ts meterITC catches a refused charge. It is async middleware on Express 4, so a throw there is an unhandled
+  rejection on an API with no handler for one, not a 500.
+- SCOPE WIDENED, ONE ARGUMENT: realistic-mockups /generate passes the balance from BEFORE the charge to refundGeneration,
+  which adds the cost to it, so a failed upload leaves the customer 25 up. It now passes the balance the charge left. The
+  stale unlocked write inside refundGeneration stays, listed with the other credit sites.
+- The 5 credit sites are read and listed, not fixed (the card's default): follow-up card.
+- Not the RPC: decrement_itc and its CHECK are recorded as never applied. Applying them needs its own ruling.
+
+### File shortlist (approved scope — 2026-11-05 charge lock, the other 7)
+- `backend/services/itc-wallet.ts` (+ test, new)
+- `backend/routes/user-products.ts`, `backend/routes/community.ts`, `backend/routes/realistic-mockups.ts`, `backend/routes/wallet.ts`
+- `backend/services/imagination-pricing.ts`, `backend/services/imagination-ai.ts` (charge out of the refunding try)
+- `backend/routes/studio-flow.ts` (+ `studio-flow.test.ts`, meterITC answers a refusal)
+- `backend/routes/itc-charge-lock.test.ts`, `backend/services/imagination-pricing.charge-lock.test.ts` (new)
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-05 (cole-iverson): scope written after reading all 12 sites and every caller, before any code.
+- 2026-11-05 (cole-iverson): tests first, 48 red on the unlocked code. The fake's reads aliased live rows and hid the mint
+  (a stale read updated itself), so reads now hand back copies; the mint test then went red, 55 ended at 80.
+- 2026-11-05 (cole-iverson): built at 50aa7734 and 69c523de. Real Postgres 18.6 + PostgREST 16.5, 3 runs: 0 of 60 erased on
+  all 7 with the lock, 12 to 59 of 60 with it removed; 8 at once on one charge's money: 0 free v 134 to 140. Failed upload:
+  0 up v 250 up over 10 tries. 64 deliberate breaks: 62 caught, 2 equivalent. verify 248 files, 3360 tests. Backend tsc clean.
+  Proof and the credit-site findings: E:/memory/watchtower/assets/08f10cb1/.
+
 ## Current request (2026-11-01) — Etsy pet order: --apply fixes the order and re-queues the line (task 4ef9db82, zero-earth019)
 
 Follow-up of 5d007181 (ada-brooks 7daf849; this branch is a fast-forward of it). A held Etsy pet ornament line, re-run
@@ -131,6 +268,82 @@ Decisions:
 - 2026-10-26 (zero-nine, SHIP 963903af): the 10/26 ITP slot went to f0da3eed (main 2af93f65), so the 10/27 batch is
   main + 580c4f3 + Dr Dill's discount codes f9d8117 (SHIP a7a8eba8) on one branch; StoreManager imports + TASK_NOTES
   unioned; referral migration renamed 20261026210000 -> 20261026211000 (the inbox owns 210000) with its ledger row.
+
+## Current request (2026-11-05) — lock the remaining ITC charges, Stripe cashout first (task 7829adc6, ty-vale)
+
+The charges 08f10cb1 did not reach: the Stripe cashout, itc-to-credit, process-full-itc-payment, the three designer tools,
+the worker's 3D jobs and the ITC part of a card order. Based on Cole's 6179140d (SHIP 0bf3d966), not main: the shared
+helper only exists there. Full audit: E:/memory/watchtower/assets/7829adc6/audit.md.
+
+Decisions:
+- Cashout takes one try: /connect/cashout's pending-request guard runs first and is a plain read. The charge is out of
+  the try whose catch paid it back. Nothing goes back once money has moved: a transfer with no payout is reversed first, a
+  reversal that fails keeps the ITC taken and marks the row, and a payout that went out stands even if its records fail.
+- Designer tools: the price comes BEFORE the paid work, so a refusal costs nothing and no finished work is ever in
+  question. Work that then fails gives the price back, once. This is the "refuse before the work" option on the card.
+- order-payment: no more Math.max(0, ...). A short wallet has nothing taken, and the order goes On Hold, still paid, with
+  orders.metadata.itc_shortfall and a bell. It keeps the default retry: its claim is one atomic UPDATE, so only one
+  delivery gets there. The worker keeps it too, for the same reason (claimQueuedJob). The hold stops shipping (the order
+  state machine refuses on_hold to shipped) but not /print-bridge/queue, which reads payment_status only. Left alone on
+  purpose: skipping held orders there would let the cursor pass them, and a released order would then never print.
+- A guard that is a plain read takes attempts: 1; a guard that is one atomic write does not. Written on the helper.
+  That found two more: creator-studio /select-image (replay guard) and studio-flow meterShotsOnce (studio_billing stamp)
+  both ran a plain-read guard into deductITC's default retry. deductITC and meterITC now take attempts. Narrowed, not
+  closed: the stamp lands when the response finishes, so a second click during a long first one still pays.
+- Worker: a job charges once, keyed by metadata.job_id on the ledger row, because the 12-minute sweep re-runs a stuck job
+  from the top. A refused charge is no longer refunded by the catch around it.
+- addToWallet added beside takeFromWallet, in the shape c2257f7a asks for: the give-backs on these paths needed it. That
+  closes stripe-connect's two stale write-backs and worker refundItc on that card's list. The rest stay with it.
+- takeForStoreCredit: both balances in one statement, both locked. Two writes could lose the ITC between them.
+- takeFromWallet refuses a NaN or negative cost: NaN goes over the wire as null and blanks the wallet.
+- SCOPE WIDENED, ONE SITE: 3d-models purchase-download charged through a deduct_itc function no migration defines and prod
+  does not have (404 PGRST202), error ignored, so every licence was free. Locked like the rest, and its licence write is
+  conditional, because a real Postgres still paid twice in 2 of 20 runs without that.
+- Not the RPC: decrement_itc stays unapplied. It needs David's ruling, filed as an APPROVE card.
+
+### File shortlist (approved scope — 2026-11-05 remaining charges)
+- `backend/services/itc-wallet.ts` (+ test), `backend/services/stripe-connect.ts`, `backend/services/order-payment.ts`
+- `backend/routes/wallet.ts`, `backend/routes/designer.ts`, `backend/routes/3d-models.ts`
+- `backend/worker/ai-jobs-worker.ts`
+- `backend/services/imagination-pricing.ts` (+ `.charge-lock.test.ts`), `backend/routes/creator-studio.ts`,
+  `backend/routes/studio-flow.ts` (+ test): one try past a plain-read guard, added to scope after the guard sweep
+- `backend/routes/itc-charge-lock-rest.test.ts` (new), `backend/routes/checkout.live-opt-in.test.ts` (its fake reads back a write)
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-05 (ty-vale): read all 9 listed sites and every caller first; red run on the unlocked code, then the fixes.
+- 2026-11-05 (ty-vale): red 78 of 119 on the unlocked code. Real Postgres + PostgREST, 3 runs: 0 credits erased and 0 sold on
+  the same money with the lock at all 9 sites; the control erased 22-48 of 60 per site. 65 deliberate breaks: 62 caught, 3
+  equivalent. The worker mint has its own hotfix patch. Kit: E:/memory/watchtower/assets/7829adc6/.
+
+## Current request (2026-11-05) — refund a hung 3D job, stop the sweep re-running a live Tripo job (task 80d59527, lucas-blaze)
+
+Two gaps in processQueuedJobs, found beside 7829adc6. Based on Ty's 4a73bf2d, not main: the refundItc keyed to the job only
+exists on that stack, and main's takes no job at all. Backstory: E:/memory/watchtower/assets/7829adc6/audit.md.
+
+Decisions:
+- The ledger decides what a hung job is owed, not the job row. refundItc pays when it finds no ledger rows, because its other
+  callers have just watched the charge land, and a job can hang before its charge. Called blind it would mint the price.
+- The refund is what the ledger says was paid, not today's price list: a dead run's ceiling lands after the deploy that killed it.
+- The write that moves a job off 'running' is the claim, and whoever makes it pays. That is on the ceiling and on
+  process3DModelTripo's catch, which was not on the card: the real stack paid twice in 40 of 60 races between them.
+- A refund that does not land is logged and owed by hand, not tried again: a wallet write whose reply was lost may already have
+  paid, and the card rules out a new double-refund path. An unreadable ledger writes nothing, so that case does retry.
+- SCOPE WIDENED, ONE WRITE: the ceiling also marks the model failed. It left the row on generating_3d, so the customer's screen
+  said it was still being made, for good, with the ITC already back.
+
+### File shortlist (approved scope — 2026-11-05 hung 3D job)
+- `backend/worker/ai-jobs-worker.ts`: the sweep, the ceiling, jobLedger, one list of Tripo job types
+- `backend/worker/ai-jobs-worker.hung-3d.test.ts` (new)
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-05 (lucas-blaze): both gaps confirmed in the code; branch moved onto 4a73bf2d. Red run on the unfixed worker: 19 of 25.
+- 2026-11-05 (lucas-blaze): sweep and ceiling read one list, TRIPO_JOB_TYPES. The filter stays in the query, so silent Tripo
+  jobs cannot fill the sweep's batch of 20.
+- 2026-11-05 (lucas-blaze): ceiling refunds through refundItc, once. Real Postgres + PostgREST: 0 of 60 paid twice between two
+  workers and 0 of 60 between the ceiling and a failing run; controls with the locks out 60 of 60 and 38-44 of 60. Old sweep
+  billed Tripo twice 5 of 5, the fix 0 of 5. 19 deliberate breaks, 19 caught. Kit: E:/memory/watchtower/assets/80d59527/.
 
 ## Current request (2026-11-05) — keep engine names out of customer error text (task 7d5d7d86, vinny-carbone)
 
