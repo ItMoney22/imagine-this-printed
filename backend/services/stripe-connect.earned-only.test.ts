@@ -34,8 +34,10 @@ function makeQuery(table: string) {
       return { data: [inserted], error: null }
     }
     if (mode === 'update') {
-      db[table] = rows().map((r) => (filters.every((f) => f(r)) ? { ...r, ...payload } : r))
-      return { data: null, error: null }
+      // The wallet writes are locked (services/itc-wallet.ts) and read back the row they changed.
+      const hit = rows().filter((r) => filters.every((f) => f(r)))
+      hit.forEach((r) => Object.assign(r, payload))
+      return { data: hit.map((r) => ({ ...r })), error: null }
     }
     return { data: rows().filter((r) => filters.every((f) => f(r))).slice(from, to + 1), error: null }
   }

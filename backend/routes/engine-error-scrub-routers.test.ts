@@ -38,7 +38,8 @@ vi.mock('../lib/supabase.js', () => {
       {},
       {
         get: (_target, key) => {
-          if (key === 'then') return (done: (value: unknown) => void) => done(result())
+          // A list read, or a write that reads back what it changed (the locked wallet write), answers rows.
+          if (key === 'then') return (done: (value: unknown) => void) => done({ ...result(), data: [result().data].flat().filter(Boolean) })
           if (key === 'single' || key === 'maybeSingle') return async () => result()
           return () => chain
         },
@@ -57,6 +58,9 @@ vi.mock('../lib/supabase.js', () => {
 })
 
 vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({}) }))
+// A spoken line is paid before the voice is asked for and given back when it fails (services/paid-call.ts).
+const paid = vi.hoisted(() => ({ deductITC: vi.fn(async () => {}), refundITC: vi.fn(async () => {}) }))
+vi.mock('../services/imagination-pricing.js', () => ({ pricingService: { getPricing: async () => null, ...paid } }))
 vi.mock('openai', () => ({
   default: class {
     chat = { completions: { create: engines.brain } }

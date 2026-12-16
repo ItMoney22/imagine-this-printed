@@ -134,6 +134,7 @@ const db = vi.hoisted(() => {
         keep((row) => (operator === 'is' ? read(row, column) !== value : true)),
       lt: (column: string, value: any) => keep((row) => read(row, column) !== null && read(row, column) < value),
       order: () => chain,
+      range: () => chain,
       limit: (count: number) => ((cap = count), chain),
       single: () => exactlyOne(false),
       maybeSingle: () => exactlyOne(true),
@@ -332,6 +333,7 @@ const SITES: Site[] = [
     shortWords: 'Insufficient ITC balance',
     failedStatus: 500,
     failedWords: 'Failed to convert ITC',
+    oneTry: true,
   },
   {
     name: 'POST /api/wallet/process-full-itc-payment',
@@ -428,6 +430,12 @@ const seed = (itc: number) => {
   }
 }
 
+/** Only earned ITC may leave the store (services/itc-earned.ts), so a cash-out test needs sales behind the wallet. */
+const seedEarned = (itc: number) => {
+  seed(itc)
+  db.state.tables.itc_transactions.push({ id: 'earned-1', user_id: USER, type: 'royalty', amount: itc, reference: 'sales', metadata: {} })
+}
+
 beforeAll(async () => {
   const [{ default: walletRoutes }, { default: designer }, { default: models }, { default: creatorStudio }] = await Promise.all([
     import('./wallet.js'),
@@ -478,7 +486,7 @@ afterEach(() => {
 })
 
 describe.each(SITES)('$name', (site) => {
-  beforeEach(() => seed(site.start))
+  beforeEach(() => seedEarned(site.start))
 
   it('takes the price once and writes what is left on the ledger', async () => {
     const { status } = await site.send()
@@ -576,7 +584,7 @@ describe('Stripe cashout: nothing is handed back once money has left', () => {
   const START = 5030
   const request = () => rows('itc_cashout_requests')[0]
 
-  beforeEach(() => seed(START))
+  beforeEach(() => seedEarned(START))
 
   it('a failed transfer gives the ITC back onto the wallet as it is now, not as it was', async () => {
     outside.transferCreate.mockImplementation(async () => {
@@ -666,7 +674,7 @@ describe('Stripe cashout: nothing is handed back once money has left', () => {
 })
 
 describe('itc-to-credit: both balances move in one statement', () => {
-  beforeEach(() => seed(530))
+  beforeEach(() => seedEarned(530))
 
   it('adds the store credit and answers with both new balances', async () => {
     wallet().usd_balance = 2
@@ -686,9 +694,32 @@ describe('itc-to-credit: both balances move in one statement', () => {
 
     const { status } = await post('/api/wallet/itc-to-credit', { amount_itc: 500 })
 
-    expect(status).toBe(200)
-    expect(wallet().usd_balance).toBe(17)
-    expect(balance()).toBe(30)
+    // One try (the earned-only check runs first), so the credit stands whole and the customer clicks again.
+    expect(status).toBe(409)
+    expect(wallet().usd_balance).toBe(12)
+    expect(balance()).toBe(530)
+  })
+
+  it('a double click cannot walk past the earned-only rule and turn bought ITC into store credit', async () => {
+    // 500 earned, 500 bought. The first click's 500 lands in the gap, ledger row and all.
+    setBalance(1000)
+    rows('itc_transactions')[0].amount = 500
+    inTheGap(() => {
+      if (wallet().usd_balance > 0) return
+      Object.assign(wallet(), { itc_balance: 500, usd_balance: 5 })
+      rows('itc_transactions').push({ id: 'first-click', user_id: USER, type: 'conversion', amount: -500, reference: 'store_credit', metadata: {} })
+    })
+
+    const second = await post('/api/wallet/itc-to-credit', { amount_itc: 500 })
+    expect(second.status).toBe(409)
+    expect(second.body.error).toBe(MOVED)
+    expect(wallet()).toMatchObject({ itc_balance: 500, usd_balance: 5 })
+
+    db.state.intercept = null
+    const third = await post('/api/wallet/itc-to-credit', { amount_itc: 500 })
+    expect(third.status).toBe(400)
+    expect(third.body.code).toBe('itc_not_earned')
+    expect(wallet()).toMatchObject({ itc_balance: 500, usd_balance: 5 })
   })
 
   it('a wallet with no store credit row value yet converts', async () => {

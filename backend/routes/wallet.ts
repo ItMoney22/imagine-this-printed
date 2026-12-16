@@ -628,10 +628,10 @@ router.post('/itc-to-credit', requireAuth, async (req: Request, res: Response): 
     // Convert ITC to USD store credit (1 ITC = $0.01)
     const creditAmount = amount_itc * ITC_TO_USD
 
-    // Update wallet. No guard above this charge to walk past, so the default retry stands: every
-    // conversion that lands pays for its own credit.
+    // Update wallet. One try: the earned-only check above has run, and a retry would walk past it, so a
+    // double click could turn bought ITC into store credit. The 409 sends the next click back through it.
     const site = 'wallet/itc-to-credit'
-    const take = await takeForStoreCredit(supabase, userId, wallet, amount_itc, creditAmount, { site })
+    const take = await takeForStoreCredit(supabase, userId, wallet, amount_itc, creditAmount, { site, attempts: 1 })
     if (take.outcome !== 'taken') {
       return refuseCharge(res, take, {
         site,

@@ -109,6 +109,8 @@ const db = vi.hoisted(() => {
         filters.push((row) => values.includes(row[column]))
         return chain
       },
+      order: () => chain,
+      range: () => chain,
       single: one,
       maybeSingle: one,
       then: (done: (value: unknown) => void, failed: (reason: unknown) => void) =>
@@ -363,6 +365,8 @@ beforeEach(() => {
     community_posts: [{ id: POST, creator_id: 'creator-1', creator_username: 'fox', status: 'active' }],
     orders: [],
     payout_requests: [],
+    // The wallet's ITC was earned, so the earned-only rule (services/itc-earned.ts) lets it leave the store.
+    itc_transactions: [{ id: 'earned-1', user_id: USER, type: 'royalty', amount: 1_000_000, reference: 'sales', metadata: {} }],
   }
   outside.uploadFromUrl.mockReset()
   outside.uploadFromUrl.mockResolvedValue({ publicUrl: 'https://cdn.example/temp.png' })
