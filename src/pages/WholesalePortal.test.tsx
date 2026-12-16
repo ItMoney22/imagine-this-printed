@@ -4,6 +4,7 @@ import { render, screen, cleanup, fireEvent } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import source from './WholesalePortal.tsx?raw'
 import WholesalePortal from './WholesalePortal'
+import { apiFetch } from '../lib/api'
 
 // One stable user object: the portal re-checks access whenever `user` changes identity.
 const auth = vi.hoisted(() => ({ user: { id: 'u1' } }))
@@ -39,5 +40,42 @@ describe('WholesalePortal invented data', () => {
     expect(screen.queryByText('All Vendors')).toBeNull()
     expect(screen.getByText('Premium Cotton T-Shirt - Bulk Pack')).toBeTruthy()
     expect(container.querySelector('img')).toBeNull()
+  })
+})
+
+// Until 2026-12-16 a failed account lookup was read as "not applied", so an approved
+// buyer was shown the Apply form every time the API answered 500 (task 297ffeb5).
+describe('WholesalePortal when the account lookup fails', () => {
+  const portal = () => render(<MemoryRouter><WholesalePortal /></MemoryRouter>)
+
+  it('a server error says the account could not load, never the Apply form', async () => {
+    vi.mocked(apiFetch).mockRejectedValueOnce(new Error('HTTP 500: {"error":"Failed to load wholesale account"}'))
+    const { container } = portal()
+    expect((await screen.findByRole('alert')).textContent).toMatch(/could not load your account/i)
+    expect(container.textContent).not.toMatch(/apply/i)
+    expect(container.textContent).not.toMatch(/500|Failed to load/)
+    expect(container.querySelector('input')).toBeNull()
+  })
+
+  it('an answer that is not an account status is an error too', async () => {
+    vi.mocked(apiFetch).mockResolvedValueOnce('<!doctype html>')
+    const { container } = portal()
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    expect(container.textContent).not.toMatch(/apply/i)
+  })
+
+  it('Try again loads the account', async () => {
+    vi.mocked(apiFetch).mockRejectedValueOnce(new Error('HTTP 500: '))
+    portal()
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText('Welcome back, Test Shop')).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('someone who never applied still gets the Apply form', async () => {
+    vi.mocked(apiFetch).mockResolvedValueOnce({ status: 'not_applied' })
+    const { container } = portal()
+    expect(await screen.findByText('Apply for Wholesale Access')).toBeTruthy()
+    expect(container.querySelector('input')).toBeTruthy()
   })
 })

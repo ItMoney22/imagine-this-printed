@@ -1,5 +1,24 @@
 # TASK_NOTES
 
+## Current request (2026-12-16) — wholesale account lookup answered 500 to everyone (task 297ffeb5, dane-marsh)
+
+GET /api/wholesale/account selected user_profiles.phone. The live column is shipping_phone, so Postgres refused the
+query (42703) and WholesalePortal read the failure as "not applied": an approved buyer only ever saw the Apply form.
+
+Decisions:
+- The route test's stand-in database holds the live tables' real column names (read 2026-12-16) and refuses any other.
+- The page has its own 'error' state. Only the server's own `not_applied` shows the Apply form; a failure, or an answer
+  with no account status, shows "We could not load your account" and Try again.
+- POST /reorder has the same kind of fault (order_items.variations does not exist). Out of scope here, filed on the board.
+
+### File shortlist (approved scope — 2026-12-16 wholesale account)
+- `backend/routes/wholesale.ts` (GET /account only), `backend/routes/wholesale.account.test.ts` (new)
+- `src/pages/WholesalePortal.tsx`, `src/pages/WholesalePortal.test.tsx`, `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-16 (dane-marsh): 3 route tests and 3 page tests red on the old code, 9/9 with the fix; root tsc 0, backend tsc
+  the 6 known TS2742.
+
 ## Current request (2026-11-07) — paid admin invoices stayed unpaid, missed Collected, alerted nobody (task 1af37caf, zero-earth019)
 
 David 11/7: "we got a invoice paid from someone on ITP i got no indication ... its not even counted on money collected."
