@@ -18,6 +18,9 @@ Decisions:
 ### Work log (append-only)
 - 2026-12-16 (dane-marsh): 3 route tests and 3 page tests red on the old code, 9/9 with the fix; root tsc 0, backend tsc
   the 6 known TS2742.
+- 2026-12-16 (dane-marsh): API LIVE on Fly v16 from 3a55851b (image render-parity-3a55851b, rollback render-parity-abad5fc5),
+  30 of 30 health checks 200 during the deploy. Live as three throwaway people: 500/500/500 before, not_applied / pending /
+  approved after; page walked at 390 and 1400. The page change is NOT live until main ships. Full suite 278 files / 3839 pass.
 
 ## Current request (2026-11-07) — paid admin invoices stayed unpaid, missed Collected, alerted nobody (task 1af37caf, zero-earth019)
 
