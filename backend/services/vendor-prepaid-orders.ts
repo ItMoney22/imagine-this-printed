@@ -10,6 +10,10 @@
  *   shirt / mug  the art comes as base64 PNG and goes to the PRIVATE print-file
  *                bucket, so the press always has it (order line print_file_refs,
  *                signed per read like a Merch Studio product's).
+ *   metal        a metal-art panel (4x6 or 8x10, the two pressed), its art a
+ *                base64 PNG stored like a shirt's; printLocation says which
+ *                way it stands (portrait / landscape). First sender: the I AM
+ *                Network's living metal prints (ITW task f496f876).
  *   qr-stand     link + caption checked with the stand's own rules; the logo is
  *                re-encoded into qr-stand-logos/ exactly like the order page's
  *                upload, and the paid-order hook queues the Earth builder.
@@ -47,9 +51,10 @@ type Logger = { info?: Function; warn?: Function; error?: Function } | undefined
 
 /** A print file is a few MB at 300 DPI; a logo far less. */
 const MAX_PNG_BYTES = 25 * 1024 * 1024
-const KINDS: VendorLineKind[] = ['shirt', 'mug', 'qr-stand']
+const KINDS: VendorLineKind[] = ['shirt', 'mug', 'qr-stand', 'metal']
+const METAL_SIZES = ['4x6', '8x10']
 const SHIRT_SIZES = ['S', 'M', 'L', 'XL', '2XL', '3XL']
-const DEFAULT_NAMES: Record<VendorLineKind, string> = { shirt: 'T-Shirt', mug: 'Mug', 'qr-stand': QR_STAND.name }
+const DEFAULT_NAMES: Record<VendorLineKind, string> = { shirt: 'T-Shirt', mug: 'Mug', 'qr-stand': QR_STAND.name, metal: 'Metal Print' }
 
 export class PrepaidOrderError extends Error {
   constructor(public status: number, message: string, public detail?: Record<string, unknown>) {
@@ -97,7 +102,7 @@ function parseLines(raw: unknown, type: VendorOrderType): ParsedLine[] {
   }
   return raw.map((l: any, i: number) => {
     const kind = l?.kind as VendorLineKind
-    if (!KINDS.includes(kind)) throw new PrepaidOrderError(400, `line ${i}: kind must be shirt, mug or qr-stand`)
+    if (!KINDS.includes(kind)) throw new PrepaidOrderError(400, `line ${i}: kind must be shirt, mug, qr-stand or metal`)
     const quantity = Number(l.quantity)
     if (!Number.isInteger(quantity) || quantity < 1 || quantity > 99) {
       throw new PrepaidOrderError(400, `line ${i}: quantity must be 1 to 99`)
@@ -105,9 +110,12 @@ function parseLines(raw: unknown, type: VendorOrderType): ParsedLine[] {
     if (kind === 'qr-stand' && type === 'store') {
       throw new PrepaidOrderError(400, `line ${i}: the QR stand is ordered by the business, not sold in its store`)
     }
-    const size = kind === 'shirt' ? String(l.size ?? '').toUpperCase() : null
+    const size = kind === 'shirt' ? String(l.size ?? '').toUpperCase() : kind === 'metal' ? String(l.size ?? '').toLowerCase() : null
     if (kind === 'shirt' && !SHIRT_SIZES.includes(size!)) {
       throw new PrepaidOrderError(400, `line ${i}: size must be one of ${SHIRT_SIZES.join(', ')}`)
+    }
+    if (kind === 'metal' && !METAL_SIZES.includes(size!)) {
+      throw new PrepaidOrderError(400, `line ${i}: a metal print's size must be 4x6 or 8x10`)
     }
     const backPrint = kind === 'shirt' && l.backPrint === true
     const name = (typeof l.name === 'string' && l.name.trim() ? l.name.trim() : DEFAULT_NAMES[kind]).slice(0, 120)
@@ -296,6 +304,7 @@ export async function createPrepaidVendorOrder(input: PrepaidOrderInput, log?: L
       subtotal: pricing.lines[i].lineCents / 100,
       metadata: {
         vendor_line_kind: line.kind,
+        ...(line.kind === 'metal' ? { category: 'metal-art', metal_size: line.size, substrate: 'aluminum' } : {}),
         size: line.size ?? null,
         color: line.color,
         print_location: line.printLocation,

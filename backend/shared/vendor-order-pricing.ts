@@ -15,6 +15,10 @@
 //             went to $12 on 2026-11-12, David; the floor kept its $2 gap.)
 //   mug       $8.
 //   qr-stand  $17.95, the client price (shared/qr-stand.ts).
+//   metal     the metal-art panel at ITP's own price for its size (shared/metal-art.ts
+//             METAL_ART_PRICES_CENTS: 4x6 $8.95, 8x10 $16.95), only the two panels
+//             pressed. First sender: the I AM Network's living metal prints (ITW task
+//             f496f876), a store line, so the fee below applies to it too.
 //   fee       on a STORE line (the spa resells to its guests) ITP also keeps
 //             STOREFRONT_CREATOR_FEE_PERCENT (3) of the retail line, the same
 //             fee share a Merch Studio creator pays. Never on the stand: $17.95
@@ -24,8 +28,9 @@
 // Dependency-free apart from the two shared price modules, so tests import it plainly.
 import { plusSizeUpchargeCents } from './catalog-capability.js'
 import { QR_STAND } from './qr-stand.js'
+import { METAL_ART_PRICES_CENTS, normalizeMetalSizeKey } from './metal-art.js'
 
-export type VendorLineKind = 'shirt' | 'mug' | 'qr-stand'
+export type VendorLineKind = 'shirt' | 'mug' | 'qr-stand' | 'metal'
 export type VendorOrderType = 'store' | 'spa'
 
 export interface VendorLine {
@@ -69,6 +74,11 @@ export function vendorPricingRules(): VendorPricingRules {
 export function itpUnitCents(line: VendorLine, type: VendorOrderType, rules: VendorPricingRules): number {
   if (line.kind === 'qr-stand') return QR_STAND.priceCents
   if (line.kind === 'mug') return rules.mugBaseCents
+  if (line.kind === 'metal') {
+    const size = normalizeMetalSizeKey(line.size)
+    if (size !== '4x6' && size !== '8x10') throw new VendorPricingError('a metal line needs size 4x6 or 8x10')
+    return METAL_ART_PRICES_CENTS[size]
+  }
   const cost = rules.shirtBaseCents + (line.backPrint ? rules.backPrintCents : 0) + plusSizeUpchargeCents(line.size)
   return type === 'spa' ? Math.max(rules.shirtFloorCents, cost) : cost
 }

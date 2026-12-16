@@ -200,6 +200,52 @@ describe('POST /api/storefront/orders (createPrepaidVendorOrder)', () => {
   })
 })
 
+// ITW task f496f876: the I AM Network's living metal prints come in as a store
+// order with one metal line, at ITP's own panel price, the same ITP share the
+// network computed (ITW src/server/iam/metal-prints.ts metalSplit) to the cent.
+describe('a metal print line (I AM Network)', () => {
+  const metal = (over: Record<string, any> = {}) => ({ kind: 'metal', name: 'I AM living metal print 8 × 10 in', quantity: 1, size: '8x10', printLocation: 'landscape', retailCents: 2095, frontPng: PNG, ...over })
+
+  it('is priced at the panel: 4x6 $8.95, 8x10 $16.95; any other size is refused', () => {
+    const rules = vendorPricingRules()
+    expect(itpUnitCents({ kind: 'metal', quantity: 1, size: '4x6' }, 'store', rules)).toBe(895)
+    expect(itpUnitCents({ kind: 'metal', quantity: 1, size: '8x10' }, 'store', rules)).toBe(1695)
+    expect(() => itpUnitCents({ kind: 'metal', quantity: 1, size: '5x7' }, 'store', rules)).toThrow(/4x6 or 8x10/)
+  })
+
+  it('the network\'s share matches ITP\'s to the cent: 8x10 at $20.95 + $8.95 shipping = $26.53', () => {
+    expect(share([metal()], 'store', 895)).toBe(2653)
+    expect(share([metal({ size: '4x6', retailCents: 1295 })], 'store', 895)).toBe(1829)
+  })
+
+  it('lands paid with its print file, its size and the metal-art category on the line', async () => {
+    process.env.STOREFRONT_PREPAID_VENDORS = 'zentress,iamnetwork'
+    const lines = [metal()]
+    const result = await createPrepaidVendorOrder({
+      vendor: 'iamnetwork',
+      body: body(lines, { externalRef: 'iam-print-1', orderType: 'store', shippingCents: 895, itpShareCents: 2653, payment: { paymentIntentId: 'pi_test9', livemode: false, amountCents: 2990 } }),
+    })
+    expect(result).toMatchObject({ duplicate: false, itpShareCents: 2653 })
+    expect(tables.orders[0]).toMatchObject({ source: 'iamnetwork', payment_status: 'paid', shipping_amount: 8.95 })
+    expect(tables.order_items[0]).toMatchObject({
+      product_name: 'I AM living metal print 8 × 10 in',
+      unit_price: 16.95,
+      metadata: { vendor_line_kind: 'metal', size: '8x10', category: 'metal-art', metal_size: '8x10', print_location: 'landscape', retail_unit_cents: 2095, itp_fee_cents: 63 },
+    })
+    expect(tables.order_items[0].metadata.print_file_refs.front).toBeTruthy()
+    expect(uploads.some((u) => u.includes('vendor-orders/iamnetwork/'))).toBe(true)
+  })
+
+  it('refuses a size that is not pressed and a metal line with no art', async () => {
+    process.env.STOREFRONT_PREPAID_VENDORS = 'iamnetwork'
+    const bad = await createPrepaidVendorOrder({ vendor: 'iamnetwork', body: body([metal({ size: '11x14' })], { orderType: 'store', itpShareCents: 1 }) }).catch((e) => e)
+    expect(bad.message).toMatch(/4x6 or 8x10/)
+    const noArt = await createPrepaidVendorOrder({ vendor: 'iamnetwork', body: body([metal({ frontPng: undefined })], { orderType: 'store', itpShareCents: 2653 }) }).catch((e) => e)
+    expect(noArt.message).toMatch(/front print is required/)
+    expect(tables.orders).toHaveLength(0)
+  })
+})
+
 // Task cb187ff5: the vendor site reads its order back, so its own row moves
 // from "submitted" on its own: ITP's stage, and tracking only when it is real.
 describe('reading a prepaid order back', () => {
