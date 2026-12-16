@@ -39,6 +39,7 @@ vi.mock('../../google-cloud-storage.js', () => ({
 const {
   runOpenAIImage,
   editOpenAIImage,
+  editOpenAIImageMany,
   resolveModelChain,
   chainForQuality,
   probeOpenAIImageCredit,
@@ -401,5 +402,73 @@ describe('probeOpenAIImageCredit', () => {
 
     expect(generate.mock.calls[0][0]).toMatchObject({ model: 'gpt-image-2.5-flare', quality: 'low' })
     expect(r.outcome).toBe('ok')
+  })
+})
+
+describe('llm_spend booking (task 59895fbb)', () => {
+  const USAGE = { input_tokens: 900, output_tokens: 6000, input_tokens_details: { text_tokens: 100, image_tokens: 800 } }
+  /** The spend door as the only fetch that matters; the edit-source fetch still answers a PNG. */
+  function door() {
+    const booked: any[] = []
+    global.fetch = vi.fn(async (url: any, init?: any) => {
+      if (String(url).endsWith('/api/sifu/app-spend')) {
+        booked.push({ headers: init.headers, body: JSON.parse(init.body) })
+        return { ok: true, status: 201, json: async () => ({ ok: true, id: 7, usd: 0.19 }) }
+      }
+      return { ok: true, headers: { get: () => 'image/png' }, arrayBuffer: async () => new ArrayBuffer(4) }
+    }) as any
+    return booked
+  }
+
+  it('books one generate under its action, with the model that actually ran and what it was sent', async () => {
+    process.env.SIFU_APP_TOKEN = 'fixture-itp-token'
+    try {
+      const booked = door()
+      generate.mockRejectedValueOnce(modelMissing('gpt-image-2.6-flare')).mockResolvedValue({ ...ok, usage: USAGE })
+      await runOpenAIImage({ prompt: 'A shirt for Maria Lopez', quality: 'xhigh', size: '2048x1152', spendAction: 'imagination-premium' })
+      expect(booked).toHaveLength(1)
+      expect(booked[0].headers['x-sifu-app-token']).toBe('fixture-itp-token')
+      expect(booked[0].body).toEqual({
+        app: 'imagine-this-printed',
+        action: 'imagination-premium',
+        kind: 'openai-image',
+        model: 'gpt-image-2.5-flare',
+        quality: 'xhigh',
+        size: '2048x1152',
+        ref: null,
+        usage: USAGE,
+        images: 1,
+      })
+      expect(JSON.stringify(booked[0].body)).not.toMatch(/Maria|Lopez|shirt/)
+    } finally {
+      delete process.env.SIFU_APP_TOKEN
+    }
+  })
+
+  it('books an edit with its n variations once, under image-edit by default, downgraded params as sent', async () => {
+    process.env.SIFU_APP_TOKEN = 'fixture-itp-token'
+    try {
+      const booked = door()
+      edit.mockResolvedValue({ data: [{ b64_json: 'aGVsbG8=' }, { b64_json: 'aGVsbG8=' }], usage: USAGE })
+      await editOpenAIImageMany({ sourceUrl: 'https://cdn.test/a.png', prompt: 'p', quality: 'max', size: '2048x1152', model: 'gpt-image-2', n: 2 })
+      expect(booked).toHaveLength(1)
+      expect(booked[0].body).toMatchObject({ action: 'image-edit', model: 'gpt-image-2', quality: 'high', size: '1536x1024', images: 2 })
+    } finally {
+      delete process.env.SIFU_APP_TOKEN
+    }
+  })
+
+  it('a refused call books nothing, and no app token sends nothing', async () => {
+    process.env.SIFU_APP_TOKEN = 'fixture-itp-token'
+    let booked = door()
+    generate.mockRejectedValue(moderationBlocked('gpt-image-2.6-flare'))
+    await expect(runOpenAIImage({ prompt: 'p' })).rejects.toThrow()
+    expect(booked).toHaveLength(0)
+    delete process.env.SIFU_APP_TOKEN
+    booked = door()
+    generate.mockReset()
+    generate.mockResolvedValue({ ...ok, usage: USAGE })
+    await runOpenAIImage({ prompt: 'p' })
+    expect(booked).toHaveLength(0)
   })
 })

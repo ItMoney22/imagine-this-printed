@@ -956,6 +956,7 @@ router.post('/ai/room-mockup', requireAuth, async (req: Request, res: Response):
       userId: user.id,
       quality: 'medium',
       objectPath: `users/${user.id}/room-mockups/${filename}`,
+      spendAction: 'room-shot',
     }));
     res.json({ url: r.url, processedUrl: r.url, location: place, cost });
   } catch (error: any) {

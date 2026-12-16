@@ -31,6 +31,33 @@
 
 import { alreadyTransparent, detectSolidBg, keyOutConnectedBackground, restoreEnclosedInk, type SolidBg } from './bg-key.js'
 import { removeBackgroundSync } from './replicate.js'
+import { meterAppSpend, spendAction, type ReplicatePredictionLike } from './spend-meter.js'
+
+/** The segmentation model, as llm_spend names it. */
+export const BG_REMOVER_MODEL = '851-labs/background-remover'
+const FINISHED = new Set(['succeeded', 'failed', 'canceled'])
+
+/**
+ * One 851-labs cut, booked into llm_spend once it finishes (task 59895fbb):
+ * app:imagine-this-printed/bg-removal-<label>, priced on davidtrinidad.com from
+ * the prediction's GPU seconds. A failed run is booked too: Replicate bills GPU
+ * time either way. Exported for tests (`run` stands in for Replicate there).
+ */
+export async function segmentAndBook(
+  imageUrl: string,
+  label: string,
+  run: typeof removeBackgroundSync = removeBackgroundSync
+): Promise<string> {
+  const seen: { last?: ReplicatePredictionLike } = {}
+  try {
+    return await run(imageUrl, { onPrediction: (p) => { seen.last = p } })
+  } finally {
+    const last = seen.last
+    if (last && FINISHED.has(String(last.status))) {
+      await meterAppSpend({ action: spendAction('bg-removal', label), kind: 'replicate', model: BG_REMOVER_MODEL, prediction: last })
+    }
+  }
+}
 
 export type BgRemovalMethod = 'already-transparent' | 'color-key' | 'color-key+ai-ink' | 'ai-segmentation'
 
@@ -87,7 +114,7 @@ export async function removeBackgroundToBuffer(imageUrl: string, label = 'bg'): 
     // here is not fatal - the keyed cut is already a correct cut, just a thinner
     // one on line art - so log and ship it rather than losing the whole job.
     try {
-      const maskUrl = await removeBackgroundSync(imageUrl)
+      const maskUrl = await segmentAndBook(imageUrl, label)
       const res = await fetch(maskUrl)
       if (!res.ok) throw new Error(`mask fetch failed (${res.status})`)
       const merged = await restoreEnclosedInk(keyed, Buffer.from(await res.arrayBuffer()))
@@ -105,7 +132,7 @@ export async function removeBackgroundToBuffer(imageUrl: string, label = 'bg'): 
   }
 
   console.log(`[${label}] no solid background -> AI subject segmentation`)
-  const url = await removeBackgroundSync(imageUrl)
+  const url = await segmentAndBook(imageUrl, label)
   const res = await fetch(url)
   if (!res.ok) throw new Error(`Background remover output fetch failed (${res.status})`)
   return { buffer: Buffer.from(await res.arrayBuffer()), method: 'ai-segmentation', background: null }

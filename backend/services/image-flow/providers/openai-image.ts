@@ -24,6 +24,7 @@
 import OpenAI, { toFile } from 'openai'
 import { uploadImageFromBase64 } from '../../google-cloud-storage.js'
 import { ProviderOutOfCreditError, isOpenAIOutOfCredit, type CreditProbeResult } from '../../provider-credit.js'
+import { meterAppSpend } from '../../spend-meter.js'
 
 export { isOpenAIOutOfCredit }
 
@@ -248,6 +249,26 @@ async function withModelChain<T>(
   throw lastErr ?? new Error('no OpenAI image model configured')
 }
 
+/**
+ * Book one answered call into llm_spend (task 59895fbb): the model that ran, the
+ * quality and size it was actually sent (after paramsForModel), its token counts.
+ * Called the moment the chain returns, before the picture is read or stored, so
+ * a store or upload failure after it still leaves the paid call on the books.
+ */
+async function bookImageCall(action: string, usedModel: string, base: Record<string, unknown>, res: any): Promise<void> {
+  const sent = paramsForModel(usedModel, base)
+  const images = Array.isArray(res?.data) && res.data.length > 0 ? res.data.length : Number(sent.n) || 1
+  await meterAppSpend({
+    action,
+    kind: 'openai-image',
+    model: usedModel,
+    quality: typeof sent.quality === 'string' ? sent.quality : null,
+    size: typeof sent.size === 'string' ? sent.size : null,
+    usage: res?.usage,
+    images,
+  })
+}
+
 function rand(): string {
   return `${Date.now()}-${Math.random().toString(36).substring(2, 8)}`
 }
@@ -275,6 +296,8 @@ export interface OpenAIImageOpts {
   moderation?: 'auto' | 'low'
   /** Try this model first (e.g. OPENAI_IMAGE_PRECISION_MODEL); the chain stays as the fallback. */
   model?: string
+  /** The llm_spend action this call books under (app:imagine-this-printed/<action>). Default 'image-generate'. */
+  spendAction?: string
 }
 
 /** Text-to-image, walking the model chain (see the header). */
@@ -293,6 +316,7 @@ export async function runOpenAIImage(opts: OpenAIImageOpts): Promise<{ url: stri
     (model) => client().images.generate({ model, ...paramsForModel(model, base) } as any),
     opts.model
   )
+  await bookImageCall(opts.spendAction || 'image-generate', usedModel, base, res)
   const b64 = (res as any).data?.[0]?.b64_json
   if (!b64) throw new Error(`${usedModel}: no image returned`)
   const url = await persistB64(b64, opts.objectPath, opts.userId)
@@ -311,10 +335,11 @@ export async function probeOpenAIImageCredit(): Promise<CreditProbeResult> {
   if (!process.env.OPENAI_API_KEY) return { outcome: 'inconclusive', detail: 'OPENAI_API_KEY missing' }
   const base = { prompt: 'a plain light grey square', n: 1, size: '1024x1024', quality: 'low', output_format: 'png' }
   try {
-    const { usedModel } = await withModelChain(
+    const { res, usedModel } = await withModelChain(
       chainForQuality('low'),
       (model) => client().images.generate({ model, ...paramsForModel(model, base) } as any)
     )
+    await bookImageCall('credit-probe', usedModel, base, res)
     return { outcome: 'ok', detail: `${usedModel} rendered a test image` }
   } catch (err: any) {
     if (err instanceof ProviderOutOfCreditError) return { outcome: 'out_of_credit', detail: err.message.slice(0, 200) }
@@ -356,6 +381,8 @@ export interface OpenAIEditOpts {
   inputFidelity?: 'high' | 'low'
   /** Variations in one call (1-10 on the API; callers cap lower). */
   n?: number
+  /** The llm_spend action this call books under (app:imagine-this-printed/<action>). Default 'image-edit'. */
+  spendAction?: string
 }
 
 async function urlToFile(url: string, idx: number): Promise<any> {
@@ -408,6 +435,7 @@ export async function editOpenAIImageMany(
     (model) => client().images.edit({ model, ...paramsForModel(model, base) } as any),
     opts.model
   )
+  await bookImageCall(opts.spendAction || 'image-edit', usedModel, base, res)
   const data: any[] = (res as any).data ?? []
   const b64s = data.map((d) => d?.b64_json).filter(Boolean) as string[]
   if (b64s.length === 0) throw new Error(`${usedModel} edit: no image returned`)
