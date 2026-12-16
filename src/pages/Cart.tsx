@@ -8,6 +8,7 @@ import { SHOP_PLACE } from '../config/business-info'
 import { getColorName } from '../utils/color-presets'
 import { addonsUnitTotal, lineBasePrice, printLocationLabel, sizePriceDelta, formatPriceDelta } from '../lib/product-kind'
 import { garmentTierUpcharge, getGarmentTier } from '../lib/garment-tiers'
+import { PRODUCT_IMAGE_FALLBACK, showProductImageFallback } from '../lib/product-image-fallback'
 import type { CartItem } from '../types'
 import { QR_FIELD, QR_STAND, isQrStandLineId } from '../../backend/shared/qr-stand'
 import { parseNamePrint } from '../../backend/shared/name-print'
@@ -20,8 +21,6 @@ function giftName(item: { product: { metadata?: unknown }; personalization?: Rec
   const template = parseNamePrint(item.product.metadata)
   return (template && item.personalization?.[template.field.key]) || null
 }
-
-const FALLBACK = 'https://images.unsplash.com/photo-1523381210434-271e8be1f52b?w=600&h=600&fit=crop'
 
 /** 2XL and up adds $2.50 a shirt (the same rail the summary and checkout charge), so the line says so
  *  instead of showing the base price under a total that is $2.50 higher. */
@@ -137,7 +136,7 @@ const Cart: React.FC = () => {
                       <PetOrnamentThumb
                         productId={item.product.id}
                         values={item.personalization}
-                        fallback={item.product.images?.[0] || FALLBACK}
+                        fallback={item.product.images?.[0] || PRODUCT_IMAGE_FALLBACK}
                         className="w-24 h-24 sm:w-32 sm:h-32 object-contain rounded-xl bg-bg"
                       />
                     ) : gift ? (
@@ -145,17 +144,15 @@ const Cart: React.FC = () => {
                       <NamePrintThumb
                         productId={item.product.id}
                         name={gift}
-                        fallback={item.product.images?.[0] || FALLBACK}
+                        fallback={item.product.images?.[0] || PRODUCT_IMAGE_FALLBACK}
                         className="w-24 h-24 sm:w-32 sm:h-32 object-contain rounded-xl bg-bg"
                       />
                     ) : (
                       <img
-                        src={item.designData?.mockupUrl || item.customDesign || item.product.images?.[0] || FALLBACK}
+                        src={item.designData?.mockupUrl || item.customDesign || item.product.images?.[0] || PRODUCT_IMAGE_FALLBACK}
                         alt={item.product.name}
                         className="w-24 h-24 sm:w-32 sm:h-32 object-contain rounded-xl bg-bg"
-                        onError={(e) => {
-                          (e.target as HTMLImageElement).src = FALLBACK
-                        }}
+                        onError={showProductImageFallback}
                       />
                     )}
                   </Link>
