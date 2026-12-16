@@ -19,7 +19,7 @@ import gcsStorage from '../services/gcs-storage.js';
 import { uploadImageFromBase64, uploadImageFromBuffer } from '../services/google-cloud-storage.js'
 import { partitionLayersForSave, rotatedBoundingBox, RENDER_DPI } from '../services/imagination-layer-save.js';
 import { requireCreator } from '../middleware/requireCreator.js';
-import { scrubEngineErrors } from '../middleware/engine-error-scrub.js';
+import { ENGINE_FAILED_LINE, scrubEngineErrors } from '../middleware/engine-error-scrub.js';
 
 const router = Router();
 router.use(scrubEngineErrors);
@@ -762,6 +762,12 @@ router.post('/ai/generate', requireAuth, async (req: Request, res: Response): Pr
       return;
     }
 
+    // A partly failed batch still answers 200, so the scrub never sees it. The service
+    // does not log these either, which makes this the only copy of the raw text.
+    if (result.failures.length > 0) {
+      req.log?.warn?.({ path: req.originalUrl, status: 200, raw: result.failures }, 'engine error scrubbed');
+    }
+
     // Legacy aliases so existing single-image callers keep working
     const primaryUrl = result.images[0]?.url;
 
@@ -778,7 +784,9 @@ router.post('/ai/generate', requireAuth, async (req: Request, res: Response): Pr
       cost: result.cost,
       perImageCost: result.perImageCost,
       freeTrialUsed: result.freeTrialUsed,
-      failures: result.failures,
+      // Still one entry per failed image: MrImagineModal counts .length, and Vercel and
+      // Render deploy apart, so the shape holds whichever side lands first.
+      failures: result.failures.map(() => ({ error: ENGINE_FAILED_LINE })),
       newBalance: postWallet?.itc_balance ?? null,
       // Legacy aliases
       imageUrl: primaryUrl,

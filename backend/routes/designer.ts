@@ -7,8 +7,10 @@ import { uploadFile } from '../services/gcs-storage.js'
 import { removeBackgroundToBuffer } from '../services/background-removal.js'
 import { logItcTransaction } from '../utils/wallet-logger.js'
 import { addToWallet, refuseCharge, takeFromWallet } from '../services/itc-wallet.js'
+import { scrubEngineErrors } from '../middleware/engine-error-scrub.js'
 
 const router = Router()
+router.use(scrubEngineErrors)
 
 // Initialize Replicate client
 const replicate = new Replicate({

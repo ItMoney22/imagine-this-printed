@@ -51,8 +51,13 @@ const { default: station } = await import('./imagination-station.js')
 const { default: mockups } = await import('./mockups.js')
 const { ENGINE_DECLINED_LINE, ENGINE_FAILED_LINE } = await import('../middleware/engine-error-scrub.js')
 
+const warn = vi.fn()
 const app = express()
 app.use(express.json())
+app.use((req: any, _res, next) => {
+  req.log = { warn, error: vi.fn(), info: vi.fn() }
+  next()
+})
 app.use('/api/imagination-station', station)
 app.use('/api/mockups', mockups)
 
@@ -85,6 +90,7 @@ beforeEach(() => {
   ai.removeBackground.mockReset()
   ai.generateImagesMulti.mockReset()
   replicateRun.mockReset()
+  warn.mockReset()
 })
 
 describe('a failed Remove BG', () => {
@@ -197,6 +203,64 @@ describe('a message that names no engine', () => {
     const res = await post('/api/imagination-station/ai/remove-bg', 'customer-1', {})
 
     expect(res).toEqual({ status: 400, body: { error: 'imageUrl is required' } })
+  })
+})
+
+describe('a batch where some images failed', () => {
+  const raws = ['gpt-image-2.6-flare: rejected by the safety system', 'black-forest-labs/flux-2-pro: prediction failed']
+  const arm = () =>
+    ai.generateImagesMulti.mockResolvedValueOnce({
+      images: [{ url: 'https://cdn.test/out.png', modelId: 'a', modelLabel: 'Imagination' }],
+      cost: 1,
+      perImageCost: 1,
+      freeTrialUsed: false,
+      failures: [
+        { modelId: 'openai/gpt-image-2', error: raws[0] },
+        { modelId: 'black-forest-labs/flux-2-pro', error: raws[1] },
+      ],
+    })
+
+  it.each(['customer-1', 'admin-1'])('sends %s a plain line for each failed image and no raw text', async (userId) => {
+    arm()
+
+    const res = await generate(userId)
+
+    expect(res.status).toBe(200)
+    expect(res.body.failures).toEqual([{ error: ENGINE_FAILED_LINE }, { error: ENGINE_FAILED_LINE }])
+    expect(JSON.stringify(res.body.failures)).not.toMatch(ENGINE)
+  })
+
+  it('still counts every failed image, which is all MrImagineModal reads', async () => {
+    arm()
+
+    const res = await generate('customer-1')
+
+    expect(res.body.failures?.length || 0).toBe(2)
+  })
+
+  it('keeps the raw text in the log, the only copy of it', async () => {
+    arm()
+
+    await generate('customer-1')
+
+    expect(warn).toHaveBeenCalledOnce()
+    expect(warn.mock.calls[0][1]).toBe('engine error scrubbed')
+    expect(warn.mock.calls[0][0].raw.map((f: any) => f.error)).toEqual(raws)
+  })
+
+  it('logs nothing when every image came back', async () => {
+    ai.generateImagesMulti.mockResolvedValueOnce({
+      images: [{ url: 'https://cdn.test/out.png', modelId: 'a', modelLabel: 'Imagination' }],
+      cost: 1,
+      perImageCost: 1,
+      freeTrialUsed: false,
+      failures: [],
+    })
+
+    const res = await generate('customer-1')
+
+    expect(res.body.failures).toEqual([])
+    expect(warn).not.toHaveBeenCalled()
   })
 })
 

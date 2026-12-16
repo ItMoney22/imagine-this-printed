@@ -4,8 +4,10 @@ import multer from 'multer'
 import { transcribeAudio } from '../../services/transcribe.js'
 import { uploadImageFromBuffer } from '../../services/google-cloud-storage.js'
 import crypto from 'crypto'
+import { scrubEngineErrors } from '../../middleware/engine-error-scrub.js'
 
 const router = Router()
+router.use(scrubEngineErrors)
 
 // Every call here pays Replicate for a transcription, and the upload lands in
 // GCS. Unbounded before (no size cap, no rate limit), so a single account could

@@ -8,8 +8,10 @@ import { requireAuth } from '../middleware/supabaseAuth.js'
 import { getPrediction, GHOST_MANNEQUIN_SUPPORTED_CATEGORIES, GHOST_MANNEQUIN_SUPPORTED_PRODUCT_TYPES } from '../services/replicate.js'
 import { sendEmail } from '../utils/email.js'
 import { isCreatorProductMeta } from '../shared/creator-product.js'
+import { scrubEngineErrors, scrubEngineText } from '../middleware/engine-error-scrub.js'
 
 const router = Router()
+router.use(scrubEngineErrors)
 
 // Cost in ITC to generate a design
 const GENERATION_COST_ITC = 50
@@ -475,7 +477,8 @@ router.get('/:id/status', requireAuth, async (req: Request, res: Response): Prom
     res.json({
       product,
       assets: assets || [],
-      jobs: jobs || [],
+      // A failed job keeps the provider's raw text on its row, and this is a 200.
+      jobs: await Promise.all((jobs || []).map(async (job) => ({ ...job, error: await scrubEngineText(req, job.error) }))),
     })
   } catch (error: any) {
     console.error('[user-products] ❌ Error:', error)

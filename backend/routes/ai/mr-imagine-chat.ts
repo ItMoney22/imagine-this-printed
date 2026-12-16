@@ -5,8 +5,10 @@ import {
     OPENROUTER_TEXT_MODEL,
     pickOpenRouterChatModel,
 } from '../../lib/chat-model-routing.js'
+import { scrubEngineErrors } from '../../middleware/engine-error-scrub.js'
 
 const router = Router()
+router.use(scrubEngineErrors)
 
 const openai = new OpenAI({
     apiKey: process.env.OPENAI_API_KEY,
