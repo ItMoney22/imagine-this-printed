@@ -70,3 +70,26 @@ describe('ITP image fallback', () => {
     expect(img.getAttribute('src')).toBe(PRODUCT_IMAGE_FALLBACK)
   })
 })
+
+// The store key that signed the older photo links was deleted on 2026-11-09, so 144 links on 31 of the
+// 38 live products answered 403 while the same files stayed public at the plain address. Shoppers saw
+// a fallback picture on two thirds of the catalog until the 12/16 train (task b65def66).
+describe('a photo link whose signature died', () => {
+  const FILE = 'https://storage.googleapis.com/imagine-this-printed-main/mockups/orb-tee/front.png'
+  const SIGNED = `${FILE}?GoogleAccessId=uploader%40itp.iam.gserviceaccount.com&Expires=1824671437&Signature=abc`
+
+  it('shows the real photo from its plain address, not the tile', () => {
+    render(<img src={SIGNED} alt="Orb tee" onError={showProductImageFallback} />)
+    const img = screen.getByAltText('Orb tee') as HTMLImageElement
+    fireEvent.error(img)
+    expect(img.getAttribute('src')).toBe(FILE)
+  })
+
+  it('falls to the tile when the plain address fails too', () => {
+    render(<img src={SIGNED} alt="Orb tee" onError={showProductImageFallback} />)
+    const img = screen.getByAltText('Orb tee') as HTMLImageElement
+    fireEvent.error(img)
+    fireEvent.error(img)
+    expect(img.getAttribute('src')).toBe(PRODUCT_IMAGE_FALLBACK)
+  })
+})

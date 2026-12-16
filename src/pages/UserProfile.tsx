@@ -3,6 +3,7 @@ import { useParams, useNavigate, useLocation, Link } from 'react-router-dom'
 import { useAuth } from '../context/SupabaseAuthContext'
 import { supabase } from '../lib/supabase'
 import api from '../lib/api'
+import { PRODUCT_IMAGE_FALLBACK, showProductImageFallback } from '../lib/product-image-fallback'
 import { ProfileHeader } from '../components/profile/ProfileHeader'
 import { ProfileEditPanel } from '../components/profile/ProfileEditPanel'
 import { DesignGrid } from '../components/profile/DesignGrid'
@@ -585,9 +586,10 @@ const UserProfilePage = () => {
                         className="aspect-square rounded-xl overflow-hidden bg-slate-100 group"
                       >
                         <img
-                          src={design.images?.[0] || '/placeholder-design.png'}
+                          src={design.images?.[0] || PRODUCT_IMAGE_FALLBACK}
                           alt={design.name}
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                          onError={showProductImageFallback}
                         />
                       </Link>
                     ))}

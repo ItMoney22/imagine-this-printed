@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
+import { retryWithoutSignature } from '../../lib/product-image-fallback'
 
 interface Design {
   id: string
@@ -183,7 +184,8 @@ export function DesignGrid({ designs, isOwnProfile, showFilters = true }: Design
                     src={imageSrc}
                     alt={design.name}
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                    onError={() => {
+                    onError={(e) => {
+                      if (retryWithoutSignature(e.currentTarget)) return
                       setBrokenImages(prev => new Set(prev).add(design.id))
                     }}
                   />
