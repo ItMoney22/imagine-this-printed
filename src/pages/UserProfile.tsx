@@ -54,6 +54,7 @@ interface Order {
 interface Review {
   id: string
   rating: number
+  title?: string
   comment: string
   created_at: string
   product_name?: string
@@ -184,12 +185,14 @@ const UserProfilePage = () => {
         console.error('Error loading products:', productsError)
       }
 
-      // Load imagination sheets (gang sheets) created by user - only visible to owner
+      // Load imagination sheets (gang sheets) created by user - only visible to owner.
+      // The table's picture column is thumbnail_url (20251211_imagination_station.sql);
+      // asking for preview_url 400'd on every load (42703), so sheets never showed (task 6ae98f5d).
       let sheets: Design[] = []
       if (isOwn) {
         const { data: sheetData, error: sheetsError } = await supabase
           .from('imagination_sheets')
-          .select('id, name, preview_url, print_type, status, created_at, updated_at')
+          .select('id, name, thumbnail_url, print_type, status, created_at, updated_at')
           .eq('user_id', userId)
           .order('updated_at', { ascending: false })
 
@@ -199,12 +202,12 @@ const UserProfilePage = () => {
           sheets = sheetData.map(sheet => ({
             id: sheet.id,
             name: sheet.name || 'Untitled Sheet',
-            images: sheet.preview_url ? [sheet.preview_url] : [],
+            images: sheet.thumbnail_url ? [sheet.thumbnail_url] : [],
             status: sheet.status || 'draft',
             view_count: 0,
             created_at: sheet.created_at,
             type: 'imagination_sheet' as const,
-            preview_url: sheet.preview_url,
+            preview_url: sheet.thumbnail_url || undefined,
             print_type: sheet.print_type
           }))
         }
@@ -309,20 +312,28 @@ const UserProfilePage = () => {
 
   const loadReviews = async (userId: string) => {
     try {
-      // Get reviews written by user
-      const { data: writtenReviews } = await supabase
+      // Get reviews written by user. The live reviews table keeps the text in
+      // `content` (plus an optional `title`); asking for `comment` 400'd on every
+      // load (42703), so written reviews never listed (task 6ae98f5d). The
+      // product embed is fine: reviews_product_id_fkey -> products(id) exists.
+      const { data: writtenReviews, error: reviewsError } = await supabase
         .from('reviews')
-        .select('id, rating, comment, created_at, product_id, product:products(id, name, images)')
+        .select('id, rating, title, content, created_at, product_id, product:products(id, name, images)')
         .eq('user_id', userId)
         .order('created_at', { ascending: false })
         .limit(10)
+
+      if (reviewsError) {
+        console.error('Error loading written reviews:', reviewsError)
+      }
 
       const reviewedProductIds = new Set((writtenReviews || []).map(r => r.product_id))
 
       const mapped: Review[] = (writtenReviews || []).map(r => ({
         id: r.id,
         rating: r.rating,
-        comment: r.comment,
+        title: r.title || undefined,
+        comment: r.content || '',
         created_at: r.created_at,
         product_name: (r.product as any)?.name || 'Product',
         product_id: r.product_id,
@@ -383,6 +394,31 @@ const UserProfilePage = () => {
       })
     }
   }
+
+  // Map profile for header (memoized to avoid re-creating object on every render).
+  // Every hook stays ABOVE the early returns below: this memo used to sit after
+  // them, so the loading render ran one hook fewer than the loaded render and
+  // React threw #310 (task e04ad2b2). Null while loading or on error.
+  const headerProfile = useMemo(() => {
+    if (!profile) return null
+    return {
+      id: profile.id,
+      username: profile.username,
+      display_name: profile.display_name || '',
+      avatar_url: profile.avatar_url,
+      cover_image_url: profile.cover_image_url,
+      bio: profile.bio || '',
+      location: profile.location || '',
+      website: profile.website || '',
+      role: profile.role,
+      joined_date: profile.created_at,
+      social_links: {
+        twitter: profile.social_twitter || undefined,
+        instagram: profile.social_instagram || undefined,
+        tiktok: profile.social_tiktok || undefined
+      }
+    }
+  }, [profile])
 
   // Loading state
   if (isLoading) {
@@ -450,24 +486,8 @@ const UserProfilePage = () => {
     )
   }
 
-  // Map profile for header (memoized to avoid re-creating object on every render)
-  const headerProfile = useMemo(() => ({
-    id: profile.id,
-    username: profile.username,
-    display_name: profile.display_name || '',
-    avatar_url: profile.avatar_url,
-    cover_image_url: profile.cover_image_url,
-    bio: profile.bio || '',
-    location: profile.location || '',
-    website: profile.website || '',
-    role: profile.role,
-    joined_date: profile.created_at,
-    social_links: {
-      twitter: profile.social_twitter || undefined,
-      instagram: profile.social_instagram || undefined,
-      tiktok: profile.social_tiktok || undefined
-    }
-  }), [profile])
+  // headerProfile is guaranteed set past the early returns (profile is non-null there).
+  if (!headerProfile) return null
 
   // Tabs configuration
   const tabs: { id: TabType; label: string; icon: React.ReactNode; hidden?: boolean }[] = [
@@ -498,13 +518,20 @@ const UserProfilePage = () => {
 
   const visibleTabs = tabs.filter(t => !t.hidden)
 
+  // Imagination Sheets are print-sheet drafts, not products: they live in the
+  // Designs tab (DesignGrid sends them to /imagination-station/<id>, their
+  // editor). The cover, Featured Designs and Recent Activity show products only,
+  // so no sheet is ever linked to /product/<id> (task 6ae98f5d). Plain const, not
+  // a hook: it sits below the early returns.
+  const productDesigns = designs.filter(d => d.type !== 'imagination_sheet')
+
   return (
     <div className="min-h-screen bg-slate-50 pb-16">
       {/* Profile Header */}
       <ProfileHeader
         profile={headerProfile}
         stats={stats}
-        topDesigns={designs.slice(0, 5)}
+        topDesigns={productDesigns.slice(0, 5)}
         isOwnProfile={isOwnProfile}
         onEditClick={() => setShowEditPanel(true)}
       />
@@ -539,7 +566,7 @@ const UserProfilePage = () => {
             {/* Main Content */}
             <div className="lg:col-span-2 space-y-6">
               {/* Featured Designs */}
-              {designs.length > 0 && (profile.show_designs || isOwnProfile) && (
+              {productDesigns.length > 0 && (profile.show_designs || isOwnProfile) && (
                 <div className="bg-white rounded-2xl shadow-soft border border-slate-100 p-6">
                   <div className="flex items-center justify-between mb-5">
                     <h3 className="text-lg font-display font-bold text-slate-900">Featured Designs</h3>
@@ -551,7 +578,7 @@ const UserProfilePage = () => {
                     </button>
                   </div>
                   <div className="grid grid-cols-3 gap-3">
-                    {designs.slice(0, 3).map(design => (
+                    {productDesigns.slice(0, 3).map(design => (
                       <Link
                         key={design.id}
                         to={`/product/${design.id}`}
@@ -573,7 +600,7 @@ const UserProfilePage = () => {
                 <div className="bg-white rounded-2xl shadow-soft border border-slate-100 p-6">
                   <h3 className="text-lg font-display font-bold text-slate-900 mb-5">Recent Activity</h3>
                   <div className="space-y-4">
-                    {designs.slice(0, 3).map(design => (
+                    {productDesigns.slice(0, 3).map(design => (
                       <div key={design.id} className="flex items-center gap-4 text-sm">
                         <div className="w-10 h-10 rounded-full bg-purple-50 flex items-center justify-center flex-shrink-0">
                           <svg className="w-5 h-5 text-purple-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -589,7 +616,7 @@ const UserProfilePage = () => {
                         </span>
                       </div>
                     ))}
-                    {designs.length === 0 && (
+                    {productDesigns.length === 0 && (
                       <p className="text-slate-400 text-center py-4">No recent activity</p>
                     )}
                   </div>
@@ -805,6 +832,9 @@ const UserProfilePage = () => {
                               on <span className="font-medium text-slate-700">{review.product_name}</span>
                             </span>
                           </div>
+                          {review.title && (
+                            <p className="text-slate-900 font-semibold mb-1">{review.title}</p>
+                          )}
                           <p className="text-slate-700 leading-relaxed">{review.comment}</p>
                           <p className="text-xs text-slate-400 mt-3">
                             {new Date(review.created_at).toLocaleDateString('en-US', {
