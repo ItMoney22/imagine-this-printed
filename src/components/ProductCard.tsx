@@ -6,6 +6,7 @@ import { supabase } from '../lib/supabase'
 import SocialBadge from './SocialBadge'
 import ProtectedImage from './ProtectedImage'
 import { useCart } from '../context/CartContext'
+import { PRODUCT_IMAGE_FALLBACK, showProductImageFallback } from '../lib/product-image-fallback'
 import { getColorName, isLightSwatch } from '../utils/color-presets'
 import { getPromoBadge } from '../utils/product-promo'
 import { usdToItcLabel } from '../lib/itc-pricing'
@@ -71,7 +72,11 @@ const ProductCard: React.FC<ProductCardProps> = ({ product, showSocialBadges = t
   // canonical panel list (a legacy '8x11' row shows the real 8x10 panel, an
   // empty column still offers both); apparel falls back to shirt sizes; a 3D
   // print with no explicit tiers comes back EMPTY, meaning one size.
-  const displaySizes = sizeChoicesFor(product)
+  // A blank in a picked colour only offers the sizes Jiffy carries in that colour.
+  const blankPricing = isBlankProduct(product) ? blankPricingOf(product.metadata) : null
+  const displaySizes = sizeChoicesFor(product).filter(
+    (s: string) => !blankPricing || !selectedColor || blankUnitPriceDollars(blankPricing, s, selectedColor) !== null
+  )
   const hasSizes = displaySizes.length > 0
   // Same option sets as ProductPage (David 2026-10-07): a transfer has no
   // shirt colours and no placement, and opens on its adult size.
@@ -196,9 +201,8 @@ const ProductCard: React.FC<ProductCardProps> = ({ product, showSocialBadges = t
   // Display set is role-aware (getGalleryImages): contextual mockups first,
   // then clean art â€” NEVER the halftone / DTF deliverables (a raw halftone
   // looks bad as a grid thumbnail). Crossfade to the 2nd display image on hover.
-  const FALLBACK = 'https://images.unsplash.com/photo-1523381210434-271e8be1f52b?w=600&h=600&fit=crop'
   const galleryImgs = getGalleryImages(product)
-  const imgs = galleryImgs.length > 0 ? galleryImgs : [FALLBACK]
+  const imgs = galleryImgs.length > 0 ? galleryImgs : [PRODUCT_IMAGE_FALLBACK]
   const primaryImage = imgs[0]
   const hoverImage = imgs.length > 1 ? (imgs[1] || imgs[2] || null) : null
 
@@ -218,9 +222,7 @@ const ProductCard: React.FC<ProductCardProps> = ({ product, showSocialBadges = t
             src={primaryImage}
             alt={product.name}
             className={`absolute inset-0 w-full h-full object-cover transition-all duration-500 group-hover:scale-105 ${hoverImage ? (isHovered ? 'opacity-0' : 'opacity-100') : ''}`}
-            onError={(e) => {
-              (e.target as HTMLImageElement).src = FALLBACK
-            }}
+            onError={showProductImageFallback}
           />
           {/* Hover image â€” flat lay (images[1]) or Mr. Imagine (images[2]); lazy-loaded */}
           {hoverImage && (
@@ -229,9 +231,7 @@ const ProductCard: React.FC<ProductCardProps> = ({ product, showSocialBadges = t
               alt={`${product.name} alternate view`}
               loading="lazy"
               className={`absolute inset-0 w-full h-full object-cover transition-all duration-500 group-hover:scale-105 ${isHovered ? 'opacity-100' : 'opacity-0'}`}
-              onError={(e) => {
-                (e.target as HTMLImageElement).src = FALLBACK
-              }}
+              onError={showProductImageFallback}
             />
           )}
         </Link>
@@ -434,7 +434,11 @@ const ProductCard: React.FC<ProductCardProps> = ({ product, showSocialBadges = t
                   <button
                     key={hex}
                     type="button"
-                    onClick={() => setSelectedColor(hex)}
+                    onClick={() => {
+                      setSelectedColor(hex)
+                      // The picked size isn't carried in this colour: drop it.
+                      if (blankPricing && selectedSize && blankUnitPriceDollars(blankPricing, selectedSize, hex) === null) setSelectedSize(null)
+                    }}
                     title={label}
                     aria-label={`Select ${label}`}
                     className={`w-8 h-8 rounded-full border-2 transition-all flex items-center justify-center ${

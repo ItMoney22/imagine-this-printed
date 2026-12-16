@@ -9,6 +9,7 @@ import dotenv from 'dotenv'
 import { PrismaClient } from '@prisma/client'
 import pino from 'pino'
 import pinoHttp from 'pino-http'
+import { LOG_REDACT } from './lib/log-redaction.js'
 import { nanoid } from 'nanoid'
 
 // Import routes
@@ -61,6 +62,7 @@ import adminControlPanelRouter from './routes/admin/control-panel.js'
 import adminEmailTemplatesRouter from './routes/admin/email-templates.js'
 import threeDModelsRouter from './routes/3d-models.js'
 import printBridgeRouter from './routes/print-bridge.js'
+import phoneRouter from './routes/phone.js'
 import { qrStandRouter, adminQrStandRouter } from './routes/qr-stand.js'
 import vendorAnalyticsRouter from './routes/vendor-analytics.js'
 import storefrontRouter from './routes/storefront.js'
@@ -79,11 +81,11 @@ import creatorStudioRouter from './routes/creator-studio.js'
 import studioFlowRouter from './routes/studio-flow.js'
 import teamPlateRouter from './routes/team-plate.js'
 import namePrintRouter from './routes/name-print.js'
+import petOrnamentRouter from './routes/pet-ornament.js'
 import flareStudioRouter from './routes/flare-studio.js'
 import kioskRouter from './routes/kiosk.js'
 import adminKioskDevicesRouter from './routes/admin/kiosk-devices.js'
 import messagingRouter from './routes/messaging.js'
-import reviewsRouter from './routes/reviews.js'
 import tryonRouter from './routes/tryon.js'
 
 // Import middleware
@@ -106,6 +108,7 @@ console.log('[boot] OPENAI_API_KEY suffix: ...' + (process.env.OPENAI_API_KEY?.s
 // Setup logger
 const logger = pino({
   level: process.env.LOG_LEVEL || 'info',
+  redact: LOG_REDACT,
   transport: process.env.NODE_ENV === 'development' ? {
     target: 'pino-pretty',
     options: {
@@ -283,6 +286,7 @@ app.use('/api/creator/studio', creatorStudioRouter)
 app.use('/api/studio', studioFlowRouter)
 app.use('/api/team-plate', teamPlateRouter)
 app.use('/api/name-print', namePrintRouter)
+app.use('/api/pet-ornament', petOrnamentRouter)
 app.use('/api/watchtower', watchtowerRouter)
 // imageToolsRouter retired on the hardening branch (8f6e7a2: unbilled AI route)
 app.use('/api/user-products', userProductsRouter)
@@ -305,7 +309,7 @@ app.use('/api/admin/etsy', adminEtsyRouter) // Etsy store integration: OAuth con
 app.use('/api/admin/trend-scout', adminTrendScoutRouter) // Mr Imagine pitches landing pages; approve -> Watchtower task
 app.use('/api/admin/mrs-imagine', adminMrsImagineRouter) // Mrs. Imagine: realtime Etsy research -> designs -> QA -> Etsy drafts
 app.use('/api/media', mediaRouter) // permanent asset URLs — signs private GCS objects per request so stored URLs never expire
-app.use('/api/seo', seoRouter) // sitemap.xml (exposed on www via vercel rewrite)
+app.use('/api/seo', seoRouter) // sitemap.xml + products.xml (exposed on www via vercel rewrites)
 app.use('/api/social-outbox', socialOutboxRouter) // review-gated TikTok queue (admin UI + Rico bridge)
 app.use('/api/coupons', couponsRouter)
 app.use('/api/gift-cards', giftCardsRouter)
@@ -316,6 +320,7 @@ app.use('/api/admin/control-panel', adminControlPanelRouter)
 app.use('/api/admin/email-templates', adminEmailTemplatesRouter)
 app.use('/api/3d-models', threeDModelsRouter)
 app.use('/api/print-bridge', printBridgeRouter) // Watchtower print factory bridge (queue + status)
+app.use('/api/phone', phoneRouter) // (470) 227-8666: Twilio webhooks + the shared voice bridge (task 20d54c05)
 app.use('/api/qr-stand', qrStandRouter) // QR counter stand: customer logo upload + the Earth builder's lane
 app.use('/api/admin/qr-stands', adminQrStandRouter) // QR counter stand: admin edit, rebuild, send to print
 app.use('/api/storefront', storefrontRouter) // headless checkout for external storefronts (earth019)
@@ -331,7 +336,6 @@ app.use('/api/wholesale', wholesaleRouter)
 app.use('/api/kiosk', kioskRouter) // kiosk terminal device-secret -> session exchange + session-gated ordering
 app.use('/api/admin/kiosks', adminKioskDevicesRouter) // admin: provision/revoke per-device kiosk secrets
 app.use('/api/messaging', messagingRouter) // durable message attachment upload + per-request signed-URL resolution
-app.use('/api/reviews', reviewsRouter) // product reviews; writes gated on a verified purchase
 app.use('/api/tryon', tryonRouter) // buyer-side virtual try-on: 1 free/day, then ITC-priced
 
 // Lightweight auth probe

@@ -13,13 +13,17 @@ import { brainstormDesign, randomDesignIdea } from '../services/imagine-brain.js
 import { applyHalftone } from '../services/halftone.js';
 import { detectSolidBg } from '../services/bg-key.js';
 import { editOpenAIImage } from '../services/image-flow/providers/openai-image.js';
+import { featurePrice, payThenRun, NotEnoughItc } from '../services/paid-call.js';
 import { layoutService } from '../services/imagination-layout.js';
 import gcsStorage from '../services/gcs-storage.js';
-import { uploadImageFromBase64, uploadImageFromBuffer } from '../services/google-cloud-storage.js'
+import { uploadImageFromBuffer } from '../services/google-cloud-storage.js'
+import { LONG_LINK_TTL_MINUTES, storePrivateDataUrl } from '../services/private-files.js'
 import { partitionLayersForSave, rotatedBoundingBox, RENDER_DPI } from '../services/imagination-layer-save.js';
 import { requireCreator } from '../middleware/requireCreator.js';
+import { ENGINE_FAILED_LINE, scrubEngineErrors } from '../middleware/engine-error-scrub.js';
 
 const router = Router();
+router.use(scrubEngineErrors);
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } }); // 50MB limit
 
 const supabase = createClient(
@@ -759,6 +763,12 @@ router.post('/ai/generate', requireAuth, async (req: Request, res: Response): Pr
       return;
     }
 
+    // A partly failed batch still answers 200, so the scrub never sees it. The service
+    // does not log these either, which makes this the only copy of the raw text.
+    if (result.failures.length > 0) {
+      req.log?.warn?.({ path: req.originalUrl, status: 200, raw: result.failures }, 'engine error scrubbed');
+    }
+
     // Legacy aliases so existing single-image callers keep working
     const primaryUrl = result.images[0]?.url;
 
@@ -775,7 +785,9 @@ router.post('/ai/generate', requireAuth, async (req: Request, res: Response): Pr
       cost: result.cost,
       perImageCost: result.perImageCost,
       freeTrialUsed: result.freeTrialUsed,
-      failures: result.failures,
+      // Still one entry per failed image: MrImagineModal counts .length, and Vercel and
+      // Render deploy apart, so the shape holds whichever side lands first.
+      failures: result.failures.map(() => ({ error: ENGINE_FAILED_LINE })),
       newBalance: postWallet?.itc_balance ?? null,
       // Legacy aliases
       imageUrl: primaryUrl,
@@ -937,15 +949,22 @@ router.post('/ai/room-mockup', requireAuth, async (req: Request, res: Response):
       : 'a MODEST 8 by 11 inch framed metal print — about the size of a standard sheet of paper';
     const prompt = `Photorealistic interior photograph: the provided artwork printed as ${sizeDesc}, hanging on the wall of ${place}. CRITICAL SCALE: show it at realistic, true-to-life size relative to the furniture and wall — it is a small-to-medium print, NOT an oversized mural or giant panel; a real 8x11 inch frame is smaller than a typical window. Style it tastefully with realistic lighting, perspective, and a little furniture/decor context. CRITICAL: keep the artwork itself EXACTLY as provided — do not alter, crop, recolor, redraw, or add any text to it; it must read as the same image, just shown framed on the wall at its true size. Magazine-quality interior design photography.`;
     const filename = `room-${Date.now()}-${Math.random().toString(36).substring(2, 8)}.png`;
-    const r = await editOpenAIImage({
+    // Was free against a $0.026 image (money audit 2026-11-27, P3): paid first, refunded if it fails.
+    const cost = await featurePrice('room_mockup');
+    const r = await payThenRun(user.id, cost, 'room_mockup', () => editOpenAIImage({
       sourceUrl: imageUrl,
       prompt,
       userId: user.id,
       quality: 'medium',
       objectPath: `users/${user.id}/room-mockups/${filename}`,
-    });
-    res.json({ url: r.url, processedUrl: r.url, location: place });
+      spendAction: 'room-shot',
+    }));
+    res.json({ url: r.url, processedUrl: r.url, location: place, cost });
   } catch (error: any) {
+    if (error instanceof NotEnoughItc) {
+      res.status(402).json({ error: error.message, code: error.code, cost: error.cost });
+      return;
+    }
     res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
   }
 });
@@ -1568,18 +1587,19 @@ router.post('/ai/use-upload', requireAuth, async (req: Request, res: Response): 
       return;
     }
 
-    const uploaded = await uploadImageFromBase64(
+    // Private bucket (task 4c100f9f). The canvas, cart and order all carry this
+    // as a plain URL, so it is the same one-year link it has always been.
+    const uploaded = await storePrivateDataUrl(
       dataUrl,
-      `users/${user.id}/uploads/own-design-${Date.now()}.png`
+      `users/${user.id}/uploads/own-design-${Date.now()}.png`,
+      LONG_LINK_TTL_MINUTES
     );
 
-    console.log('[imagination-station] use-upload saved:', uploaded.publicUrl.substring(0, 100) + '...');
-
     res.json({
-      url: uploaded.publicUrl,
-      imageUrl: uploaded.publicUrl,
-      output: uploaded.publicUrl,
-      processedUrl: uploaded.publicUrl,
+      url: uploaded.url,
+      imageUrl: uploaded.url,
+      output: uploaded.url,
+      processedUrl: uploaded.url,
     });
   } catch (error: any) {
     console.error('[imagination-station] use-upload error:', error);

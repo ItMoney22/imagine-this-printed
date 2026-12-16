@@ -8,7 +8,7 @@
 // string that is stripped to [A-Z0-9 '-] before it reaches a glyph.
 //
 // It is rate-limited because every NEW name and number is a paid
-// gpt-image-2.5-flare edit (task 65d98dd9 — the vector engine it replaced was
+// GPT Image Flare edit (task 65d98dd9 — the vector engine it replaced was
 // free to run), and cached because the same name and number is a very common
 // request (a coach ordering a roster will hit the same shirt fifteen times).
 import express, { type Request, type Response } from 'express'
@@ -18,6 +18,7 @@ import { supabase } from '../lib/supabase.js'
 import { requireAuth } from '../middleware/supabaseAuth.js'
 import { requireAdmin } from '../middleware/requireAdmin.js'
 import { uploadFile } from '../services/gcs-storage.js'
+import { linkForStoredFile } from '../services/private-files.js'
 import { parseTeamTemplate, sanitizeValues, TEAM_TEMPLATE_VERSION } from '../shared/team-template.js'
 import { realDeps, renderOrGetCached } from '../services/team-plate/plate-store.js'
 import { readLettering } from '../services/lettering-check.js'
@@ -401,6 +402,41 @@ router.post(
     } catch (err: any) {
       req.log?.error({ err }, 'team-plate press proof failed')
       return res.status(500).json({ error: err?.message ?? 'Could not build the press file' })
+    }
+  }
+)
+
+/** Long enough for the screen to sit open and still lock the art it is showing. */
+const PRESS_LINK_TTL_MINUTES = 12 * 60
+
+/**
+ * GET /api/team-plate/:productId/print-artwork
+ *
+ * Fresh links to a product's press files, for the admin screens that show them.
+ * products.metadata holds gs:// references (task cca4a8a3) because the public
+ * reads that column on an active product, and a browser cannot open one.
+ *
+ * Admin only, on this router and not the step flow's: that one is also mounted
+ * for customers, and this hands out the unwatermarked print file.
+ */
+router.get(
+  '/:productId/print-artwork',
+  requireAuth,
+  requireAdmin,
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const product = await loadProduct(req.params.productId)
+      if (!product) return res.status(404).json({ error: 'Product not found' })
+      const artwork = (product.metadata as any)?.print_artwork ?? {}
+      const [front_image, back_image] = await Promise.all(
+        [artwork.front_image, artwork.back_image].map((stored) =>
+          linkForStoredFile(stored, { ttlMinutes: PRESS_LINK_TTL_MINUTES })
+        )
+      )
+      return res.json({ front_image, back_image })
+    } catch (err: any) {
+      req.log?.error({ err }, 'team-plate print-artwork failed')
+      return res.status(500).json({ error: 'Could not open the print files' })
     }
   }
 )

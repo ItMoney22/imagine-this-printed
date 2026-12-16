@@ -21,6 +21,8 @@ import { renderOrGetCached, pressPlatePath } from '../services/team-plate/plate-
 import { reviewFlags } from '../services/team-plate/review-flags.js'
 import { parseNamePrint, sanitizeNameValues, type NamePrintTemplate } from '../shared/name-print.js'
 import { storeNamePrint } from '../services/name-print/store.js'
+import { parsePetOrnament, sanitizePetValues, type PetOrnamentTemplate } from '../shared/pet-ornament.js'
+import { storePetPrint } from '../services/pet-ornament/store.js'
 import { sendMerchOrderEvent } from '../services/merch-webhook.js'
 // The paid-order pipeline (claim → ITC → rewards → emails → inventory →
 // margins → merch ledger) lives in this service so the hourly payment
@@ -37,6 +39,8 @@ import { sanitizeAttribution, DIRECT_ATTRIBUTION } from '../services/order-attri
 import { QR_STAND, QR_FIELD, isQrStandLineId, readQrStandFields } from '../shared/qr-stand.js'
 import { verifyResellerRef } from '../services/qr-stand-reseller.js'
 import { resolveStoreReferral } from '../services/store-referral.js'
+import { liveOptInStamp } from '../services/print-live.js'
+import { notifyInvoicePaid, type PaidInvoiceRow } from '../services/invoice-paid-alert.js'
 
 const router = Router()
 
@@ -278,7 +282,7 @@ function qrStandLineMeta(item: any, lineIndex: number) {
 // team sees the problem instead of pressing a blank.
 //
 // NOR MAY A SLOW RENDER STALL IT (task 65d98dd9). The press file is now a
-// gpt-image-2.5-flare edit + recraft-crisp-upscale: ~30s when the customer
+// GPT Image Flare edit + recraft-crisp-upscale: ~30s when the customer
 // already previewed (upscale only), ~60-90s cold — past Cloudflare's 100s
 // origin timeout once the rest of this request is added. So the render gets
 // PRESS_WAIT_MS; past that the line is written with the press file's durable
@@ -352,9 +356,11 @@ async function personalizationForItems(
   }
   const templates = new Map<string, ReturnType<typeof parseTeamTemplate>>()
   const nameTemplates = new Map<string, NamePrintTemplate | null>()
+  const petTemplates = new Map<string, PetOrnamentTemplate | null>()
   for (const row of data ?? []) {
     templates.set(String(row.id), parseTeamTemplate(row.metadata))
     nameTemplates.set(String(row.id), parseNamePrint(row.metadata))
+    petTemplates.set(String(row.id), parsePetOrnament(row.metadata))
   }
 
   await Promise.all(
@@ -363,6 +369,11 @@ async function personalizationForItems(
       const nameTemplate = id ? nameTemplates.get(id) : null
       if (nameTemplate) {
         out.set(index, await namePrintForLine(nameTemplate, item?.personalization, id!, req))
+        return
+      }
+      const petTemplate = id ? petTemplates.get(id) : null
+      if (petTemplate) {
+        out.set(index, await petOrnamentForLine(petTemplate, item?.personalization, id!, req))
         return
       }
       const template = id ? templates.get(id) : null
@@ -432,6 +443,35 @@ async function namePrintForLine(
   } catch (err: any) {
     req.log?.error({ err, productId }, 'name-print: print file failed at checkout')
     return { values, path: null, status: 'failed', error: err?.message ?? 'print file failed', flags }
+  }
+}
+
+/**
+ * A create-your-own pet ornament line (products.metadata.pet_ornament, task
+ * 81358f3a): one STL per colour plus a print-spec.json naming the AMS slots,
+ * built from the customer's own photo portrait (or the stock one for the pet)
+ * and their pet's name. The values are re-checked here, never trusted; the
+ * portrait id only points at a map the server drew. A failure is recorded on
+ * the line, never thrown: money is already moving.
+ */
+async function petOrnamentForLine(
+  template: PetOrnamentTemplate,
+  raw: unknown,
+  productId: string,
+  req: Request
+): Promise<LinePersonalization> {
+  const clean = sanitizePetValues(template, raw)
+  const values: Record<string, string> = { pet: clean.pet, [template.field.key]: clean.name, portrait: clean.portrait }
+  const flags = reviewFlags({ fields: [{ key: template.field.key }] }, values)
+  if (!clean.name) {
+    return { values, path: null, status: 'failed', error: 'No pet name was typed for this line', flags }
+  }
+  try {
+    const stored = await storePetPrint(template, clean)
+    return { values, path: stored.path, status: 'ready', flags }
+  } catch (err: any) {
+    req.log?.error({ err, productId }, 'pet-ornament: print files failed at checkout')
+    return { values, path: null, status: 'failed', error: err?.message ?? 'print files failed', flags }
   }
 }
 
@@ -511,7 +551,7 @@ export async function replaceOrderItems(orderId: string, items: any[] | undefine
 // userId (or null) — guest order rows just won't be tied to a user.
 router.post('/checkout-payment-intent', optionalAuth, async (req: Request, res: Response): Promise<any> => {
   try {
-    const { amount, currency, items, shipping, couponCode, userId: bodyUserId, shippingCost, itcCreditAmount, itcCreditUSD, existingPaymentIntentId, existingOrderId, shippingType, rush, shippingQuoteToken, shippingMethod, pickupAppointment, isLocalDelivery, attribution, referralCode } = req.body
+    const { amount, currency, items, shipping, couponCode, userId: bodyUserId, shippingCost, itcCreditAmount, itcCreditUSD, existingPaymentIntentId, existingOrderId, shippingType, rush, shippingQuoteToken, shippingMethod, pickupAppointment, isLocalDelivery, attribution, referralCode, liveOptIn } = req.body
     // Landing UTMs captured client-side (src/utils/utm.ts) before checkout —
     // sanitized/allowlisted so an untrusted body can't inject arbitrary JSONB.
     // null means "nothing known this call", not "clear what's stored".
@@ -591,6 +631,9 @@ router.post('/checkout-payment-intent', optionalAuth, async (req: Request, res: 
         },
         couponCode: couponCode || null,
         userId: trustedUserId,
+        // How a guest is recognised for "one use per customer" / "first order
+        // only" coupons (services/coupon-customer-rules.ts).
+        customerEmail: shipping?.email || null,
         itcCreditRequested: Number(itcCreditAmount) || 0
       })
     } catch (pricingError: any) {
@@ -623,6 +666,14 @@ router.post('/checkout-payment-intent', optionalAuth, async (req: Request, res: 
       taxRate: pricing.taxRate,
       total: serverAmountCents / 100
     }
+    // A code the server refuses (already used, first order only, expired
+    // since it was applied) used to surface only as an amount mismatch, which
+    // left checkout stuck with no reason shown. Name the refusal so the
+    // client can drop the code, tell the shopper, and retry at full price.
+    if (couponCode && pricing.couponError) {
+      return res.status(400).json({ error: pricing.couponError, couponError: pricing.couponError, pricing: pricingResponse })
+    }
+
     const amountCheck = evaluateCheckoutAmount(Number(amount), serverAmountCents)
     if (!amountCheck.ok) {
       req.log?.warn({ clientAmount: amount, serverAmount: serverAmountCents }, 'Checkout amount mismatch — rejecting (possible tampering or stale client estimate)')
@@ -675,7 +726,8 @@ router.post('/checkout-payment-intent', optionalAuth, async (req: Request, res: 
             freeShippingApplied: pricing.freeShippingApplied
           }),
           // Only set when THIS call carried a store link, like attribution below.
-          ...(storeReferral ? { store_referral: storeReferral } : {})
+          ...(storeReferral ? { store_referral: storeReferral } : {}),
+          ...liveOptInStamp(liveOptIn)
         }
 
         // Update the existing order
@@ -792,7 +844,8 @@ router.post('/checkout-payment-intent', optionalAuth, async (req: Request, res: 
             rushFeeCents: pricing.rushFeeCents,
             freeShippingApplied: pricing.freeShippingApplied
           }),
-          ...(storeReferral ? { store_referral: storeReferral } : {})
+          ...(storeReferral ? { store_referral: storeReferral } : {}),
+          ...liveOptInStamp(liveOptIn)
         }
       })
       .select()
@@ -1793,30 +1846,28 @@ async function handlePaymentFailure(paymentIntent: Stripe.PaymentIntent, req: Re
 // FOUNDER INVOICE HANDLERS (ported from routes/webhooks.ts)
 // ===============================
 
-// Handle invoice.paid — credit the founder's ITC wallet with their earnings
+// Handle invoice.paid — mark the row paid, tell the team, and credit the founder's
+// ITC wallet when the invoice has one. An admin invoice has a blank founder_id:
+// every invoice from the admin Create Invoice modal does, and it still gets paid.
 async function handleInvoicePaid(stripeInvoice: Stripe.Invoice, req: Request) {
   const founderId = stripeInvoice.metadata?.founder_id
-
-  if (!founderId) {
-    req.log?.info({ invoiceId: stripeInvoice.id }, '[Invoice Webhook] Not a founder invoice, skipping')
-    return
-  }
 
   const { claimOnce } = await import('../lib/webhook-helpers.js')
 
   // Idempotency claim — same atomic pattern as the checkout-order guard in
   // handleCheckoutOrderPayment above: flip status to 'paid' only if it isn't
   // already, so a redelivered invoice.paid can't credit founder earnings twice.
-  const claim = await claimOnce<{ id: string; founder_earnings_cents: number; subtotal_cents: number }>(
+  const stripePaidAt = stripeInvoice.status_transitions?.paid_at
+  const claim = await claimOnce<PaidInvoiceRow & { id: string; founder_earnings_cents: number; subtotal_cents: number }>(
     supabase
       .from('founder_invoices')
       .update({
         status: 'paid',
-        paid_at: new Date().toISOString()
+        paid_at: stripePaidAt ? new Date(stripePaidAt * 1000).toISOString() : new Date().toISOString()
       })
       .eq('stripe_invoice_id', stripeInvoice.id)
       .neq('status', 'paid')
-      .select('id, founder_earnings_cents, subtotal_cents')
+      .select('id, founder_earnings_cents, subtotal_cents, client_name, client_email, line_items, memo')
   )
 
   if (claim.error) {
@@ -1824,10 +1875,18 @@ async function handleInvoicePaid(stripeInvoice: Stripe.Invoice, req: Request) {
     throw new Error('Failed to update invoice status')
   }
   if (!claim.claimed || !claim.row) {
-    req.log?.info({ invoiceId: stripeInvoice.id }, '[Invoice Webhook] Invoice already paid — duplicate webhook delivery, skipping')
+    req.log?.info({ invoiceId: stripeInvoice.id }, '[Invoice Webhook] No unpaid row for this invoice — duplicate delivery or not ours, skipping')
     return
   }
   const invoice = claim.row
+
+  // Behind the claim, so a redelivery can't alert twice. Swallows its own failures.
+  await notifyInvoicePaid(invoice, stripeInvoice, req.log as any)
+
+  if (!founderId) {
+    req.log?.info({ invoiceId: invoice.id }, '[Invoice Webhook] Admin invoice paid')
+    return
+  }
 
   const founderEarningsCents = invoice.founder_earnings_cents
   const founderEarningsUSD = founderEarningsCents / 100
@@ -1892,20 +1951,14 @@ async function handleInvoicePaid(stripeInvoice: Stripe.Invoice, req: Request) {
 
 // Handle invoice.payment_failed — mark the invoice overdue (Stripe will retry)
 async function handleInvoicePaymentFailed(stripeInvoice: Stripe.Invoice, req: Request) {
-  const founderId = stripeInvoice.metadata?.founder_id
-
-  if (!founderId) {
-    req.log?.info({ invoiceId: stripeInvoice.id }, '[Invoice Webhook] Not a founder invoice, skipping')
-    return
-  }
-
-  // No wallet mutation here, so no strict claim is needed — just guard
-  // against downgrading an invoice Stripe has already reported as paid.
+  // No wallet mutation here, so no strict claim is needed — just guard against
+  // downgrading an invoice Stripe has reported as paid, or reopening a voided one.
   const { error } = await supabase
     .from('founder_invoices')
     .update({ status: 'overdue' })
     .eq('stripe_invoice_id', stripeInvoice.id)
     .neq('status', 'paid')
+    .neq('status', 'void')
 
   if (error) {
     req.log?.error({ err: error, invoiceId: stripeInvoice.id }, '[Invoice Webhook] Failed to update invoice status')

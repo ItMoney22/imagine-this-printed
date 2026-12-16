@@ -440,14 +440,19 @@ export async function getPrediction(predictionId: string) {
  * account has ZERO credits (every `size:auto` call 402s), and the platform
  * already pays for Replicate. Mirrors the Imagination Station fix.
  */
-export async function removeBackgroundSync(imageUrl: string): Promise<string> {
+export async function removeBackgroundSync(
+  imageUrl: string,
+  opts: { onPrediction?: (prediction: any) => void } = {}
+): Promise<string> {
   console.log('[replicate] 🎨 Removing background (851-labs, sync):', imageUrl.substring(0, 80))
   const output = await withCreditCheck(() => replicate.run(
     // Pinned version — the version-less `owner/name` form hits Replicate's
     // official-models endpoint (/models/.../predictions) and 404s for this
     // community model. Pinning the version routes through /predictions, which works.
     '851-labs/background-remover:a029dff38972b5fda4ec5d75d7d1cd25aeff621d2cf4946a41055d7db66b80bc' as `${string}/${string}:${string}`,
-    { input: { image: imageUrl, format: 'png', background_type: 'rgba' } }
+    { input: { image: imageUrl, format: 'png', background_type: 'rgba' } },
+    // Every state of the prediction, the finished one last: background-removal.ts books its GPU seconds (task 59895fbb).
+    opts.onPrediction
   ))
   const extractUrl = (item: any): string => {
     if (!item) return ''

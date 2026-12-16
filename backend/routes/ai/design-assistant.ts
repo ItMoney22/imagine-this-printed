@@ -1,8 +1,10 @@
 import { Router, Request, Response } from 'express'
 import OpenAI from 'openai'
 import { requireAuth } from '../../middleware/supabaseAuth.js'
+import { scrubEngineErrors } from '../../middleware/engine-error-scrub.js'
 
 const router = Router()
+router.use(scrubEngineErrors)
 
 // Model + client (migrated 2026-07-26, Watchtower 562ead65).
 //

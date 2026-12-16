@@ -20,11 +20,20 @@ import {
   ITC_TO_USD as CONNECT_ITC_TO_USD
 } from '../services/stripe-connect.js'
 import { ITC_TO_USD_RATE } from '../config/itc-pricing.js'
+import { checkCashable } from '../services/itc-earned.js'
 import { validateCouponForOrder, recordCouponUsage } from './coupons.js'
 import { sanitizeAttribution, DIRECT_ATTRIBUTION } from '../services/order-attribution.js'
 import { isStoreReferralCode } from '../services/store-referral.js'
+import { liveOptInStamp } from '../services/print-live.js'
+import { BALANCE_MOVED_MESSAGE, takeFromWallet, takeForStoreCredit, refuseCharge, type WalletTake } from '../services/itc-wallet.js'
 
 const router = Router()
+
+// The (type, reference) shape POST /deduct-itc writes on every feature debit.
+// POST /refund-itc will only ever pay back a row of exactly this shape — see the
+// security note on that route — so the two must be changed together.
+const FEATURE_DEBIT_TYPE = 'usage'
+const FEATURE_DEBIT_REFERENCE = 'feature_usage'
 
 // Per-IP rate limit for the public referral-code validate endpoint. The
 // endpoint is intentionally pre-auth (signup flow validates a code before
@@ -394,6 +403,12 @@ router.post('/payout-request', requireAuth, async (req: Request, res: Response):
       })
     }
 
+    // Only earned ITC can be cashed out; bought ITC is spend-only (money audit 2026-11-27).
+    const earned = await checkCashable(userId, wallet.itc_balance, amount_itc)
+    if (!earned.ok) {
+      return res.status(400).json({ error: earned.error, code: 'itc_not_earned', cashable: earned.cashable })
+    }
+
     // Check for pending requests (prevent spam)
     const { data: pendingRequests } = await supabase
       .from('payout_requests')
@@ -412,17 +427,18 @@ router.post('/payout-request', requireAuth, async (req: Request, res: Response):
     const feeUsd = grossUsd * (PAYOUT_FEE_PERCENT / 100)
     const netUsd = grossUsd - feeUsd
 
-    // Deduct ITC from wallet
-    const newBalance = wallet.itc_balance - amount_itc
-    const { error: deductError } = await supabase
-      .from('user_wallets')
-      .update({ itc_balance: newBalance })
-      .eq('user_id', userId)
-
-    if (deductError) {
-      console.error('[wallet/payout-request] Deduct error:', deductError)
-      return res.status(500).json({ error: 'Failed to deduct ITC' })
+    // Deduct ITC from wallet. One try: the pending-request guard above has run, and a retry would
+    // file a second payout from a double click. The 409 sends the customer back through that guard.
+    const site = 'wallet/payout-request'
+    const take = await takeFromWallet(supabase, userId, wallet.itc_balance, amount_itc, { site, attempts: 1 })
+    if (take.outcome !== 'taken') {
+      return refuseCharge(res, take, {
+        site,
+        short: (current) => ({ status: 400, body: { error: 'Insufficient ITC balance', required: amount_itc, current } }),
+        failed: { error: 'Failed to deduct ITC' },
+      })
     }
+    const newBalance = take.balanceAfter
 
     // Log the transaction (itc_transactions live schema: type/amount/balance_after/reference/metadata)
     const { error: payoutLedgerError } = await supabase.from('itc_transactions').insert({
@@ -574,13 +590,13 @@ router.delete('/payout-request/:id', requireAuth, async (req: Request, res: Resp
 router.post('/itc-to-credit', requireAuth, async (req: Request, res: Response): Promise<any> => {
   try {
     const userId = req.user?.sub
-    const { amount_itc } = req.body
+    const amount_itc = Number(req.body.amount_itc)
 
     if (!userId) {
       return res.status(401).json({ error: 'Unauthorized' })
     }
 
-    if (!amount_itc || amount_itc <= 0) {
+    if (!Number.isFinite(amount_itc) || amount_itc <= 0) {
       return res.status(400).json({ error: 'Invalid amount' })
     }
 
@@ -603,24 +619,28 @@ router.post('/itc-to-credit', requireAuth, async (req: Request, res: Response): 
       })
     }
 
+    // Only earned ITC becomes store credit; bought ITC is spend-only (money audit 2026-11-27).
+    const earned = await checkCashable(userId, wallet.itc_balance, amount_itc)
+    if (!earned.ok) {
+      return res.status(400).json({ error: earned.error, code: 'itc_not_earned', cashable: earned.cashable })
+    }
+
     // Convert ITC to USD store credit (1 ITC = $0.01)
     const creditAmount = amount_itc * ITC_TO_USD
-    const newItcBalance = wallet.itc_balance - amount_itc
-    const newUsdBalance = (wallet.usd_balance || 0) + creditAmount
 
-    // Update wallet
-    const { error: updateError } = await supabase
-      .from('user_wallets')
-      .update({
-        itc_balance: newItcBalance,
-        usd_balance: newUsdBalance
+    // Update wallet. One try: the earned-only check above has run, and a retry would walk past it, so a
+    // double click could turn bought ITC into store credit. The 409 sends the next click back through it.
+    const site = 'wallet/itc-to-credit'
+    const take = await takeForStoreCredit(supabase, userId, wallet, amount_itc, creditAmount, { site, attempts: 1 })
+    if (take.outcome !== 'taken') {
+      return refuseCharge(res, take, {
+        site,
+        short: (current) => ({ status: 400, body: { error: 'Insufficient ITC balance', required: amount_itc, current } }),
+        failed: { error: 'Failed to convert ITC' },
       })
-      .eq('user_id', userId)
-
-    if (updateError) {
-      console.error('[wallet/itc-to-credit] Update error:', updateError)
-      return res.status(500).json({ error: 'Failed to convert ITC' })
     }
+    const newItcBalance = take.balanceAfter
+    const newUsdBalance = take.usdAfter
 
     // Log the transaction (itc_transactions live schema: type/amount/balance_after/reference/metadata)
     const { error: convLedgerError } = await supabase.from('itc_transactions').insert({
@@ -695,6 +715,7 @@ router.post('/deduct-itc', requireAuth, async (req: Request, res: Response): Pro
 
     let newBalance: number | null = null
     let usedFallback = false
+    const site = 'wallet/deduct-itc'
 
     if (rpcError) {
       // PGRST202 = function not in schema cache (migration not yet applied)
@@ -703,11 +724,11 @@ router.post('/deduct-itc', requireAuth, async (req: Request, res: Response): Pro
         console.error('[wallet/deduct-itc] RPC error:', rpcError)
         return res.status(500).json({ error: rpcError.message })
       }
-      console.warn('[wallet/deduct-itc] decrement_itc RPC not yet installed — falling back to legacy read-then-write (TOCTOU window present until migration is applied)')
+      console.warn('[wallet/deduct-itc] decrement_itc RPC not yet installed — falling back to the locked read-then-write')
       usedFallback = true
 
-      // Legacy path. Same code as before; race window narrowed only by Postgres
-      // row-level write contention. Apply the migration to close it fully.
+      // Fallback path, and the live one while the RPC is missing from prod. The write only
+      // lands if the balance is still the one read here (services/itc-wallet.ts).
       const { data: wallet, error: walletError } = await supabase
         .from('user_wallets')
         .select('itc_balance')
@@ -723,15 +744,15 @@ router.post('/deduct-itc', requireAuth, async (req: Request, res: Response): Pro
           current: wallet.itc_balance,
         })
       }
-      newBalance = wallet.itc_balance - amount
-      const { error: updateError } = await supabase
-        .from('user_wallets')
-        .update({ itc_balance: newBalance })
-        .eq('user_id', userId)
-      if (updateError) {
-        console.error('[wallet/deduct-itc] Update error:', updateError)
-        return res.status(500).json({ error: 'Failed to deduct ITC' })
+      const take = await takeFromWallet(supabase, userId, wallet.itc_balance, amount, { site })
+      if (take.outcome !== 'taken') {
+        return refuseCharge(res, take, {
+          site,
+          short: (current) => ({ status: 400, body: { error: 'Insufficient ITC balance', required: amount, current } }),
+          failed: { error: 'Failed to deduct ITC' },
+        })
       }
+      newBalance = take.balanceAfter
     } else {
       // RPC returns NULL when the wallet is missing OR the balance was
       // insufficient. Distinguish so the user gets the right error.
@@ -754,14 +775,24 @@ router.post('/deduct-itc', requireAuth, async (req: Request, res: Response): Pro
     }
 
     // Log the transaction (itc_transactions live schema: type/amount/balance_after/reference/metadata)
-    const { error: deductLedgerError } = await supabase.from('itc_transactions').insert({
-      user_id: userId,
-      type: 'usage',
-      amount: -amount,
-      balance_after: newBalance,
-      reference: 'feature_usage',
-      metadata: { description: reason },
-    })
+    //
+    // The row's id is returned to the caller as `transaction_id`. That id is the
+    // receipt a later POST /refund-itc has to present: without it a refund has
+    // nothing to prove it is compensating a real debit, which is exactly how the
+    // self-mint hole worked. Keep the (type='usage', reference='feature_usage')
+    // shape in step with refund_itc_for_debit()'s refundability test.
+    const { data: deductLedgerRow, error: deductLedgerError } = await supabase
+      .from('itc_transactions')
+      .insert({
+        user_id: userId,
+        type: 'usage',
+        amount: -amount,
+        balance_after: newBalance,
+        reference: FEATURE_DEBIT_REFERENCE,
+        metadata: { description: reason },
+      })
+      .select('id')
+      .single()
     if (deductLedgerError) console.error('[wallet/deduct-itc] ledger insert failed:', deductLedgerError.message)
 
     console.log('[wallet/deduct-itc] ✅ ITC deducted', usedFallback ? '(legacy fallback)' : '(atomic RPC)', '— user:', userId, 'amount:', amount, 'new balance:', newBalance)
@@ -771,6 +802,9 @@ router.post('/deduct-itc', requireAuth, async (req: Request, res: Response): Pro
       message: `Deducted ${amount} ITC`,
       deducted: amount,
       new_balance: newBalance,
+      // null only when the ledger insert failed — in that case the debit is
+      // unprovable and therefore unrefundable, which is the safe direction.
+      transaction_id: deductLedgerRow?.id ?? null,
       reason,
     })
   } catch (error: any) {
@@ -781,26 +815,235 @@ router.post('/deduct-itc', requireAuth, async (req: Request, res: Response): Pro
 
 /**
  * POST /api/wallet/refund-itc
- * Credit ITC back to the authenticated user's wallet. Used by client flows
- * where ITC was deducted up-front but the paid action then failed (e.g. the
- * Replicate mockup endpoint errored after we already debited the user). The
- * refund only ever lands in `req.user.sub`'s own wallet so there's no transfer-
- * to-other-user vector here. Logged as a 'refund' row in itc_transactions.
+ *
+ * Credit ITC back to the authenticated user's wallet after a paid action failed
+ * (e.g. the mockup endpoint errored after /deduct-itc already debited them).
+ *
+ * SECURITY — this route used to be a mint. It ran on the service-role client,
+ * so the wallet RLS lockdown never applied to it, and it credited whatever
+ * `amount` the body carried without checking that anything had been debited.
+ * Any logged-in user could POST themselves unlimited ITC and cash it out
+ * through Stripe Connect. Watchtower task b66fb61f.
+ *
+ * Every refund is now bound to a specific prior debit row in itc_transactions:
+ *   * the debit must exist and belong to the authenticated user;
+ *   * it must be a feature-usage debit written by /deduct-itc — order payments,
+ *     conversions, cashouts and admin adjustments are NOT refundable here, or a
+ *     user could reclaim the ITC they paid with and keep the goods;
+ *   * it must not already have a refund row pointing at it;
+ *   * the credit is capped at the original debit amount.
+ * The pairing is recorded as metadata.refunded_transaction_id on the refund row
+ * and enforced by a unique index — see
+ * supabase/migrations/20261013120000_itc_refund_guard.sql.
  */
+
+/**
+ * How far back the legacy matcher will look for a debit when the caller does
+ * not send `debit_transaction_id`. Vercel and Render deploy independently, so
+ * a browser still running the old bundle will POST without the id for a while
+ * after this ships; rather than break their refund we match the debit for them.
+ * The match is still a real, unrefunded, amount-capped debit of this user's —
+ * it cannot mint, it just guesses which receipt they meant.
+ */
+const LEGACY_REFUND_MATCH_WINDOW_MS = 60 * 60 * 1000
+
+type DebitRow = { id: string; amount: number; created_at?: string }
+
+/**
+ * True when a refund row already points at this debit. Tries the jsonb filter
+ * first and falls back to scanning the user's refund rows, so a PostgREST that
+ * chokes on the `->>` selector degrades into a slower check rather than into a
+ * missing one.
+ */
+async function debitAlreadyRefunded(userId: string, debitId: string): Promise<boolean> {
+  const { data, error } = await supabase
+    .from('itc_transactions')
+    .select('id')
+    .eq('type', 'refund')
+    .eq('metadata->>refunded_transaction_id', debitId)
+    .limit(1)
+
+  if (!error) return (data?.length ?? 0) > 0
+
+  console.warn('[wallet/refund-itc] jsonb refund lookup failed, scanning instead:', error.message)
+  const { data: rows, error: scanError } = await supabase
+    .from('itc_transactions')
+    .select('metadata')
+    .eq('user_id', userId)
+    .eq('type', 'refund')
+    .order('created_at', { ascending: false })
+    .limit(1000)
+  if (scanError) throw new Error(`refund lookup failed: ${scanError.message}`)
+  return (rows ?? []).some((r: any) => r?.metadata?.refunded_transaction_id === debitId)
+}
+
+/** Newest unrefunded feature debit that can cover `amount`, or null. */
+async function findLegacyRefundableDebit(userId: string, amount: number): Promise<DebitRow | null> {
+  const since = new Date(Date.now() - LEGACY_REFUND_MATCH_WINDOW_MS).toISOString()
+
+  const { data: debits, error } = await supabase
+    .from('itc_transactions')
+    .select('id, amount, created_at')
+    .eq('user_id', userId)
+    .eq('type', FEATURE_DEBIT_TYPE)
+    .eq('reference', FEATURE_DEBIT_REFERENCE)
+    .gte('created_at', since)
+    .order('created_at', { ascending: false })
+    .limit(25)
+  if (error) throw new Error(`debit lookup failed: ${error.message}`)
+
+  for (const debit of debits ?? []) {
+    if (Math.abs(Number(debit.amount)) < amount) continue
+    if (await debitAlreadyRefunded(userId, debit.id)) continue
+    return debit as DebitRow
+  }
+  return null
+}
+
 router.post('/refund-itc', requireAuth, async (req: Request, res: Response): Promise<any> => {
   try {
     const userId = req.user?.sub
-    const { amount, reason, reference_type, reference_id } = req.body
+    const { amount, reason, reference_type, reference_id, debit_transaction_id } = req.body
 
     if (!userId) {
       return res.status(401).json({ error: 'Unauthorized' })
     }
-    if (!amount || amount <= 0) {
+
+    const refundAmount = Number(amount)
+    if (!Number.isFinite(refundAmount) || refundAmount <= 0) {
       return res.status(400).json({ error: 'Invalid amount - must be positive' })
     }
-    if (!reason) {
+    if (!reason || typeof reason !== 'string') {
       return res.status(400).json({ error: 'Reason is required for refund' })
     }
+    if (debit_transaction_id !== undefined && typeof debit_transaction_id !== 'string') {
+      return res.status(400).json({ error: 'debit_transaction_id must be a string' })
+    }
+
+    // ---- 1. Resolve the debit this refund claims to compensate --------------
+    let debit: DebitRow | null = null
+
+    if (debit_transaction_id) {
+      const { data, error } = await supabase
+        .from('itc_transactions')
+        .select('id, user_id, type, amount, reference, created_at')
+        .eq('id', debit_transaction_id)
+        .maybeSingle()
+
+      if (error) {
+        console.error('[wallet/refund-itc] debit lookup error:', error)
+        return res.status(500).json({ error: 'Failed to verify refund' })
+      }
+
+      // Ownership, shape and sign are all checked here so a spoofed id — another
+      // user's debit, a credit row, an order payment — never reaches the wallet.
+      // Same 422 for every miss: probing must not reveal which part failed.
+      const owned = data && data.user_id === userId
+      const refundable =
+        owned &&
+        Number(data.amount) < 0 &&
+        data.type === FEATURE_DEBIT_TYPE &&
+        data.reference === FEATURE_DEBIT_REFERENCE
+
+      if (!refundable) {
+        console.warn('[wallet/refund-itc] rejected — no refundable debit for id', debit_transaction_id, 'user', userId)
+        return res.status(422).json({
+          error: 'No refundable ITC debit matches this request',
+          code: 'debit_not_found',
+        })
+      }
+      debit = { id: data.id, amount: Number(data.amount), created_at: data.created_at }
+    } else {
+      debit = await findLegacyRefundableDebit(userId, refundAmount)
+      if (!debit) {
+        console.warn('[wallet/refund-itc] rejected — no unrefunded feature debit for user', userId, 'amount', refundAmount)
+        return res.status(422).json({
+          error: 'No refundable ITC debit matches this request',
+          code: 'debit_not_found',
+        })
+      }
+    }
+
+    const debitAmount = Math.abs(Number(debit.amount))
+    if (refundAmount > debitAmount) {
+      return res.status(422).json({
+        error: 'Refund exceeds the original debit',
+        code: 'amount_exceeds_debit',
+        debit_amount: debitAmount,
+      })
+    }
+
+    if (await debitAlreadyRefunded(userId, debit.id)) {
+      console.warn('[wallet/refund-itc] rejected — debit', debit.id, 'already refunded')
+      return res.status(409).json({
+        error: 'This ITC debit has already been refunded',
+        code: 'already_refunded',
+      })
+    }
+
+    // ---- 2. Credit, atomically where the RPC is installed -------------------
+    const description = String(reason).slice(0, 300)
+    const referenceLabel = typeof reference_type === 'string' && reference_type ? reference_type : 'feature_refund'
+
+    const { data: rpcResult, error: rpcError } = await supabase.rpc('refund_itc_for_debit', {
+      p_user_id: userId,
+      p_debit_id: debit.id,
+      p_amount: refundAmount,
+      p_reference: referenceLabel,
+      p_description: description,
+      p_reference_id: reference_id ? String(reference_id).slice(0, 200) : null,
+    })
+
+    const rpcMissing =
+      !!rpcError &&
+      (rpcError.code === 'PGRST202' || /function .*refund_itc_for_debit.* does not exist/i.test(rpcError.message ?? ''))
+
+    if (rpcError && !rpcMissing) {
+      // A unique-violation here means a concurrent request won the race.
+      if (rpcError.code === '23505') {
+        return res.status(409).json({
+          error: 'This ITC debit has already been refunded',
+          code: 'already_refunded',
+        })
+      }
+      console.error('[wallet/refund-itc] RPC error:', rpcError)
+      return res.status(500).json({ error: 'Failed to refund ITC' })
+    }
+
+    if (!rpcMissing) {
+      const verdict = (rpcResult ?? {}) as Record<string, any>
+      if (!verdict.ok) {
+        const status =
+          verdict.code === 'already_refunded' ? 409 :
+          verdict.code === 'wallet_not_found' ? 404 :
+          verdict.code === 'invalid_amount' ? 400 : 422
+        console.warn('[wallet/refund-itc] rejected by guard:', verdict.code, 'user', userId, 'debit', debit.id)
+        return res.status(status).json({
+          error: verdict.code === 'wallet_not_found'
+            ? 'Wallet not found'
+            : 'Refund rejected',
+          code: verdict.code ?? 'refund_rejected',
+        })
+      }
+
+      console.log('[wallet/refund-itc] ✅ ITC refunded (atomic RPC):', {
+        userId, amount: refundAmount, debitId: debit.id, newBalance: verdict.new_balance,
+      })
+      return res.json({
+        ok: true,
+        refunded: refundAmount,
+        new_balance: Number(verdict.new_balance),
+        debit_transaction_id: debit.id,
+        reason,
+      })
+    }
+
+    // ---- 3. Legacy path: RPC not installed yet ------------------------------
+    // Still safe — every check above already ran against the ledger. What this
+    // path loses is atomicity: two simultaneous refunds of the same debit could
+    // both pass the read check. Applying the migration closes that window (and
+    // its unique index rejects the second insert outright).
+    console.warn('[wallet/refund-itc] refund_itc_for_debit RPC not yet installed — falling back to read-then-write')
 
     const { data: wallet, error: walletError } = await supabase
       .from('user_wallets')
@@ -812,7 +1055,7 @@ router.post('/refund-itc', requireAuth, async (req: Request, res: Response): Pro
       return res.status(404).json({ error: 'Wallet not found' })
     }
 
-    const newBalance = (wallet.itc_balance || 0) + amount
+    const newBalance = (Number(wallet.itc_balance) || 0) + refundAmount
     const { error: updateError } = await supabase
       .from('user_wallets')
       .update({ itc_balance: newBalance })
@@ -823,23 +1066,31 @@ router.post('/refund-itc', requireAuth, async (req: Request, res: Response): Pro
       return res.status(500).json({ error: 'Failed to refund ITC' })
     }
 
-    // itc_transactions live schema: type/amount/balance_after/reference/metadata
+    // itc_transactions live schema: type/amount/balance_after/reference/metadata.
+    // refunded_transaction_id is what makes this refund un-repeatable.
     const { error: refundLedgerError } = await supabase.from('itc_transactions').insert({
       user_id: userId,
       type: 'refund',
-      amount,
+      amount: refundAmount,
       balance_after: newBalance,
-      reference: reference_type || 'feature_refund',
-      metadata: { reference_id: reference_id || null, description: reason },
+      reference: referenceLabel,
+      metadata: {
+        refunded_transaction_id: debit.id,
+        reference_id: reference_id || null,
+        description,
+      },
     })
     if (refundLedgerError) console.error('[wallet/refund-itc] ledger insert failed:', refundLedgerError.message)
 
-    console.log('[wallet/refund-itc] ✅ ITC refunded:', { userId, amount, reason, newBalance })
+    console.log('[wallet/refund-itc] ✅ ITC refunded (legacy fallback):', {
+      userId, amount: refundAmount, debitId: debit.id, newBalance,
+    })
 
     return res.json({
       ok: true,
-      refunded: amount,
+      refunded: refundAmount,
       new_balance: newBalance,
+      debit_transaction_id: debit.id,
       reason,
     })
   } catch (error: any) {
@@ -847,6 +1098,24 @@ router.post('/refund-itc', requireAuth, async (req: Request, res: Response): Pro
     return res.status(500).json({ error: error.message })
   }
 })
+
+/**
+ * Take back an order whose ITC charge was refused. It was written as paid, so if the delete fails it
+ * must at least stop saying so, or it ships for nothing.
+ */
+async function rollBackUnpaidOrder(orderId: string, orderNumber: string): Promise<void> {
+  const { error: deleteError } = await supabase.from('orders').delete().eq('id', orderId)
+  if (!deleteError) return
+
+  console.error('[wallet/process-full-itc-payment] ⚠️ Refused order would not delete:', orderNumber, deleteError.message)
+  const { error: cancelError } = await supabase
+    .from('orders')
+    .update({ status: 'cancelled', payment_status: 'failed' })
+    .eq('id', orderId)
+  if (cancelError) {
+    console.error('[wallet/process-full-itc-payment] ⚠️ UNPAID ORDER STILL MARKED PAID:', orderNumber, cancelError.message)
+  }
+}
 
 /**
  * POST /api/wallet/process-full-itc-payment
@@ -869,7 +1138,8 @@ router.post('/process-full-itc-payment', requireAuth, async (req: Request, res: 
       shippingMethod,
       shippingType,
       pickupAppointment,
-      attribution
+      attribution,
+      liveOptIn
     } = req.body
     const sanitizedAttribution = sanitizeAttribution(attribution)
 
@@ -913,9 +1183,6 @@ router.post('/process-full-itc-payment', requireAuth, async (req: Request, res: 
       })
     }
 
-    // Calculate new balance
-    const newBalance = currentBalance - itcAmount
-
     // Generate order number
     const orderNumber = `ITP-ITC-${Date.now().toString(36).toUpperCase()}`
 
@@ -936,7 +1203,7 @@ router.post('/process-full-itc-payment', requireAuth, async (req: Request, res: 
     let discountAmount = 0
     let validatedCouponId: string | null = null
     if (couponCode) {
-      const couponValidation = await validateCouponForOrder({ code: couponCode, userId, orderTotal: subtotal })
+      const couponValidation = await validateCouponForOrder({ code: couponCode, userId, email: shipping?.email || userEmail, orderTotal: subtotal })
       if (!couponValidation.valid) {
         return res.status(400).json({ error: couponValidation.error || 'Invalid coupon code' })
       }
@@ -999,7 +1266,8 @@ router.post('/process-full-itc-payment', requireAuth, async (req: Request, res: 
           shipping_method: shippingMethod,
           shipping_type: shippingType,
           pickup_appointment: pickupAppointment,
-          coupon_code: couponCode || null
+          coupon_code: couponCode || null,
+          ...liveOptInStamp(liveOptIn)
         }
       })
       .select()
@@ -1010,18 +1278,24 @@ router.post('/process-full-itc-payment', requireAuth, async (req: Request, res: 
       return res.status(500).json({ error: 'Failed to create order' })
     }
 
-    // Deduct ITC from wallet
-    const { error: updateError } = await supabase
-      .from('user_wallets')
-      .update({ itc_balance: newBalance })
-      .eq('user_id', userId)
-
-    if (updateError) {
-      console.error('[wallet/process-full-itc-payment] Wallet update error:', updateError)
-      // Rollback order if wallet update fails
-      await supabase.from('orders').delete().eq('id', order.id)
-      return res.status(500).json({ error: 'Failed to process payment' })
+    // Deduct ITC from wallet. The order above already says paid, so anything but a taken charge
+    // has to take that order back, a throw included.
+    const site = 'wallet/process-full-itc-payment'
+    let take: WalletTake
+    try {
+      take = await takeFromWallet(supabase, userId, wallet.itc_balance, itcAmount, { site })
+    } catch (chargeError: any) {
+      take = { outcome: 'failed', reason: chargeError.message }
     }
+    if (take.outcome !== 'taken') {
+      await rollBackUnpaidOrder(order.id, orderNumber)
+      return refuseCharge(res, take, {
+        site,
+        short: (current) => ({ status: 400, body: { error: 'Insufficient ITC balance', required: itcAmount, available: current } }),
+        failed: { error: 'Failed to process payment' },
+      })
+    }
+    const newBalance = take.balanceAfter
 
     // Log the ITC transaction (live schema: type/amount/reference/balance_after/metadata —
     // the old reference_type/reference_id/description columns don't exist, so this
@@ -1262,9 +1536,9 @@ router.post('/connect/cashout', requireAuth, async (req: Request, res: Response)
       return res.status(401).json({ error: 'Unauthorized' })
     }
 
-    const { amountItc } = req.body
+    const amountItc = Number(req.body.amountItc)
 
-    if (!amountItc || amountItc < MINIMUM_CASHOUT_ITC) {
+    if (!Number.isFinite(amountItc) || amountItc < MINIMUM_CASHOUT_ITC) {
       return res.status(400).json({
         error: `Minimum cashout is ${MINIMUM_CASHOUT_ITC} ITC ($${MINIMUM_CASHOUT_ITC * CONNECT_ITC_TO_USD})`,
         minimum: MINIMUM_CASHOUT_ITC
@@ -1288,7 +1562,7 @@ router.post('/connect/cashout', requireAuth, async (req: Request, res: Response)
     const result = await processInstantPayout(userId, amountItc)
 
     if (!result.success) {
-      return res.status(400).json({ error: result.error })
+      return res.status(result.error === BALANCE_MOVED_MESSAGE ? 409 : 400).json({ error: result.error })
     }
 
     console.log('[wallet/connect/cashout] ✅ Cashout processed:', result.payoutId)

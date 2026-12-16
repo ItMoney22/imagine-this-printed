@@ -9,6 +9,7 @@ import type {
   SimpleWordPhraseResponse,
 } from '../types'
 import type { MetalArtSizeKey } from '../../backend/shared/metal-art'
+import { withQuery } from './query-string'
 
 export const API_BASE = import.meta.env.VITE_API_BASE || import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:4000' : '')
 
@@ -35,14 +36,8 @@ const api = {
     const { data } = await supabase.auth.getSession()
     const token = data.session?.access_token
 
-    let fullUrl = `${API_BASE}${url}`
-    if (config?.params) {
-      const params = new URLSearchParams()
-      Object.entries(config.params).forEach(([key, value]) => {
-        params.append(key, String(value))
-      })
-      fullUrl += `?${params.toString()}`
-    }
+    // Undefined/null params are left out, never sent as the string "undefined" (see withQuery).
+    const fullUrl = withQuery(`${API_BASE}${url}`, config?.params)
 
     const response = await fetch(fullUrl, {
       method: 'GET',
@@ -133,6 +128,15 @@ const api = {
 }
 
 export default api
+
+/**
+ * The line to show for a failed call on this client. It throws a plain Error holding the
+ * server's text, so there is no axios-style err.response to read here. A TypeError is the
+ * browser's own (fetch could not connect) and not worth showing a customer.
+ */
+export function failureLine(err: unknown, fallback = 'Please try again.'): string {
+  return err instanceof Error && !(err instanceof TypeError) && err.message ? err.message : fallback
+}
 
 // AI Product Builder endpoints
 export const aiProducts = {
@@ -1893,6 +1897,9 @@ export interface FlareRunParams {
   size?: 'standard' | 'large'
   variations?: number
   transparent?: boolean
+  /** op 'sticker' (Sticker Pack): the kind, and which copy of that kind in the pack. */
+  stickerStyle?: string
+  variant?: number
 }
 
 /** Read-back spelling check (backend/services/lettering-check.ts); null = checker could not run. */
@@ -1920,6 +1927,9 @@ export const flareApi = {
 
 export const teamStudioApi = {
   getTemplate: (productId: string) => apiFetch(`/api/team-plate/${productId}/template`),
+  /** Fresh links to a product's press files. Admin only. */
+  printArtwork: (productId: string): Promise<{ front_image: string | null; back_image: string | null }> =>
+    apiFetch(`/api/team-plate/${productId}/print-artwork`),
   setSource: (productId: string, sourceUrl: string, canvasWidth?: number) =>
     apiFetch(`/api/team-plate/${productId}/source`, {
       method: 'POST',

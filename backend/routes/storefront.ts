@@ -19,6 +19,8 @@ import {
 } from '../services/print-files.js'
 import { slugify, generateUniqueSlug } from '../utils/slugify.js'
 import { plusSizeUpchargeCents, PLUS_SIZE_UPCHARGE_CENTS } from '../shared/catalog-capability.js'
+import { createPrepaidVendorOrder, readPrepaidVendorOrder, PrepaidOrderError } from '../services/vendor-prepaid-orders.js'
+import { listStorefrontSales } from '../services/storefront-sales.js'
 
 // Headless checkout API for external storefronts (earth019.com). A trusted
 // storefront server POSTs a mixed cart; ITP resolves catalog prices server-side,
@@ -49,7 +51,7 @@ const DEFAULT_CANCEL_URL = process.env.STOREFRONT_CANCEL_URL || 'https://earth01
 // time = retail − cost_price − fee share; see services/creator-margins.ts.)
 const BASE_COST_USD = (() => {
   const v = Number(process.env.STOREFRONT_BASE_COST_USD)
-  return Number.isFinite(v) && v > 0 ? v : 10
+  return Number.isFinite(v) && v > 0 ? v : 12
 })()
 const BACK_PRINT_UPCHARGE_USD = (() => {
   const v = Number(process.env.STOREFRONT_BACK_PRINT_UPCHARGE_USD)
@@ -494,7 +496,7 @@ router.post('/checkout', requireStorefrontSecret, async (req: Request, res: Resp
 //
 // The product is created AS the mapped creator: created_by_user_id=<creator>,
 // is_user_generated=true, status='pending_approval',
-// cost_price=$10 base (+$5 back upcharge; env-tunable). Files land in ITP GCS
+// cost_price=$12 base (+$5 back upcharge; env-tunable). Files land in ITP GCS
 // storage; the product lands in the existing admin approval queue
 // (metadata.user_submitted + status='pending_approval'), and on approval goes
 // live on the creator's scoped /catalog.
@@ -896,6 +898,81 @@ router.get('/products/status', requireStorefrontSecret, async (req: Request, res
   } catch (error: any) {
     req.log?.error({ err: error }, 'storefront: product status report failed')
     return res.status(500).json({ error: 'Failed to load product statuses', message: error.message })
+  }
+})
+
+// POST /api/storefront/orders — an order a vendor site ALREADY took payment for
+// (ZenTress Head Spa, task d2e4d280: its own Stripe platform charged the buyer,
+// ITP's share as the application fee). Lands paid in normal order management
+// with its print files, and a QR stand line queues the Earth builder. ITP
+// re-prices every line and refuses a share that is not its own number
+// (services/vendor-prepaid-orders.ts). Only vendors in STOREFRONT_PREPAID_VENDORS.
+//
+// Body: { externalRef, orderType: 'store' | 'spa', itpShareCents, shippingCents,
+//         payment: { paymentIntentId, chargeId?, account?, livemode, amountCents },
+//         customer: { name, email, shipping },
+//         lines: [{ kind: 'shirt' | 'mug' | 'qr-stand' | 'metal', name?, quantity, size?, color?,
+//                   backPrint?, printLocation?, retailCents?, frontPng?, backPng?, qr?: { link, caption, logoPng? } }] }
+// Reply: { orderId, orderNumber, itpShareCents, duplicate }
+router.post('/orders', requireStorefrontSecret, async (req: Request, res: Response): Promise<any> => {
+  try {
+    const result = await createPrepaidVendorOrder({ vendor: req.storefront?.vendor || '', body: req.body }, req.log)
+    return res.status(result.duplicate ? 200 : 201).json(result)
+  } catch (error: any) {
+    if (error instanceof PrepaidOrderError) {
+      return res.status(error.status).json({ error: error.message, ...(error.detail || {}) })
+    }
+    req.log?.error({ err: error }, 'storefront prepaid order failed')
+    return res.status(500).json({ error: 'Failed to record order' })
+  }
+})
+
+// GET /api/storefront/orders/:externalRef — where ITP has a prepaid order the
+// vendor sent (task cb187ff5), so the vendor's own order row moves on its own.
+// Scoped to the key's vendor: one site can never read another's orders.
+// Reply: { orderId, orderNumber, externalRef, stage, status, trackingNumber,
+//          carrier, trackingUrl, shippedAt, deliveredAt, updatedAt }
+//   stage: received | in_production | shipped | delivered | cancelled | on_hold
+//   trackingUrl is null unless ITP knows the carrier (never a search link).
+router.get('/orders/:externalRef', requireStorefrontSecret, async (req: Request, res: Response): Promise<any> => {
+  try {
+    const order = await readPrepaidVendorOrder(req.storefront?.vendor || '', req.params.externalRef)
+    if (!order) return res.status(404).json({ error: 'Order not found' })
+    return res.json(order)
+  } catch (error: any) {
+    if (error instanceof PrepaidOrderError) return res.status(error.status).json({ error: error.message })
+    req.log?.error({ err: error }, 'storefront prepaid order read failed')
+    return res.status(500).json({ error: 'Failed to read order' })
+  }
+})
+
+// GET /api/storefront/sales?since=<ISO>&limit=<n> — what this creator
+// storefront's products sold (task edf62053). READ ONLY: one line per (order,
+// product) with the storefront's own externalRef, quantity, what the buyer paid,
+// the order's paid state (paid / disputed / refunded / cancelled) and what ITP
+// booked to the creator account. The I AM Network reads it to pay each member
+// their share; ITP's own creator margin booking is unchanged.
+// since defaults to 120 days ago; limit to 1000 (max 2000). Orders whose last
+// change is at or after `since` are listed, so a later refund shows up again.
+// Scoped like /products/status: a creator-mapped key only, its own products.
+router.get('/sales', requireStorefrontSecret, async (req: Request, res: Response): Promise<any> => {
+  try {
+    const creatorUserId = req.storefront?.creatorUserId
+    const vendor = req.storefront?.vendor || 'storefront'
+    if (!creatorUserId) {
+      return res.status(403).json({ error: 'This storefront key has no creator mapping — sales reporting requires a creator-scoped key' })
+    }
+    const rawSince = typeof req.query.since === 'string' ? req.query.since : ''
+    const sinceMs = rawSince ? Date.parse(rawSince) : Date.now() - 120 * 86_400_000
+    if (!Number.isFinite(sinceMs)) return res.status(400).json({ error: 'since must be an ISO date' })
+    const rawLimit = Number(req.query.limit)
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 2000) : 1000
+
+    const sales = await listStorefrontSales({ creatorUserId, vendor, since: new Date(sinceMs).toISOString(), limit: limit + 1 })
+    return res.json({ vendor, since: new Date(sinceMs).toISOString(), sales: sales.slice(0, limit), more: sales.length > limit })
+  } catch (error: any) {
+    req.log?.error({ err: error }, 'storefront: sales report failed')
+    return res.status(500).json({ error: 'Failed to load sales', message: error.message })
   }
 })
 

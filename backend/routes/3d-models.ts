@@ -11,6 +11,9 @@ import { validatePrompt, Style3D, STYLES } from '../services/nano-banana-3d.js'
 import { SIZE_TIERS, PrintSizeTier } from '../services/tripo3d.js'
 import { requireRole } from '../middleware/supabaseAuth.js'
 import { signOwnModelFile, withPreviewLinks } from '../services/model-files.js'
+import { addToWallet, BALANCE_MOVED_MESSAGE, refuseCharge, takeFromWallet } from '../services/itc-wallet.js'
+
+import { FLOOR_ITC, floorCost } from '../config/itc-pricing.js'
 
 const router = Router()
 
@@ -23,7 +26,8 @@ const supabase = createClient(
 const ITC_COSTS = {
   concept: 20,
   angles: 30,
-  convert: 50,
+  // Tripo costs $0.50 a model; the no-loss floor is 89 (money audit 2026-11-27, P5).
+  convert: FLOOR_ITC['3d_convert'],
   download_personal: 200,   // Personal use download
   download_commercial: 500  // Commercial use download
 }
@@ -68,7 +72,7 @@ async function loadPricing(): Promise<void> {
       for (const row of data) {
         if (row.feature_key === '3d_concept') ITC_COSTS.concept = row.current_cost
         if (row.feature_key === '3d_angles') ITC_COSTS.angles = row.current_cost
-        if (row.feature_key === '3d_convert') ITC_COSTS.convert = row.current_cost
+        if (row.feature_key === '3d_convert') ITC_COSTS.convert = floorCost('3d_convert', row.current_cost)
       }
     }
   } catch (e) {
@@ -905,22 +909,54 @@ router.post('/:id/purchase-download', requireAuth, async (req: Request, res: Res
       })
     }
 
-    // Deduct ITC
-    await supabase.rpc('deduct_itc', {
-      p_user_id: user.id,
-      p_amount: cost,
-      p_reason: `3D model ${license_type} download license`
-    })
+    // Deduct ITC. This used to call a deduct_itc function that no migration defines and prod does
+    // not have (404 PGRST202, 2026-11-05) and ignored the error, so every licence was free. One try:
+    // the already-purchased guard above has run, and a retry would charge past it.
+    const site = '3d-models/purchase-download'
+    const take = await takeFromWallet(supabase, user.id, wallet.itc_balance, cost, { site, attempts: 1 })
+    if (take.outcome !== 'taken') {
+      return refuseCharge(res, take, {
+        site,
+        short: (current) => ({ status: 402, body: { error: 'Insufficient ITC balance', required: cost, current } }),
+        failed: { error: 'Failed to purchase download' },
+      })
+    }
 
-    // Update model with purchased license
+    // Update model with purchased license, only if the licences are still the ones that were read.
+    // The guard above is a plain read, so a second buyer can pass it after the first one's charge
+    // lands: on a real Postgres 2 of 20 runs paid twice until this write settled who bought it.
     const newLicenses = [...purchasedLicenses, license_type]
-    await supabase
+    const licenseWrite = supabase
       .from('user_3d_models')
       .update({
         purchased_licenses: newLicenses,
         updated_at: new Date().toISOString()
       })
       .eq('id', id)
+    const { data: licensed, error: licenseError } = await (model.purchased_licenses === null
+      ? licenseWrite.is('purchased_licenses', null)
+      : licenseWrite.eq('purchased_licenses', `{${purchasedLicenses.join(',')}}`)
+    ).select('id')
+
+    if (licenseError) {
+      console.error('[3d-models] License save failed:', licenseError.message)
+      await addToWallet(supabase, user.id, cost, { site })
+      return res.status(500).json({ error: 'Failed to purchase download' })
+    }
+    if (!licensed?.length) {
+      await addToWallet(supabase, user.id, cost, { site })
+      return res.status(409).json({ error: BALANCE_MOVED_MESSAGE })
+    }
+
+    const { error: ledgerError } = await supabase.from('itc_transactions').insert({
+      user_id: user.id,
+      type: 'debit',
+      amount: -cost,
+      balance_after: take.balanceAfter,
+      reference: '3d_model_license',
+      metadata: { source: '3d_model', model_id: id, license_type, description: `3D model ${license_type} download license` }
+    })
+    if (ledgerError) console.error('[3d-models] License ledger insert failed:', ledgerError.message)
 
     console.log('[3d-models] License purchased:', license_type, 'for model:', id, 'cost:', cost, 'ITC')
 

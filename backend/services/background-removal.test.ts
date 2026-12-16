@@ -126,7 +126,7 @@ describe('removeBackgroundToBuffer', () => {
     const out = await removeBackgroundToBuffer('https://example.test/photo.png')
     expect(out.method).toBe('ai-segmentation')
     expect(out.background).toBeNull()
-    expect(removeBackgroundSync).toHaveBeenCalledWith('https://example.test/photo.png')
+    expect(removeBackgroundSync).toHaveBeenCalledWith('https://example.test/photo.png', expect.objectContaining({ onPrediction: expect.any(Function) }))
   })
 
   // The source fetch is retried once before giving up, because falling back

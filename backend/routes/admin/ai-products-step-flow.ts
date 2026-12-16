@@ -12,6 +12,13 @@ import { Router, Request, Response, NextFunction } from 'express'
 import { supabase } from '../../lib/supabase.js'
 import { requireAuth } from '../../middleware/supabaseAuth.js'
 import { extractPathFromSignedUrl, uploadImageFromBuffer } from '../../services/google-cloud-storage.js'
+import {
+  LONG_LINK_TTL_MINUTES,
+  isPrivateRef,
+  linkForStoredFile,
+  privateRefPath,
+  refForStoredLink,
+} from '../../services/private-files.js'
 import { assertOffered, COLORS, GARMENTS, photographableAudiences, sizesForGarment, type ColorId, type GarmentId } from '../../shared/catalog-capability.js'
 import { slugify, generateUniqueSlug } from '../../utils/slugify.js'
 import { nameFromFilename, fileSlugBase, findReslug, type ReslugPlan } from '../../services/step-flow/product-slug.js'
@@ -762,6 +769,14 @@ async function ensureBackArtworkAsset(
   let backAssetId = existingBack?.id as string | undefined
 
   if (!backAssetId) {
+    // The back can be a stored reference (task cca4a8a3). This row is read as a
+    // plain URL, so it gets the long link those readers have always had; the
+    // public cannot read a print-ready/ row.
+    const backUrl = await linkForStoredFile(backImageUrl, { ttlMinutes: LONG_LINK_TTL_MINUTES })
+    if (!backUrl) {
+      log?.error?.({ productId }, '[step-flow] could not open the back artwork')
+      return
+    }
     // measureArtwork lives in the unshipped print-resolution work; until that
     // lands on origin/main the back row goes in unmeasured (same as before).
     const measured = null as { width?: number; height?: number; hasAlpha?: boolean } | null
@@ -773,8 +788,8 @@ async function ensureBackArtworkAsset(
         // product_assets.path is NOT NULL — the front insert above gets this
         // from metadata.gcs_path, which has no back-side equivalent, so derive
         // it from the GCS object path embedded in the signed URL instead.
-        path: extractPathFromSignedUrl(backImageUrl),
-        url: backImageUrl,
+        path: privateRefPath(backImageUrl) ?? extractPathFromSignedUrl(backImageUrl),
+        url: backUrl,
         width: measured?.width ?? null,
         height: measured?.height ?? null,
         asset_role: 'design_back',
@@ -796,7 +811,7 @@ async function ensureBackArtworkAsset(
     backAssetId = backAsset.id as string
     // Gallery contract slot for the back, mirroring what selectDesignForFlow
     // does for the front (design_watermarked) — see product-gallery.ts.
-    void createWatermarkedDesignAsset(productId, { id: backAsset.id, url: backImageUrl }, { side: 'back' })
+    void createWatermarkedDesignAsset(productId, { id: backAsset.id, url: backUrl }, { side: 'back' })
   }
 
   const { data: backNobg } = await supabase
@@ -1064,7 +1079,14 @@ router.post('/:id/step/adopt', requireAuth, requireStudioAccess, async (req: Req
     let designPath: string | null = (product.metadata as any)?.gcs_path ?? null
     if (canActivate(productMetadata).check.code === 'too_small') {
       const artwork = (productMetadata as any)?.print_artwork || {}
-      const candidates = [designUrl, artwork.front_image, artwork.back_image].filter(
+      // A stored press file has to be opened before it can be measured.
+      const opened = new Map<unknown, string>()
+      for (const stored of [artwork.front_image, artwork.back_image]) {
+        const link = isPrivateRef(stored) ? await linkForStoredFile(stored) : null
+        if (link) opened.set(stored, link)
+      }
+      const openable = (u: unknown) => opened.get(u) ?? u
+      const candidates = [designUrl, openable(artwork.front_image), openable(artwork.back_image)].filter(
         (u: unknown): u is string => typeof u === 'string' && !!u
       )
       const resolved = await ensurePrintResolution(candidates, requiredShortEdgePx(), {
@@ -1072,14 +1094,21 @@ router.post('/:id/step/adopt', requireAuth, requireStudioAccess, async (req: Req
         upscale: (url) => upscaleArtwork(url, { productId: id }),
         log: req.log,
       })
-      const mapped = (u: unknown) => (typeof u === 'string' && resolved.get(u)?.url) || u
+      // What each side stores: products.metadata is public once the product is
+      // active, so an upscale goes in as its reference, never its link (task
+      // cca4a8a3). Readers sign it with linkForStoredFile.
+      const mapped = (u: unknown) => {
+        const side = resolved.get(openable(u) as string)
+        return side?.upscaled ? side.ref ?? refForStoredLink(side.url) : u
+      }
       const anyUpscaled = [...resolved.values()].some((r) => r.upscaled)
 
       if (anyUpscaled) {
         const primary = resolved.get(designUrl)
         designUrl = (primary?.url as string) || designUrl
         if (primary?.upscaled && primary.path) designPath = primary.path
-        const images = Array.isArray(product.images) ? product.images.map(mapped) : product.images
+        // products.images keeps what it had: the upscale is the press file, and
+        // a gallery is public (tasks 83a2ab40, 4c100f9f).
         productMetadata = {
           ...(productMetadata || {}),
           image: {
@@ -1097,16 +1126,16 @@ router.post('/:id/step/adopt', requireAuth, requireStudioAccess, async (req: Req
             // derived file and nothing should quietly replace his source.
             originals: {
               ...(artwork.originals || {}),
-              ...(artwork.front_image ? { front_image: artwork.front_image } : {}),
-              ...(artwork.back_image ? { back_image: artwork.back_image } : {}),
+              ...(artwork.front_image ? { front_image: refForStoredLink(artwork.front_image) } : {}),
+              ...(artwork.back_image ? { back_image: refForStoredLink(artwork.back_image) } : {}),
             },
           },
           print_upscale: {
             at: new Date().toISOString(),
             required_px: requiredShortEdgePx(),
             results: [...resolved.values()].map((r) => ({
-              from: r.originalUrl,
-              to: r.upscaled ? r.url : null,
+              from: refForStoredLink(r.originalUrl),
+              to: r.upscaled ? r.ref ?? refForStoredLink(r.url) : null,
               size: r.width && r.height ? `${r.width}x${r.height}` : null,
               upscaled: r.upscaled,
               skipped: r.skipped ?? null,
@@ -1114,8 +1143,7 @@ router.post('/:id/step/adopt', requireAuth, requireStudioAccess, async (req: Req
             })),
           },
         }
-        await supabase.from('products').update({ images, metadata: productMetadata }).eq('id', id)
-        product.images = images
+        await supabase.from('products').update({ metadata: productMetadata }).eq('id', id)
         product.metadata = productMetadata
       }
       upscaleReport = {

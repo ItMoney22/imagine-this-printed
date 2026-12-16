@@ -5,10 +5,12 @@ import { transparentFraction } from './bg-key.js';
 import { removeBackgroundToBuffer } from './background-removal.js';
 import { createClient } from '@supabase/supabase-js';
 import { pricingService } from './imagination-pricing.js';
+import { FLOOR_ITC, floorCost } from '../config/itc-pricing.js';
 import { AI_STYLES } from '../config/imagination-presets.js';
 import { removeBackgroundWithRemoveBg } from './removebg.js';
 import * as gcsStorage from './gcs-storage.js';
-import { uploadImageFromBase64, uploadImageFromBuffer } from './google-cloud-storage.js';
+import { uploadImageFromBuffer } from './google-cloud-storage.js';
+import { storePrivateDataUrl } from './private-files.js';
 import { pickFanOutModels, runImageFlowMultiGenerate } from './image-flow/worker-helpers.js';
 import { brandFor } from './image-flow/models.js';
 import { runOpenAIImage } from './image-flow/providers/openai-image.js';
@@ -227,14 +229,14 @@ export class ImaginationAIService {
       enhancedPrompt = `${prompt}, ${styleConfig.prompt_suffix}, transparent background, PNG`;
     }
 
-    try {
-      // Deduct cost first (will refund on failure)
-      if (costCheck.cost > 0) {
-        await pricingService.deductITC(userId, costCheck.cost, 'generate');
-      } else if (costCheck.useFreeTrial) {
-        await pricingService.consumeFreeTrial(userId, 'generate');
-      }
+    // Deduct cost first, outside the try: its catch refunds, and a refused charge took nothing.
+    if (costCheck.cost > 0) {
+      await pricingService.deductITC(userId, costCheck.cost, 'generate');
+    } else if (costCheck.useFreeTrial) {
+      await pricingService.consumeFreeTrial(userId, 'generate');
+    }
 
+    try {
       // Call Replicate Flux 2 Pro — current default across the platform
       // (matches user-products.ts and services/replicate.ts). Migrated
       // 2026-07-28 (Watchtower 335a3416) from flux-1.1-pro-ultra: same
@@ -350,13 +352,14 @@ export class ImaginationAIService {
       throw new Error(costCheck.reason || 'Cannot proceed');
     }
 
-    try {
-      if (costCheck.cost > 0) {
-        await pricingService.deductITC(userId, costCheck.cost, 'bg_remove');
-      } else if (costCheck.useFreeTrial) {
-        await pricingService.consumeFreeTrial(userId, 'bg_remove');
-      }
+    // Outside the try: its catch refunds, and a refused charge took nothing.
+    if (costCheck.cost > 0) {
+      await pricingService.deductITC(userId, costCheck.cost, 'bg_remove');
+    } else if (costCheck.useFreeTrial) {
+      await pricingService.consumeFreeTrial(userId, 'bg_remove');
+    }
 
+    try {
       let processedUrl: string | undefined;
 
       // Colour key vs AI segmentation is decided in one place for the whole
@@ -415,13 +418,14 @@ export class ImaginationAIService {
       throw new Error(costCheck.reason || 'Cannot proceed');
     }
 
-    try {
-      if (costCheck.cost > 0) {
-        await pricingService.deductITC(userId, costCheck.cost, featureKey);
-      } else if (costCheck.useFreeTrial) {
-        await pricingService.consumeFreeTrial(userId, featureKey);
-      }
+    // Outside the try: its catch refunds, and a refused charge took nothing.
+    if (costCheck.cost > 0) {
+      await pricingService.deductITC(userId, costCheck.cost, featureKey);
+    } else if (costCheck.useFreeTrial) {
+      await pricingService.consumeFreeTrial(userId, featureKey);
+    }
 
+    try {
       console.log('[imagination-ai] upscaleImage input:', imageUrl.substring(0, 100) + '...', 'scale:', scaleFactor);
 
       // Recraft Crisp Upscale — top-rated for graphic design / illustration content (2026 benchmarks).
@@ -488,13 +492,14 @@ export class ImaginationAIService {
       throw new Error(costCheck.reason || 'Cannot proceed');
     }
 
-    try {
-      if (costCheck.cost > 0) {
-        await pricingService.deductITC(userId, costCheck.cost, 'enhance');
-      } else if (costCheck.useFreeTrial) {
-        await pricingService.consumeFreeTrial(userId, 'enhance');
-      }
+    // Outside the try: its catch refunds, and a refused charge took nothing.
+    if (costCheck.cost > 0) {
+      await pricingService.deductITC(userId, costCheck.cost, 'enhance');
+    } else if (costCheck.useFreeTrial) {
+      await pricingService.consumeFreeTrial(userId, 'enhance');
+    }
 
+    try {
       console.log('[imagination-ai] enhanceImage using Recraft Crisp Upscale, input:', imageUrl.substring(0, 100) + '...');
 
       // Use Recraft Crisp Upscale for better quality enhancement
@@ -560,9 +565,10 @@ export class ImaginationAIService {
     const isStandalone = layerId === 'standalone';
 
     // Tiered reimagine pricing — look up from imagination_pricing table first;
-    // fall back to hardcoded values (1 / 50) if the rows haven't been seeded yet
-    // so nothing breaks without the migration.
-    const FALLBACK_COST_STANDARD = 1;
+    // fall back to hardcoded values if the rows haven't been seeded yet
+    // so nothing breaks without the migration. Standard was 1 ITC against a $0.034
+    // image; it never goes under the no-loss floor (7, money audit 2026-11-27, P2).
+    const FALLBACK_COST_STANDARD = FLOOR_ITC.reimagine_standard;
     const FALLBACK_COST_PREMIUM = 50;
 
     let cost: number;
@@ -581,24 +587,27 @@ export class ImaginationAIService {
     }
 
     const balance = itcBalance ?? 0;
+    if (tier === 'standard') cost = floorCost('reimagine_standard', cost);
+
     if (balance < cost) {
       throw new Error(`Insufficient ITC for ${tier} reimagine (need ${cost} ITC, have ${balance}).`);
     }
 
-    try {
-      await pricingService.deductITC(userId, cost, `reimagine_${tier}`);
+    // Outside the try: its catch refunds, and a refused charge took nothing.
+    await pricingService.deductITC(userId, cost, `reimagine_${tier}`);
 
+    try {
       // If client passed a data URL (uploaded from browser), upload to GCS first so
       // Replicate can fetch it. Replicate's API has request-size limits that data URLs
       // can blow past for larger images.
       let inputUrl = imageUrl;
       if (inputUrl.startsWith('data:')) {
         console.log('[imagination-ai] reimagineImage uploading data URL to GCS...');
-        const uploaded = await uploadImageFromBase64(
+        const uploaded = await storePrivateDataUrl(
           inputUrl,
           `users/${userId}/uploads/reference-${Date.now()}.png`
         );
-        inputUrl = uploaded.publicUrl;
+        inputUrl = uploaded.url;
         console.log('[imagination-ai] reimagineImage uploaded reference to:', inputUrl.substring(0, 100) + '...');
       }
 

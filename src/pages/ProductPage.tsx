@@ -23,10 +23,13 @@ import { ProductSocialProof } from '../components/reviews/RealReviews'
 import { imaginationApi, apiFetch, tryonApi } from '../lib/api'
 import TeamPersonalizePanel, { type TeamTemplateSummary } from '../components/TeamPersonalizePanel'
 import NamePrintPanel from '../components/NamePrintPanel'
+import PetOrnamentPanel from '../components/PetOrnamentPanel'
+import { parsePetOrnament, sanitizePetValues } from '../../backend/shared/pet-ornament'
 import { parseNamePrint, sanitizeNameValues } from '../../backend/shared/name-print'
 import { canonicalCategoryOf, resolveProductAddons, addonsUnitTotal, getGalleryImages, offersDigitalDownload, isBlankProduct, unitBasePrice, startingPrice, hasPriceRange, metalSizePrice, productKindOf, sizeChoicesFor, listingOptionSets, colorChoicesFor, defaultSizeFor, sizePriceDelta, formatPriceDelta, placementChoicesFor, defaultPrintLocation, printLocationLabel } from '../lib/product-kind'
 import { isYouthSize, YOUTH_SIZE_DISCOUNT_DOLLARS } from '../../backend/shared/catalog-capability'
 import { DEFAULT_GARMENT_TIER_ID, garmentTierUpcharge, garmentTiersFor } from '../lib/garment-tiers'
+import { PRODUCT_IMAGE_FALLBACK, showProductImageFallback } from '../lib/product-image-fallback'
 import { blankPricingOf, blankUnitPriceDollars, blankFromPriceDollars } from '../../backend/shared/blank-pricing'
 import { blankTierById, compareToLabel, BLANK_LABEL_NOTE } from '../../backend/shared/blank-line'
 import { isCreatorProductMeta, creatorNameOf, creatorGarmentColor } from '../../backend/shared/creator-product'
@@ -403,13 +406,24 @@ const ProductPage: React.FC = () => {
   // Same personalization values and the same checkout lane as a team shirt.
   const namePrint = parseNamePrint((product as any)?.metadata)
   const namedValues = namePrint ? sanitizeNameValues(namePrint, personalization) : null
+  // A create-your-own pet ornament (task 81358f3a): products.metadata.pet_ornament.
+  // Same lane again; its values are { pet, name, portrait }.
+  const petOrnament = parsePetOrnament((product as any)?.metadata)
+  const petValues = petOrnament ? sanitizePetValues(petOrnament, personalization) : null
   const personalizationComplete =
     (!teamTemplate || teamTemplate.fields.every((f: any) => (personalization[f.key] ?? '').length > 0)) &&
-    (!namePrint || (namedValues![namePrint.field.key] ?? '').length > 0)
-  const cartPersonalization = teamTemplate ? personalization : namedValues ?? undefined
+    (!namePrint || (namedValues![namePrint.field.key] ?? '').length > 0) &&
+    (!petOrnament || petValues!.name.length > 0)
+  const cartPersonalization = teamTemplate
+    ? personalization
+    : petValues && petOrnament
+      ? { pet: petValues.pet, [petOrnament.field.key]: petValues.name, portrait: petValues.portrait }
+      : namedValues ?? undefined
   const missingPersonalization = teamTemplate
     ? teamTemplate.fields.map((f: any) => f.label.toLowerCase()).join(' and ')
-    : 'name'
+    : petOrnament
+      ? "pet's name"
+      : 'name'
 
   // Blank garment pricing — per size + colour group off the product's own
   // table (backend/shared/blank-pricing.ts). products.price is only the
@@ -450,7 +464,7 @@ const ProductPage: React.FC = () => {
   }
 
   // Gallery = artwork/photos + the contextual mockup (metadata.mockup_url),
-  // which was previously never shown. Falls back to the unsplash placeholder.
+  // which was previously never shown. Falls back to ITP's own no-photo tile.
   const baseGallery = getGalleryImages(product)
   // The pocket shot may not be in products.images[] (it is appended to the
   // gallery contract, and older published rows predate it), so surface it here
@@ -657,14 +671,12 @@ const ProductPage: React.FC = () => {
               <ProtectedImage
                 src={galleryImages.length > 0
                   ? galleryImages[selectedImage]
-                  : 'https://images.unsplash.com/photo-1523381210434-271e8be1f52b?w=600&h=600&fit=crop'}
+                  : PRODUCT_IMAGE_FALLBACK}
                 alt={product.altText || product.name}
                 // object-contain — mockups have varying aspect ratios and
                 // "cover" cropped the top off taller designs.
                 className="w-full aspect-square object-contain"
-                onError={(e) => {
-                  (e.target as HTMLImageElement).src = 'https://images.unsplash.com/photo-1523381210434-271e8be1f52b?w=600&h=600&fit=crop'
-                }}
+                onError={showProductImageFallback}
               />
             )}
           </div>
@@ -692,9 +704,7 @@ const ProductPage: React.FC = () => {
                     src={image}
                     alt={`${product.altText || product.name} ${index + 1}`}
                     className="w-full h-full object-contain"
-                    onError={(e) => {
-                      (e.target as HTMLImageElement).src = 'https://images.unsplash.com/photo-1523381210434-271e8be1f52b?w=600&h=600&fit=crop'
-                    }}
+                    onError={showProductImageFallback}
                   />
                 </button>
               ))}
@@ -813,7 +823,11 @@ const ProductPage: React.FC = () => {
               // real 8x10 panel; an empty column offers both), everything else
               // shows its own column when set and a type-aware fallback
               // otherwise. Blanks carry their real per-size price on the button.
-              const displaySizes: string[] = sizeChoices
+              // A blank in a picked colour only offers the sizes Jiffy carries in that colour
+              // (its price table has no entry for the rest, and checkout refuses them).
+              const displaySizes: string[] = blankPricing && selectedColor
+                ? sizeChoices.filter(sz => blankUnitPriceDollars(blankPricing, sz, selectedColor) !== null)
+                : sizeChoices
               // A one-size product (a 3D print with no explicit tiers) has no
               // picker at all — see the requiresSize gate on add-to-cart.
               if (displaySizes.length === 0) return null
@@ -927,6 +941,8 @@ const ProductPage: React.FC = () => {
                         key={color}
                         onClick={() => {
                           setSelectedColor(color)
+                          // The picked size isn't carried in this colour: drop it so the buyer picks one that is.
+                          if (blankPricing && selectedSize && blankUnitPriceDollars(blankPricing, selectedSize, color) === null) setSelectedSize('')
                           // A blank with a render for this colour puts it in
                           // the hero slot — make sure the hero is what's showing.
                           if (isBlank && blankColorImages[color]) { setSelectedImage(0); setVideoActive(false) }
@@ -1072,6 +1088,15 @@ const ProductPage: React.FC = () => {
                 values={personalization}
                 onChange={setPersonalization}
                 onUnsupported={() => setPersonalizeUnsupported(true)}
+              />
+            )}
+
+            {petOrnament && (
+              <PetOrnamentPanel
+                productId={product.id}
+                template={petOrnament}
+                values={personalization}
+                onChange={setPersonalization}
               />
             )}
 

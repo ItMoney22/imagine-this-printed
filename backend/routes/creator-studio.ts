@@ -27,9 +27,10 @@ import { normalizeProduct } from '../services/ai-product.js'
 import { slugify, generateUniqueSlug } from '../utils/slugify.js'
 import { applyImageSelection } from '../services/product-build.js'
 import { processImageJobInline } from './admin/ai-products.js'
+import { BALANCE_MOVED_MESSAGE } from '../services/itc-wallet.js'
 import { pricingService } from '../services/imagination-pricing.js'
 import { transcribeAudio } from '../services/transcribe.js'
-import { generateVoiceResponse } from '../services/voiceGenerator.js'
+import { speakPaid } from '../services/paid-call.js'
 import { uploadImageFromBuffer } from '../services/google-cloud-storage.js'
 
 const router = Router()
@@ -282,15 +283,17 @@ router.get('/:id/status', requireAuth, requireCreator, async (req: Request, res:
 
     // Refund a total generation failure (all four models died) exactly once.
     // The .is() filter makes the update a no-op if another poll already
-    // claimed the refund.
+    // claimed the refund. The mark lives in input because the admin retry
+    // replaces output wholesale (task b8074ada); output is still read for jobs
+    // refunded before it moved, which carry the mark only there.
     for (const job of jobs || []) {
       const itcCharged = Number(job.input?.itcCharged)
-      if (job.status === 'failed' && itcCharged > 0 && !job.output?.itc_refunded) {
+      if (job.status === 'failed' && itcCharged > 0 && !job.input?.itc_refunded && !job.output?.itc_refunded) {
         const { data: claimed } = await supabase
           .from('ai_jobs')
-          .update({ output: { ...(job.output || {}), itc_refunded: true } })
+          .update({ input: { ...job.input, itc_refunded: true } })
           .eq('id', job.id)
-          .is('output->>itc_refunded', null)
+          .is('input->>itc_refunded', null)
           .select('id')
         if (claimed && claimed.length > 0) {
           await pricingService.refundITC(userId, itcCharged, `creator_studio_job_${job.id}`)
@@ -351,7 +354,9 @@ router.post('/:id/select-image', requireAuth, requireCreator, rateLimit(6), asyn
     if (balance < cost) {
       return res.status(402).json({ error: `Building ${pickedIds.length} product${pickedIds.length > 1 ? 's' : ''} needs ${cost} ITC and you have ${Math.floor(balance)}. Top up in your Wallet.`, needed: cost, balance })
     }
-    await pricingService.deductITC(userId, cost, 'creator_studio_build')
+    // One try: the replay guard above is a plain read, so two clicks can both pass it, and a retry
+    // would charge the second past it. The 409 sends the customer back through that guard.
+    await pricingService.deductITC(userId, cost, 'creator_studio_build', { attempts: 1 })
     charged = cost
 
     const result = await applyImageSelection({
@@ -380,7 +385,7 @@ router.post('/:id/select-image', requireAuth, requireCreator, rateLimit(6), asyn
       await pricingService.refundITC(userId, charged, 'creator_studio_build_failed').catch(() => {})
     }
     req.log?.error({ error }, '[creator-studio] ❌ select failed')
-    return res.status(500).json({ error: error.message || 'Selection failed' })
+    return res.status(error.message === BALANCE_MOVED_MESSAGE ? 409 : 500).json({ error: error.message || 'Selection failed' })
   }
 })
 
@@ -683,9 +688,10 @@ router.post('/turn', requireAuth, requireCreator, rateLimit(20), turnUpload.sing
     // ---- 3. Speak it in his own voice (Gemini 3.8 Flash TTS, services/voiceGenerator.ts)
     let audioUrl: string | null = null
     try {
-      audioUrl = await generateVoiceResponse(reply)
+      // 2 ITC per started 10 seconds (money audit 2026-11-27, P4); a short wallet stays silent.
+      audioUrl = (await speakPaid(userId, reply)).audioUrl
     } catch (err: any) {
-      // Voice is a nicety — a TTS outage must never break the build.
+      // Voice is a nicety — a TTS outage (or a short wallet) must never break the build.
       console.warn('[creator-studio] TTS unavailable for this turn:', err?.message)
     }
 

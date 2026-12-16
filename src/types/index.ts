@@ -306,8 +306,10 @@ export interface SystemMetrics {
   totalUsers: number
   /** Paid, non-reversed orders only — see AdminDashboard.loadMetrics. */
   totalOrders: number
-  /** Money actually collected: paid, not cancelled/refunded. */
+  /** Money actually collected: paid orders plus paid invoices, each dollar once. */
   totalRevenue: number
+  /** Paid invoices inside totalRevenue, so not the ones already counted through their order. */
+  paidInvoices: number
   activeVendors: number
   pendingApprovals: number
   modelsUploaded: number

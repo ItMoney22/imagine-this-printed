@@ -6,8 +6,11 @@ import { uploadImageFromUrl, uploadImageFromBuffer } from '../services/google-cl
 import { uploadFile } from '../services/gcs-storage.js'
 import { removeBackgroundToBuffer } from '../services/background-removal.js'
 import { logItcTransaction } from '../utils/wallet-logger.js'
+import { addToWallet, refuseCharge, takeFromWallet } from '../services/itc-wallet.js'
+import { scrubEngineErrors } from '../middleware/engine-error-scrub.js'
 
 const router = Router()
+router.use(scrubEngineErrors)
 
 // Initialize Replicate client
 const replicate = new Replicate({
@@ -18,6 +21,77 @@ const replicate = new Replicate({
 const MOCKUP_COST_ITC = 25
 const BACKGROUND_REMOVAL_COST_ITC = 10
 const IMAGE_UPSCALE_COST_ITC = 15
+
+// ---------------------------------------------------------------------------
+// These three tools used to charge AFTER the paid work. A refusal then had nothing good left to do:
+// the vendor was already paid, so either the customer got the work free or we threw it away, and eight
+// clicks on money for one ran the paid model eight times. So the price comes first, as it does at
+// every other paid tool, and a refusal costs nothing because no work has started (task 7829adc6).
+// Work that then fails gives the price back, once.
+// ---------------------------------------------------------------------------
+
+type PaidCharge = {
+  site: string
+  userId: string
+  cost: number
+  service: string
+  description: string
+  balanceAfter: number
+  givenBack: boolean
+}
+
+type ChargeRequest = Omit<PaidCharge, 'balanceAfter' | 'givenBack'> & {
+  readBalance: number
+  relatedEntityType: string
+  metadata: Record<string, unknown>
+}
+
+/** Take the price before the paid work. Null means it refused, and the customer has been answered. */
+async function chargeBeforeWork(res: Response, request: ChargeRequest): Promise<PaidCharge | null> {
+  const { site, userId, cost, service, description, readBalance, relatedEntityType, metadata } = request
+  const take = await takeFromWallet(supabase, userId, readBalance, cost, { site })
+  if (take.outcome !== 'taken') {
+    refuseCharge(res, take, {
+      site,
+      short: (current) => ({ status: 400, body: { error: `Insufficient ITC balance. Need ${cost}, have ${current}` } }),
+      failed: { error: 'Could not charge your wallet' },
+    })
+    return null
+  }
+
+  console.log(`[${site}] 💰 Deducted`, cost, 'ITC tokens')
+  await logItcTransaction({
+    userId,
+    amount: -cost,
+    type: 'debit',
+    balanceBefore: take.balanceBefore,
+    balanceAfter: take.balanceAfter,
+    description,
+    metadata: { service, ...metadata },
+    relatedEntityType,
+    relatedEntityId: service,
+  })
+  return { site, userId, cost, service, description, balanceAfter: take.balanceAfter, givenBack: false }
+}
+
+/** The paid work failed: give the price back, once, onto the wallet as it stands now. */
+async function giveBackCharge(charge: PaidCharge): Promise<void> {
+  if (charge.givenBack) return
+  charge.givenBack = true
+  const back = await addToWallet(supabase, charge.userId, charge.cost, { site: charge.site })
+  if (back.outcome !== 'added') return
+  await logItcTransaction({
+    userId: charge.userId,
+    amount: charge.cost,
+    type: 'credit',
+    balanceBefore: back.balanceBefore,
+    balanceAfter: back.balanceAfter,
+    description: `Refund: ${charge.description}`,
+    metadata: { service: charge.service, refund: true },
+    relatedEntityType: 'refund',
+    relatedEntityId: `${charge.service}_refund`,
+  })
+}
 
 /**
  * POST /api/designer/generate-mockup
@@ -35,6 +109,8 @@ const IMAGE_UPSCALE_COST_ITC = 15
  * - newBalance: number - Updated ITC balance
  */
 router.post('/generate-mockup', requireAuth, async (req: Request, res: Response): Promise<any> => {
+  // Stays null until the price is taken, so the catch below can never pay for a refusal.
+  let charge: PaidCharge | null = null
   try {
     const userId = req.user?.sub
     if (!userId) {
@@ -129,7 +205,20 @@ router.post('/generate-mockup', requireAuth, async (req: Request, res: Response)
       console.warn(`[designer/generate-mockup] ⚠️ No mockup found for ${productTemplate}/${viewType}, using design image directly`)
     }
 
-    // Step 3: Call Replicate API to generate realistic mockup
+    // Step 3: Take the price, before anything is spent on the work
+    charge = await chargeBeforeWork(res, {
+      site: 'designer/generate-mockup',
+      userId,
+      cost: MOCKUP_COST_ITC,
+      service: 'mockup_generation',
+      description: `Generated realistic ${mockupType} mockup for ${productTemplate}`,
+      readBalance: wallet.itc_balance,
+      relatedEntityType: 'mockup',
+      metadata: { productTemplate, mockupType, designImageUrl: designImageUrl.substring(0, 100) },
+    })
+    if (!charge) return
+
+    // Step 4: Call Replicate API to generate realistic mockup
     console.log('[designer/generate-mockup] 🎨 Calling Replicate API...')
 
     let output: any
@@ -149,6 +238,7 @@ router.post('/generate-mockup', requireAuth, async (req: Request, res: Response)
       )
     } catch (replicateError: any) {
       console.error('[designer/generate-mockup] ❌ Replicate API error:', replicateError)
+      await giveBackCharge(charge)
       return res.status(500).json({
         error: 'Failed to generate mockup with AI',
         detail: replicateError.message
@@ -157,7 +247,7 @@ router.post('/generate-mockup', requireAuth, async (req: Request, res: Response)
 
     console.log('[designer/generate-mockup] ✅ Replicate API response received')
 
-    // Step 4: Extract image URL from Replicate output
+    // Step 5: Extract image URL from Replicate output
     let generatedImageUrl: string
     if (typeof output === 'string') {
       generatedImageUrl = output
@@ -171,6 +261,7 @@ router.post('/generate-mockup', requireAuth, async (req: Request, res: Response)
       generatedImageUrl = outputArray[0]
     } else {
       console.error('[designer/generate-mockup] ❌ Unexpected Replicate API response format:', output)
+      await giveBackCharge(charge)
       return res.status(500).json({
         error: 'Unexpected AI response format',
         detail: 'Could not extract image URL from response'
@@ -179,7 +270,7 @@ router.post('/generate-mockup', requireAuth, async (req: Request, res: Response)
 
     console.log('[designer/generate-mockup] 🖼️ Generated image URL:', generatedImageUrl.substring(0, 100) + '...')
 
-    // Step 5: Upload result to GCS
+    // Step 6: Upload result to GCS
     const timestamp = Date.now()
     const destinationPath = `designer-mockups/${userId}/${timestamp}.png`
 
@@ -192,50 +283,12 @@ router.post('/generate-mockup', requireAuth, async (req: Request, res: Response)
       console.log('[designer/generate-mockup] ✅ Uploaded to GCS:', finalMockupUrl.substring(0, 100) + '...')
     } catch (uploadError: any) {
       console.error('[designer/generate-mockup] ❌ GCS upload error:', uploadError)
+      await giveBackCharge(charge)
       return res.status(500).json({
         error: 'Failed to upload mockup to storage',
         detail: uploadError.message
       })
     }
-
-    // Step 6: Deduct ITC from user wallet
-    const balanceBefore = wallet.itc_balance
-    const balanceAfter = wallet.itc_balance - MOCKUP_COST_ITC
-
-    const { error: updateError } = await supabase
-      .from('user_wallets')
-      .update({
-        itc_balance: balanceAfter
-      })
-      .eq('user_id', userId)
-
-    if (updateError) {
-      console.error('[designer/generate-mockup] ❌ Failed to update wallet:', updateError)
-      // Continue anyway - mockup was generated, we'll handle wallet inconsistency separately
-    } else {
-      console.log('[designer/generate-mockup] 💰 Deducted', MOCKUP_COST_ITC, 'ITC tokens')
-
-      // Log the transaction
-      await logItcTransaction({
-        userId,
-        amount: -MOCKUP_COST_ITC,
-        type: 'debit',
-        balanceBefore,
-        balanceAfter,
-        description: `Generated realistic ${mockupType} mockup for ${productTemplate}`,
-        metadata: {
-          service: 'mockup_generation',
-          productTemplate,
-          mockupType,
-          designImageUrl: designImageUrl.substring(0, 100),
-          resultUrl: finalMockupUrl.substring(0, 100)
-        },
-        relatedEntityType: 'mockup',
-        relatedEntityId: finalMockupUrl
-      })
-    }
-
-    const newBalance = balanceAfter
 
     console.log('[designer/generate-mockup] ✅ Mockup generated successfully')
 
@@ -243,11 +296,12 @@ router.post('/generate-mockup', requireAuth, async (req: Request, res: Response)
       ok: true,
       mockupUrl: finalMockupUrl,
       cost: MOCKUP_COST_ITC,
-      newBalance
+      newBalance: charge.balanceAfter
     })
 
   } catch (error: any) {
     console.error('[designer/generate-mockup] ❌ Unexpected error:', error)
+    if (charge) await giveBackCharge(charge)
     return res.status(500).json({
       error: error.message || 'Failed to generate mockup'
     })
@@ -281,6 +335,8 @@ router.get('/mockup-cost', async (req: Request, res: Response): Promise<any> => 
  * - newBalance: number - Updated ITC balance
  */
 router.post('/remove-background', requireAuth, async (req: Request, res: Response): Promise<any> => {
+  // Stays null until the price is taken, so the catch below can never pay for a refusal.
+  let charge: PaidCharge | null = null
   try {
     const userId = req.user?.sub
     if (!userId) {
@@ -359,7 +415,20 @@ router.post('/remove-background', requireAuth, async (req: Request, res: Respons
       })
     }
 
-    // Step 3: Remove the background. Which tool runs is decided centrally in
+    // Step 3: Take the price, before anything is spent on the work
+    charge = await chargeBeforeWork(res, {
+      site: 'designer/remove-background',
+      userId,
+      cost: BACKGROUND_REMOVAL_COST_ITC,
+      service: 'background_removal',
+      description: 'Removed background from image using AI',
+      readBalance: wallet.itc_balance,
+      relatedEntityType: 'processed_image',
+      metadata: { originalImageUrl: imageUrl.substring(0, 100) },
+    })
+    if (!charge) return
+
+    // Step 4: Remove the background. Which tool runs is decided centrally in
     // services/background-removal.ts - a colour key for a solid field (keeps
     // every piece of artwork, even parts detached from the main subject), AI
     // subject segmentation only for photographic sources.
@@ -370,6 +439,7 @@ router.post('/remove-background', requireAuth, async (req: Request, res: Respons
       removal = await removeBackgroundToBuffer(originalImageGcsUrl, 'designer/remove-background')
     } catch (removebgError: any) {
       console.error('[designer/remove-background] ❌ Background removal error:', removebgError)
+      await giveBackCharge(charge)
       return res.status(500).json({
         error: 'Failed to remove background',
         detail: removebgError.message
@@ -378,7 +448,7 @@ router.post('/remove-background', requireAuth, async (req: Request, res: Respons
 
     console.log('[designer/remove-background] ✅ Background removed successfully')
 
-    // Step 4: Upload processed image to GCS
+    // Step 5: Upload processed image to GCS
     const destinationPath = `designer-processed/${userId}/bg-removed-${timestamp}.png`
 
     console.log('[designer/remove-background] 📤 Uploading processed image to GCS:', destinationPath)
@@ -392,47 +462,12 @@ router.post('/remove-background', requireAuth, async (req: Request, res: Respons
       console.log('[designer/remove-background] ✅ Uploaded to GCS:', finalImageUrl)
     } catch (uploadError: any) {
       console.error('[designer/remove-background] ❌ GCS upload error:', uploadError)
+      await giveBackCharge(charge)
       return res.status(500).json({
         error: 'Failed to upload processed image to storage',
         detail: uploadError.message
       })
     }
-
-    // Step 5: Deduct ITC from user wallet
-    const balanceBefore = wallet.itc_balance
-    const balanceAfter = wallet.itc_balance - BACKGROUND_REMOVAL_COST_ITC
-
-    const { error: updateError } = await supabase
-      .from('user_wallets')
-      .update({
-        itc_balance: balanceAfter
-      })
-      .eq('user_id', userId)
-
-    if (updateError) {
-      console.error('[designer/remove-background] ❌ Failed to update wallet:', updateError)
-    } else {
-      console.log('[designer/remove-background] 💰 Deducted', BACKGROUND_REMOVAL_COST_ITC, 'ITC tokens')
-
-      // Log the transaction
-      await logItcTransaction({
-        userId,
-        amount: -BACKGROUND_REMOVAL_COST_ITC,
-        type: 'debit',
-        balanceBefore,
-        balanceAfter,
-        description: 'Removed background from image using AI',
-        metadata: {
-          service: 'background_removal',
-          originalImageUrl: imageUrl.substring(0, 100),
-          resultUrl: finalImageUrl.substring(0, 100)
-        },
-        relatedEntityType: 'processed_image',
-        relatedEntityId: finalImageUrl
-      })
-    }
-
-    const newBalance = balanceAfter
 
     console.log('[designer/remove-background] ✅ Background removed successfully')
 
@@ -440,11 +475,12 @@ router.post('/remove-background', requireAuth, async (req: Request, res: Respons
       ok: true,
       imageUrl: finalImageUrl,
       cost: BACKGROUND_REMOVAL_COST_ITC,
-      newBalance
+      newBalance: charge.balanceAfter
     })
 
   } catch (error: any) {
     console.error('[designer/remove-background] ❌ Unexpected error:', error)
+    if (charge) await giveBackCharge(charge)
     return res.status(500).json({
       error: error.message || 'Failed to remove background'
     })
@@ -466,6 +502,8 @@ router.post('/remove-background', requireAuth, async (req: Request, res: Respons
  * - newBalance: number - Updated ITC balance
  */
 router.post('/upscale-image', requireAuth, async (req: Request, res: Response): Promise<any> => {
+  // Stays null until the price is taken, so the catch below can never pay for a refusal.
+  let charge: PaidCharge | null = null
   try {
     const userId = req.user?.sub
     if (!userId) {
@@ -512,7 +550,20 @@ router.post('/upscale-image', requireAuth, async (req: Request, res: Response): 
 
     console.log('[designer/upscale-image] ✅ Wallet check passed. Balance:', wallet.itc_balance)
 
-    // Step 2: Call Replicate API to upscale image
+    // Step 2: Take the price, before anything is spent on the work
+    charge = await chargeBeforeWork(res, {
+      site: 'designer/upscale-image',
+      userId,
+      cost: IMAGE_UPSCALE_COST_ITC,
+      service: 'image_upscale',
+      description: `Upscaled image to ${scale}x resolution using AI`,
+      readBalance: wallet.itc_balance,
+      relatedEntityType: 'processed_image',
+      metadata: { scale, originalImageUrl: imageUrl.substring(0, 100) },
+    })
+    if (!charge) return
+
+    // Step 3: Call Replicate API to upscale image
     console.log('[designer/upscale-image] 🎨 Calling Replicate API...')
 
     let output: any
@@ -533,6 +584,7 @@ router.post('/upscale-image', requireAuth, async (req: Request, res: Response): 
       )
     } catch (replicateError: any) {
       console.error('[designer/upscale-image] ❌ Replicate API error:', replicateError)
+      await giveBackCharge(charge)
       return res.status(500).json({
         error: 'Failed to upscale image with AI',
         detail: replicateError.message
@@ -541,7 +593,7 @@ router.post('/upscale-image', requireAuth, async (req: Request, res: Response): 
 
     console.log('[designer/upscale-image] ✅ Replicate API response received')
 
-    // Step 3: Extract image URL from Replicate output
+    // Step 4: Extract image URL from Replicate output
     let upscaledImageUrl: string
     if (typeof output === 'string') {
       upscaledImageUrl = output
@@ -554,6 +606,7 @@ router.post('/upscale-image', requireAuth, async (req: Request, res: Response): 
       upscaledImageUrl = outputArray[0]
     } else {
       console.error('[designer/upscale-image] ❌ Unexpected Replicate API response format:', output)
+      await giveBackCharge(charge)
       return res.status(500).json({
         error: 'Unexpected AI response format'
       })
@@ -561,7 +614,7 @@ router.post('/upscale-image', requireAuth, async (req: Request, res: Response): 
 
     console.log('[designer/upscale-image] 🖼️ Upscaled image URL:', upscaledImageUrl.substring(0, 100) + '...')
 
-    // Step 4: Upload result to GCS
+    // Step 5: Upload result to GCS
     const timestamp = Date.now()
     const destinationPath = `designer-processed/${userId}/upscaled-${scale}x-${timestamp}.png`
 
@@ -574,48 +627,12 @@ router.post('/upscale-image', requireAuth, async (req: Request, res: Response): 
       console.log('[designer/upscale-image] ✅ Uploaded to GCS:', finalImageUrl.substring(0, 100) + '...')
     } catch (uploadError: any) {
       console.error('[designer/upscale-image] ❌ GCS upload error:', uploadError)
+      await giveBackCharge(charge)
       return res.status(500).json({
         error: 'Failed to upload upscaled image to storage',
         detail: uploadError.message
       })
     }
-
-    // Step 5: Deduct ITC from user wallet
-    const balanceBefore = wallet.itc_balance
-    const balanceAfter = wallet.itc_balance - IMAGE_UPSCALE_COST_ITC
-
-    const { error: updateError } = await supabase
-      .from('user_wallets')
-      .update({
-        itc_balance: balanceAfter
-      })
-      .eq('user_id', userId)
-
-    if (updateError) {
-      console.error('[designer/upscale-image] ❌ Failed to update wallet:', updateError)
-    } else {
-      console.log('[designer/upscale-image] 💰 Deducted', IMAGE_UPSCALE_COST_ITC, 'ITC tokens')
-
-      // Log the transaction
-      await logItcTransaction({
-        userId,
-        amount: -IMAGE_UPSCALE_COST_ITC,
-        type: 'debit',
-        balanceBefore,
-        balanceAfter,
-        description: `Upscaled image to ${scale}x resolution using AI`,
-        metadata: {
-          service: 'image_upscale',
-          scale,
-          originalImageUrl: imageUrl.substring(0, 100),
-          resultUrl: finalImageUrl.substring(0, 100)
-        },
-        relatedEntityType: 'processed_image',
-        relatedEntityId: finalImageUrl
-      })
-    }
-
-    const newBalance = balanceAfter
 
     console.log('[designer/upscale-image] ✅ Image upscaled successfully')
 
@@ -624,11 +641,12 @@ router.post('/upscale-image', requireAuth, async (req: Request, res: Response): 
       imageUrl: finalImageUrl,
       scale,
       cost: IMAGE_UPSCALE_COST_ITC,
-      newBalance
+      newBalance: charge.balanceAfter
     })
 
   } catch (error: any) {
     console.error('[designer/upscale-image] ❌ Unexpected error:', error)
+    if (charge) await giveBackCharge(charge)
     return res.status(500).json({
       error: error.message || 'Failed to upscale image'
     })

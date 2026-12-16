@@ -7,7 +7,7 @@ import { useAuth } from '../context/SupabaseAuthContext';
 import { useGuestGate } from '../components/GuestGate';
 import { useCart } from '../context/CartContext';
 import { useToast } from '../hooks/useToast';
-import { imaginationApi, apiFetch, flareApi } from '../lib/api';
+import { imaginationApi, apiFetch, flareApi, failureLine } from '../lib/api';
 import { supabase } from '../lib/supabase';
 import ErrorBoundary from '../components/ErrorBoundary';
 import type {
@@ -22,6 +22,7 @@ import type {
 } from '../types';
 import { SheetCanvas, AddElementPanel, ImageCompareModal, MrImagineModal, ReimagineItModal, ITPEnhanceModal, MakeProductModal } from '../components/imagination';
 import FlareLab from '../components/imagination/flare/FlareLab';
+import StickerPack from '../components/imagination/stickers/StickerPack';
 import type { FlareOp } from '../components/imagination/flare/flareGuide';
 import { StationSteps, ToolGroup, ToolRow, StationWelcome, AddWordsModal, type StationStep } from '../components/imagination/station/StationParts';
 import { IDEAS_TO_TRY } from '../components/imagination/station/stationIdeas';
@@ -173,6 +174,8 @@ const ImaginationStation: React.FC = () => {
 
   // Wallet state - fetch lazily since it's not loaded with user for performance
   const [walletBalance, setWalletBalance] = useState<number>(0);
+  // Bumped after a Sticker Pack run so the balance in the header re-reads.
+  const [walletTick, setWalletTick] = useState(0);
 
   // Fetch wallet balance on mount
   useEffect(() => {
@@ -188,7 +191,7 @@ const ImaginationStation: React.FC = () => {
       }
     };
     fetchWallet();
-  }, [user?.id]);
+  }, [user?.id, walletTick]);
 
   const itcBalance = walletBalance;
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -220,8 +223,11 @@ const ImaginationStation: React.FC = () => {
   const [showMakeProductModal, setShowMakeProductModal] = useState(false);
   const [showReimagineItModal, setShowReimagineItModal] = useState(false);
   const [showITPEnhanceModal, setShowITPEnhanceModal] = useState(false);
-  // Flare Lab — GPT Image 2.5 Flare edit tools with their guides (flare/FlareLab.tsx)
+  // Flare Lab — GPT Image Flare edit tools with their guides (flare/FlareLab.tsx)
   const [showFlareLab, setShowFlareLab] = useState(false);
+  // Sticker Pack; ?tool=stickers opens it on arrival (Crystal's store manager links here).
+  const [showStickerPack, setShowStickerPack] = useState(false);
+  const [stickerItc, setStickerItc] = useState<number | null>(null);
   const [reimagineItLayerId, setReimagineItLayerId] = useState<string | null>(null);
 
   // Canvas features state
@@ -323,7 +329,10 @@ const ImaginationStation: React.FC = () => {
   // Undo/Redo history
   useEffect(() => {
     flareApi.pricing()
-      .then(p => { const low = Number(p?.perImage?.low); if (Number.isFinite(low) && low > 0) setFlareFrom(low); })
+      .then(p => {
+        const low = Number(p?.perImage?.low); if (Number.isFinite(low) && low > 0) setFlareFrom(low);
+        const high = Number(p?.perImage?.high); if (Number.isFinite(high) && high > 0) setStickerItc(high);
+      })
       .catch(() => { /* chips fall back to the Lab's default */ });
   }, []);
 
@@ -452,6 +461,20 @@ const ImaginationStation: React.FC = () => {
     if (authLoading) return;
     loadInitialData();
   }, [id, authLoading, user?.id]);
+
+  // ?tool=stickers opens the Sticker Pack on arrival (Crystal's store manager links here). Read on the first render:
+  // the redirect to /imagination-station/<sheet id> drops the query before auth settles.
+  const wantStickers = useRef(searchParams.get('tool') === 'stickers');
+  useEffect(() => {
+    // Wait for a sheet's own address: the bare /imagination-station redirects and remounts, which would close it.
+    if (authLoading || !id || !wantStickers.current) return;
+    wantStickers.current = false;
+    if (requireAccount('studio-imagine')) setShowStickerPack(true);
+    const next = new URLSearchParams(searchParams);
+    next.delete('tool');
+    setSearchParams(next, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authLoading, id, requireAccount]);
 
   // Store pending image from URL params (to add after sheet is created)
   const [pendingImage, setPendingImage] = useState<{ url: string; name: string } | null>(null);
@@ -696,7 +719,8 @@ const ImaginationStation: React.FC = () => {
           const { data: sheetsData } = await imaginationApi.getSheets();
           setRecentSheets(sheetsData || []);
           if (sheetsData && sheetsData.length > 0) {
-            navigate(`/imagination-station/${sheetsData[0].id}`, { replace: true });
+            // The query rides along (?tool=stickers must survive the remount).
+            navigate(`/imagination-station/${sheetsData[0].id}${location.search}`, { replace: true });
             return; // remount loads it via the id branch above
           }
           // No sheets yet → auto-create a default so the studio + drawer are ready.
@@ -711,7 +735,7 @@ const ImaginationStation: React.FC = () => {
                 print_type: defaultType,
                 sheet_height: defaultHeight,
               });
-              navigate(`/imagination-station/${data.id}`, { replace: true });
+              navigate(`/imagination-station/${data.id}${location.search}`, { replace: true });
               return;
             }
           }
@@ -1302,7 +1326,7 @@ const ImaginationStation: React.FC = () => {
       }
     } catch (error: any) {
       console.error('Auto-Nest failed:', error);
-      toast.error('Auto-Nest failed', error.response?.data?.error || 'Please try again.');
+      toast.error('Auto-Nest failed', failureLine(error));
     } finally {
       setIsProcessing(false);
     }
@@ -1374,7 +1398,7 @@ const ImaginationStation: React.FC = () => {
       }
     } catch (error: any) {
       console.error('Smart Fill failed:', error);
-      toast.error('Smart Fill failed', error.response?.data?.error || 'Please try again.');
+      toast.error('Smart Fill failed', failureLine(error));
     } finally {
       setIsProcessing(false);
     }
@@ -1446,7 +1470,7 @@ const ImaginationStation: React.FC = () => {
       }
     } catch (error: any) {
       console.error('Remove Background failed:', error);
-      const msg = error.response?.data?.error || 'Please try again.';
+      const msg = failureLine(error);
       toast.error('Remove background failed', msg);
     } finally {
       setIsRemovingBg(false);
@@ -1562,7 +1586,7 @@ const ImaginationStation: React.FC = () => {
       }
     } catch (error: any) {
       console.error('Upscale failed:', error);
-      const msg = error.response?.data?.error || 'Please try again.';
+      const msg = failureLine(error);
       toast.error('Upscale failed', msg);
     } finally {
       setIsUpscaling(false);
@@ -1642,7 +1666,7 @@ const ImaginationStation: React.FC = () => {
       }
     } catch (error: any) {
       console.error('Enhance failed:', error);
-      const msg = error.response?.data?.error || 'Please try again.';
+      const msg = failureLine(error);
       toast.error('Enhance failed', msg);
     } finally {
       setIsEnhancing(false);
@@ -1895,7 +1919,7 @@ const ImaginationStation: React.FC = () => {
         setCompareModal({ isOpen: true, beforeImage: imageUrl, afterImage: newUrl, layerId: activeDesign.id, operation: 'Remove Background', revert: revertSnapshot });
         if (useTrial) { const { data: pd } = await imaginationApi.getPricing(); setFreeTrials(pd?.freeTrials || []); }
       } else { toast.error('Remove background failed', 'No image returned.'); }
-    } catch (err: any) { toast.error('Remove background failed', err.response?.data?.error || 'Please try again.'); }
+    } catch (err: any) { toast.error('Remove background failed', failureLine(err)); }
     finally { setIsRemovingBg(false); }
   };
 
@@ -1909,13 +1933,13 @@ const ImaginationStation: React.FC = () => {
     const revertSnapshot = { processedUrl: activeDesign.url, metadata: null as Record<string, any> | null };
     setDesigns(prev => prev.map(d => d.id === activeDesign.id ? { ...d, url: newUrl, history: [...d.history, newUrl] } : d));
     setShowFlareLab(false);
-    setCompareModal({ isOpen: true, beforeImage: activeDesign.url, afterImage: newUrl, layerId: activeDesign.id, operation: `Flare · ${label}`, revert: revertSnapshot });
+    setCompareModal({ isOpen: true, beforeImage: activeDesign.url, afterImage: newUrl, layerId: activeDesign.id, operation: `Imagination · ${label}`, revert: revertSnapshot });
   };
 
   const handleFlareAddNew = (urls: string[], label: string) => {
     const created: StudioDesign[] = urls.map((url, i) => ({
       id: `design-${Date.now()}-${i}-${Math.random().toString(36).substr(2, 9)}`,
-      name: `Flare ${label}`,
+      name: `Imagination ${label}`,
       url,
       originalUrl: url,
       history: [url],
@@ -1936,7 +1960,7 @@ const ImaginationStation: React.FC = () => {
       if (useTrial) { const { data: pd } = await imaginationApi.getPricing(); setFreeTrials(pd?.freeTrials || []); }
       return newUrl;
     } catch (err: any) {
-      toast.error('Upscale failed', err.response?.data?.error || 'Please try again.');
+      toast.error('Upscale failed', failureLine(err));
       return null;
     }
   };
@@ -1957,7 +1981,7 @@ const ImaginationStation: React.FC = () => {
         setCompareModal({ isOpen: true, beforeImage: imageUrl, afterImage: newUrl, layerId: activeDesign.id, operation: 'Upscale 2x', revert: revertSnapshot });
         if (useTrial) { const { data: pd } = await imaginationApi.getPricing(); setFreeTrials(pd?.freeTrials || []); }
       } else { toast.error('Upscale failed', 'No image returned.'); }
-    } catch (err: any) { toast.error('Upscale failed', err.response?.data?.error || 'Please try again.'); }
+    } catch (err: any) { toast.error('Upscale failed', failureLine(err)); }
     finally { setIsUpscaling(false); }
   };
 
@@ -1977,7 +2001,7 @@ const ImaginationStation: React.FC = () => {
         setCompareModal({ isOpen: true, beforeImage: imageUrl, afterImage: newUrl, layerId: activeDesign.id, operation: 'Enhance', revert: revertSnapshot });
         if (useTrial) { const { data: pd } = await imaginationApi.getPricing(); setFreeTrials(pd?.freeTrials || []); }
       } else { toast.error('Enhance failed', 'No image returned.'); }
-    } catch (err: any) { toast.error('Enhance failed', err.response?.data?.error || 'Please try again.'); }
+    } catch (err: any) { toast.error('Enhance failed', failureLine(err)); }
     finally { setIsEnhancing(false); }
   };
 
@@ -1995,7 +2019,7 @@ const ImaginationStation: React.FC = () => {
         setDesigns(prev => prev.map(d => d.id === activeDesign.id ? { ...d, url: newUrl, history: [...d.history, newUrl] } : d));
         setCompareModal({ isOpen: true, beforeImage: imageUrl, afterImage: newUrl, layerId: activeDesign.id, operation: 'Halftone', revert: revertSnapshot });
       } else { toast.error('Halftone failed', 'No image returned.'); }
-    } catch (err: any) { toast.error('Halftone failed', err.response?.data?.error || 'Please try again.'); }
+    } catch (err: any) { toast.error('Halftone failed', failureLine(err)); }
     finally { setIsHalftoning(false); }
   };
 
@@ -2503,6 +2527,11 @@ const ImaginationStation: React.FC = () => {
     setFlareOp(op);
     setShowFlareLab(true);
   };
+  const stickerPrice = isAdminUser ? 'Free' : `${stickerItc ?? 40} ITC each`;
+  const openStickers = () => {
+    if (!requireAccount('studio-imagine')) return;
+    setShowStickerPack(true);
+  };
   const surpriseIdea = async (): Promise<string | null> => {
     try {
       const { data } = await imaginationApi.getRandomIdea();
@@ -2660,6 +2689,7 @@ const ImaginationStation: React.FC = () => {
           <input ref={fileInputRef} type="file" accept="image/*" multiple onChange={handleFileUploadToDesigns} className="hidden" />
 
           <ToolGroup title="Make" icon={<Sparkles className="w-3.5 h-3.5" />}>
+            <ToolRow label="Sticker Pack" art="stickers" price={stickerPrice} onClick={openStickers} highlight title="Turn one picture into a whole pack of stickers" />
             <ToolRow label="Imagine with Mr. Imagine" art="imagine" price={priceLabel('generate')} onClick={() => openImagine('')} highlight title="Describe an idea and Mr. Imagine draws it" />
             <ToolRow label="Upload art" beforeIcon={<Upload className="w-4 h-4" />} afterSrc="/station/ideas/tiger.webp" price="Free" onClick={() => fileInputRef.current?.click()} busy={isProcessing} title="Upload your own images" />
             <ToolRow label="Add Words" art="words" price={priceLabel('generate')} onClick={() => { if (requireAccount('studio-imagine')) setShowAddWords(true); }} title="Type words and get styled lettering" />
@@ -2673,7 +2703,7 @@ const ImaginationStation: React.FC = () => {
             <ToolRow label="Print Cleanup" art="cleanup" price={labPrice} onClick={() => openLab('cleanup')} title="Clean noise and dirty edges before printing" />
             <ToolRow label="Restyle" art="restyle" price={labPrice} onClick={() => openLab('restyle')} />
             <ToolRow label="Variations" art="variations" price={labPrice} onClick={() => openLab('variations')} title="More versions of this design" />
-            <ToolRow label="Reimagine" art="reimagine" price={`${getFeaturePrice('reimagine_standard') || 1} ITC`} onClick={() => (activeDesign ? openReimagineItForDesign(activeDesign.id) : needDesign())} />
+            <ToolRow label="Reimagine" art="reimagine" price={`${getFeaturePrice('reimagine_standard') || 7} ITC`} onClick={() => (activeDesign ? openReimagineItForDesign(activeDesign.id) : needDesign())} />
             <ToolRow label="Enhance" art="enhance" price={priceLabel('enhance')} onClick={() => (activeDesign ? handleDesignEnhance() : needDesign())} busy={isEnhancing} />
             <ToolRow label="Halftone" art="halftone" price="Free" note="dot-screen" onClick={() => (activeDesign ? handleDesignHalftone() : needDesign())} busy={isHalftoning} />
             <ToolRow label="More Lab tools" icon={<Sparkle className="w-4 h-4" />} price={labPrice} note="text swap, team colors, blend" onClick={() => openLab('text')} title="Text Swap, Reference Blend, Clear Background, Team Colors" />
@@ -3326,7 +3356,7 @@ const ImaginationStation: React.FC = () => {
           layerName={reimagineItLayer.metadata?.name || 'Selected Image'}
           onAcceptReimaged={handleReimagineItAccept}
           onKeepOriginal={handleReimagineItKeepOriginal}
-          standardCost={getFeaturePrice('reimagine_standard') || 1}
+          standardCost={getFeaturePrice('reimagine_standard') || 7}
           premiumCost={getFeaturePrice('reimagine_premium') || 50}
         />
       )}
@@ -3343,6 +3373,17 @@ const ImaginationStation: React.FC = () => {
           onUse={handleFlareUse}
           onAddNew={handleFlareAddNew}
           onUpscaleForPrint={handleFlareUpscale}
+        />
+      )}
+
+      {showStickerPack && (
+        <StickerPack
+          isOpen
+          onClose={() => setShowStickerPack(false)}
+          imageUrl={activeDesign?.url ?? null}
+          isAdmin={isAdminUser}
+          onAddNew={handleFlareAddNew}
+          onSpent={() => setWalletTick((t) => t + 1)}
         />
       )}
 

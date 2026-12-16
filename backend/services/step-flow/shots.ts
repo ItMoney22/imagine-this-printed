@@ -12,6 +12,7 @@
 // primary product shot's `mockup_flat_lay` / `mockup_ghost_mannequin` slot —
 // no worker changes needed for Track B.
 import { supabase } from '../../lib/supabase.js'
+import { linkForStoredFile } from '../private-files.js'
 import {
   assertOffered,
   getGarment,
@@ -88,7 +89,7 @@ export interface ShotState {
   note?: string
   /**
    * The model that actually produced this card, e.g.
-   * `print-true/openai/gpt-image-2.5-flare+composite`,
+   * `print-true/openai/gpt-image-2.6-flare+composite`,
    * `black-forest-labs/flux-2-pro`, `google/nano-banana-2-lite`.
    *
    * DERIVED from the finished asset's own `metadata.model_id` in
@@ -327,9 +328,14 @@ export function productPrintsOnBack(product: { metadata?: any; print_locations?:
   return meta.print_placement === 'front-back' || meta.print_placement === 'back-only'
 }
 
-/** The artwork that prints on the back, when one has been tagged. */
-export function backArtworkUrl(product: { metadata?: any }): string | null {
-  return product.metadata?.print_artwork?.back_image || null
+/**
+ * A link to the artwork that prints on the back, when one has been tagged. A
+ * press file is stored as a gs:// reference (task cca4a8a3), which a renderer
+ * cannot open, so it is signed here. Null when nothing is tagged or it cannot
+ * be signed.
+ */
+export async function backArtworkUrl(product: { metadata?: any }): Promise<string | null> {
+  return linkForStoredFile(product.metadata?.print_artwork?.back_image)
 }
 
 /**
@@ -483,6 +489,13 @@ async function queueMockupJob(
     mockupRole = undefined
   }
 
+  // A back shot with tagged artwork must carry it. With no design_url the
+  // worker renders the FRONT design on the back, so a link that cannot be made
+  // stops the shot instead.
+  const backTagged = key === 'back' && !!meta.print_artwork?.back_image
+  const backDesignUrl = backTagged ? await backArtworkUrl(product) : null
+  if (backTagged && !backDesignUrl) throw new Error('Could not open the back artwork, so the back shot was not started')
+
   // Pre-claimed as 'running' at insert (Track B, 2026-09-02) — exactly the
   // `replicate_image_v2` pattern in routes/admin/ai-products.ts. Production
   // Render worker only ever picks up 'queued' rows, so this keeps it from
@@ -509,7 +522,7 @@ async function queueMockupJob(
         ...(key === 'back'
           ? {
               printPlacement: 'back-only',
-              ...(backArtworkUrl(product) ? { design_url: backArtworkUrl(product) } : {}),
+              ...(backDesignUrl ? { design_url: backDesignUrl } : {}),
             }
           : {}),
         stepKey: key,
@@ -756,7 +769,9 @@ async function runModelShot(
       // a wrong-design photo to the storefront the moment it's approved.
       const message = check.reason || 'Model shot failed design-fidelity QA'
       console.warn(`[step-flow/shots] ${productId} "${key}" failed QA (not mirrored): ${message}`)
-      await supabase.from('ai_jobs').update({ status: 'failed', error: message, updated_at: new Date().toISOString() }).eq('id', jobId)
+      // A rejected take was still drawn by something: record what, so a
+      // QA-failure rate per engine can be read straight off ai_jobs.
+      await supabase.from('ai_jobs').update({ status: 'failed', error: message, output: { url, ...(modelId ? { model_id: modelId } : {}) }, updated_at: new Date().toISOString() }).eq('id', jobId)
       await patchShotState(productId, key, { status: 'failed', error: message })
       return
     }
@@ -769,7 +784,7 @@ async function runModelShot(
       // log line (David 2026-09-10: "i need to know what is running what").
       ...(modelId ? { model_id: modelId } : {}),
     })
-    await supabase.from('ai_jobs').update({ status: 'succeeded', output: { url }, updated_at: new Date().toISOString() }).eq('id', jobId)
+    await supabase.from('ai_jobs').update({ status: 'succeeded', output: { url, ...(modelId ? { model_id: modelId } : {}) }, updated_at: new Date().toISOString() }).eq('id', jobId)
     // `check.degraded` means the shot came back as something other than what
     // was cast (today: both engines declined a child subject, so the youth
     // shirt was photographed empty). It is a usable photo, so this is a note

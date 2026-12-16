@@ -4,10 +4,12 @@ import multer from 'multer'
 import { transcribeAudio } from '../../services/transcribe.js'
 import { uploadFromBuffer } from '../../utils/storage.js'
 import { generateVoiceResponse } from '../../services/voiceGenerator.js'
+import { speakPaid, NotEnoughItc } from '../../services/paid-call.js'
 import { generateAssistantResponse, resetConversation, getDesignData, setGeneratedDesigns, setConversationStep, getConversationStep } from '../../services/designAssistant.js'
 import { generateProductImage } from '../../services/replicate.js'
 import { buildDTFPrompt } from '../../services/dtf-optimizer.js'
 import crypto from 'crypto'
+import { scrubEngineErrors, scrubEngineText } from '../../middleware/engine-error-scrub.js'
 
 // Voice-chat emits a 17-line emoji-prefixed trace per request: useful when
 // debugging the multi-stage pipeline (transcribe → assistant → TTS) live
@@ -17,6 +19,7 @@ import crypto from 'crypto'
 const debugLog: typeof console.log = process.env.DEBUG_VOICE ? console.log.bind(console) : () => {}
 
 const router = Router()
+router.use(scrubEngineErrors)
 const upload = multer({ storage: multer.memoryStorage() })
 
 /**
@@ -137,14 +140,19 @@ router.post('/', requireAuth, upload.single('audio'), async (req: Request, res: 
     debugLog('[voice-chat] 🎤 Generating Mr. Imagine voice response...')
     let voiceUrl: string
     try {
-      voiceUrl = await generateVoiceResponse(aiResponse.text)
+      // 2 ITC per started 10 seconds (money audit 2026-11-27, P4). A short wallet gets the
+      // words without the voice, not an error.
+      voiceUrl = (await speakPaid(userId, aiResponse.text)).audioUrl
     } catch (voiceError: any) {
-      console.error('[voice-chat] ❌ Voice synthesis failed:', voiceError)
-      return res.status(500).json({
-        error: 'Voice synthesis failed',
-        step: currentStep,
-        details: voiceError.message
-      })
+      if (!(voiceError instanceof NotEnoughItc)) {
+        console.error('[voice-chat] ❌ Voice synthesis failed:', voiceError)
+        return res.status(500).json({
+          error: 'Voice synthesis failed',
+          step: currentStep,
+          details: voiceError.message
+        })
+      }
+      voiceUrl = ''
     }
 
     const elapsed = ((Date.now() - startTime) / 1000).toFixed(2)
@@ -223,13 +231,19 @@ router.post('/generate-designs', requireAuth, async (req: Request, res: Response
       succeeded: result.outputs.filter((o: any) => o.status === 'succeeded').length,
     })
 
+    // A model that failed rides in this 200 with its raw error. The cleaned list is
+    // what gets stored too: /design-data and the next turn hand the stored one back.
+    const designs = await Promise.all(
+      result.outputs.map(async (output: any) => ({ ...output, error: await scrubEngineText(req, output.error) })),
+    )
+
     // Store generated designs in conversation state
-    setGeneratedDesigns(userId, result.outputs)
+    setGeneratedDesigns(userId, designs)
 
     // Return the generated designs
     res.json({
       success: true,
-      designs: result.outputs,
+      designs,
       message: 'Designs generated successfully',
     })
   } catch (error: any) {

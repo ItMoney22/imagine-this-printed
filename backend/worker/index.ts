@@ -7,6 +7,7 @@ import { startMrsImagineDaily } from './mrs-imagine-daily.js'
 import { startStepFlowStallSweep } from './step-flow-stall-sweep.js'
 import { startDeliveryTrackingSweep } from './delivery-tracking-sweep.js'
 import { startStoreRemindersSweep } from './store-reminders-sweep.js'
+import { startJiffyCostSync } from './jiffy-cost-sync.js'
 
 // Process-level crash handlers. Node 20 defaults to
 // --unhandled-rejections=throw, so ANY unhandled promise rejection anywhere in
@@ -65,5 +66,9 @@ startDeliveryTrackingSweep()
 // once. Needs RESEND_API_KEY. See
 // backend/worker/store-reminders-sweep.ts.
 startStoreRemindersSweep()
+// Monthly: Jiffy blank-cost sync, variant reprice, blank-line reseed, then a
+// negative-margin + cost-move report. See backend/worker/jiffy-cost-sync.ts and
+// docs/BLANK_COST_SYNC.md.
+startJiffyCostSync()
 
 console.log('Worker is running. Press Ctrl+C to stop.')

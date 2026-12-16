@@ -1,4 +1,4 @@
-// Flare Lab — the GPT Image 2.5 Flare edit surface behind Imagination Station.
+// Flare Lab — the GPT Image Flare edit surface behind Imagination Station.
 //
 // David 2026-09-24: "learn all the capabilities that gpt image can do and build
 // guides and steps in the imagination station".
@@ -20,10 +20,12 @@
 // Everything here except runFlare() is pure, so the recipes, sizing, pricing and
 // mask conversion are pinned by flare-studio.test.ts without a network.
 import sharp from 'sharp'
-import { editOpenAIImageMany } from './image-flow/providers/openai-image.js'
+import { editOpenAIImageMany, OPENAI_IMAGE_BUDGET_MODEL } from './image-flow/providers/openai-image.js'
 import type { LetteringVerdict } from './lettering-check.js'
+import { STICKER_STYLES, type StickerStyle } from '../shared/sticker-styles.js'
 
-export const FLARE_MODEL = 'gpt-image-2.5-flare'
+/** High, X-High and Max run here; see flareModelFor for the two cheaper tiers. */
+export const FLARE_MODEL = 'gpt-image-2.6-flare'
 
 export const FLARE_OPS = [
   'edit',
@@ -35,11 +37,25 @@ export const FLARE_OPS = [
   'recolor',
   'cleanup',
   'restyle',
+  'sticker',
 ] as const
 export type FlareOp = (typeof FLARE_OPS)[number]
 
+// The sticker styles live in backend/shared so the Sticker Pack picker can read them too.
+export { STICKER_STYLES, type StickerStyle }
+const MAX_STICKER_VARIANT = 24
+
 export const FLARE_QUALITIES = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 export type FlareQuality = (typeof FLARE_QUALITIES)[number]
+
+/**
+ * Draft and Good are the cheap tiers people explore on, so they stay on 2.5:
+ * 2.6 only matches its price at high and up. Measured on ITP's key on a 1536
+ * square, 2026-11-05: low $0.017 vs $0.044, medium $0.027 vs $0.071.
+ */
+export function flareModelFor(quality: FlareQuality): string {
+  return quality === 'low' || quality === 'medium' ? OPENAI_IMAGE_BUDGET_MODEL : FLARE_MODEL
+}
 
 export type FlareSize = 'standard' | 'large'
 
@@ -58,6 +74,9 @@ export interface FlareRequest {
   variations: number
   /** Ask for a transparent background on ops that don't imply one. */
   transparent: boolean
+  /** op 'sticker': which kind, and which copy of that kind in the pack (0 = first), so siblings differ. */
+  stickerStyle: StickerStyle | null
+  variant: number
 }
 
 /** Max references beside the source. The API takes 16 images; 6 keeps a call sane. */
@@ -105,6 +124,14 @@ export function validateFlareRequest(raw: any): { ok: true; req: FlareRequest } 
   const wanted = Number.isFinite(Number(raw.variations)) ? Math.floor(Number(raw.variations)) : op === 'variations' ? 3 : 1
   const variations = Math.max(1, Math.min(MAX_VARIATIONS, wanted))
 
+  const stickerStyle =
+    typeof raw.stickerStyle === 'string' && Object.prototype.hasOwnProperty.call(STICKER_STYLES, raw.stickerStyle)
+      ? (raw.stickerStyle as StickerStyle)
+      : null
+  if (op === 'sticker' && !stickerStyle) return { ok: false, error: 'Pick a sticker type' }
+  const v = Math.floor(Number(raw.variant))
+  const variant = Number.isFinite(v) ? Math.max(0, Math.min(MAX_STICKER_VARIANT, v)) : 0
+
   return {
     ok: true,
     req: {
@@ -116,10 +143,15 @@ export function validateFlareRequest(raw: any): { ok: true; req: FlareRequest } 
       textFrom,
       textTo,
       colors,
-      quality,
-      size,
-      variations,
+      // Stickers always run at high on 2.6 Flare (David: "we use gpt 2.6 images for it so we make sure we get great
+      // quaility"), on the standard price: the square is fixed, so 'large' would charge for pixels it never draws.
+      quality: op === 'sticker' ? 'high' : quality,
+      size: op === 'sticker' ? 'standard' : size,
+      // One sticker per call: the pack's size is the number of calls, never n.
+      variations: op === 'sticker' ? 1 : variations,
       transparent: raw.transparent === true,
+      stickerStyle: op === 'sticker' ? stickerStyle : null,
+      variant: op === 'sticker' ? variant : 0,
     },
   }
 }
@@ -236,16 +268,42 @@ export function buildFlarePrompt(req: FlareRequest): string {
         'Keep the same subject, composition and layout. Keep any text spelled exactly as it is.',
         NO_EXTRA_TEXT,
       ].join('\n')
+
+    case 'sticker': {
+      const style = STICKER_STYLES[req.stickerStyle ?? 'cartoon']
+      const words = req.stickerStyle === 'bubble'
+        ? extra
+          ? `The speech bubble reads exactly "${extra}" (${spellOut(extra)}), in bold rounded comic lettering.`
+          : 'The speech bubble holds one short, friendly word or two that suits the subject, spelled correctly.'
+        : NO_EXTRA_TEXT
+      return [
+        'Turn the main subject of this picture into one die-cut sticker.',
+        `STYLE: ${style.look}.`,
+        'KEEP who or what it is: the same identity, face, markings, colours, hair or fur, and any clothing or accessories, so anyone who knows the subject recognises it at a glance.',
+        // Measured 2026-11-08: without this the model filtered the photo, and cartoon, kawaii, emoji and patch came
+        // back as the same realistic sitting dog with an outline.
+        req.stickerStyle === 'photo'
+          ? 'Keep it photographic: the real subject, cleanly cut out.'
+          : 'REDRAW it from scratch in that style. Do not trace or filter the photo: no photographic texture, lighting or detail survives, only who the subject is. A new pose is welcome.',
+        req.variant > 0
+          ? `This is sticker ${req.variant + 1} of this style in the same pack: give it a clearly different pose, expression or angle from the first one.`
+          : 'Use a lively, flattering pose that reads well small.',
+        'One sticker only, centred, filling about 85% of the square, wrapped in a thick, even, clean white die-cut border that follows its outline.',
+        'Fully transparent background around the border: no scenery, no floor shadow, no frame and no painted grey-and-white checkerboard.',
+        words,
+      ].join('\n')
+    }
   }
 }
 
 /** Background to request: transparent for the ops that are ABOUT transparency, else the source's own. */
-export function backgroundFor(req: FlareRequest, sourceHasAlpha: boolean): 'transparent' | 'opaque' | undefined {
-  if (req.op === 'transparent') return 'transparent'
+export function backgroundFor(req: FlareRequest, sourceHasAlpha: boolean): 'transparent' | 'opaque' {
+  if (req.op === 'transparent' || req.op === 'sticker') return 'transparent'
   if (req.transparent) return 'transparent'
-  // A cut-out stays a cut-out. Otherwise omitted, so the edit endpoint keeps
-  // the source's own background.
-  return sourceHasAlpha ? 'transparent' : undefined
+  // A cut-out stays a cut-out, and solid art stays solid. Always said out loud:
+  // left unset, a masked edit on 2.6 turned a solid black background
+  // semi-transparent with a halo round the art (task f023a1e4, 2026-11-05).
+  return sourceHasAlpha ? 'transparent' : 'opaque'
 }
 
 const SIZE_LONG_EDGE: Record<FlareSize, number> = { standard: 1536, large: 2560 }
@@ -329,7 +387,7 @@ export interface FlareResult {
   images: Array<{ url: string; modelId: string; lettering?: LetteringVerdict | null }>
   prompt: string
   size: string
-  background: 'transparent' | 'opaque' | 'source'
+  background: 'transparent' | 'opaque'
 }
 
 /** Run one Flare Lab tool end to end and store the outputs under users/<uid>/flare/. */
@@ -354,7 +412,8 @@ export async function runFlare(req: FlareRequest, userId: string): Promise<Flare
     if ((await maskCoverage(mask)) < 0.002) throw new Error('The painted area is empty — paint over what you want changed')
   }
 
-  const out = flareSize(w, h, req.size)
+  // A sticker is always a square, whatever the photo's shape.
+  const out = req.op === 'sticker' ? { w: 1024, h: 1024 } : flareSize(w, h, req.size)
   const background = backgroundFor(req, hasAlpha)
   const prompt = buildFlarePrompt(req)
 
@@ -370,13 +429,15 @@ export async function runFlare(req: FlareRequest, userId: string): Promise<Flare
     background,
     mask,
     n: req.variations,
-    model: FLARE_MODEL,
+    model: flareModelFor(req.quality),
+    // One llm_spend row per Flare Lab run, per tool: app:imagine-this-printed/flare-<op> (task 59895fbb).
+    spendAction: `flare-${req.op}`,
   })
 
   return {
     images: images.map((i) => ({ url: i.url, modelId: i.modelId })),
     prompt,
     size: `${out.w}x${out.h}`,
-    background: background ?? 'source',
+    background,
   }
 }

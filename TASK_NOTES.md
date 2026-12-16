@@ -1,5 +1,297 @@
 # TASK_NOTES
 
+## Current request (2026-11-07) — paid admin invoices stayed unpaid, missed Collected, alerted nobody (task 1af37caf, zero-earth019)
+
+David 11/7: "we got a invoice paid from someone on ITP i got no indication ... its not even counted on money collected."
+handleInvoicePaid returned at its first line on a blank metadata.founder_id, which every admin invoice has.
+
+Decisions:
+- David's alert: bell + team email (how a paid order reports) plus household notify with channels ['email'], because neither of the first two is addressed to him. No Becky ping: an invoice is not an order row.
+- Revenue Collected counts an invoice unless its order_id points at an order already counted as paid; then the order is the record.
+- The dashboard reads invoices through GET /api/invoices, not the table: RLS shows a browser only the invoices that user created. That route is already live, so no Vercel/Render skew.
+- paid_at is Stripe's status_transitions.paid_at on both paths, falling back to now.
+
+### File shortlist (approved scope — 2026-11-07 invoices)
+- `backend/routes/stripe.ts`, `backend/routes/stripe.invoice-paid.test.ts` (new)
+- `backend/services/invoice-paid-alert.ts` (new), `backend/utils/email.ts`
+- `backend/scripts/backfill-paid-invoices.ts` (new; dry run unless --apply)
+- `src/pages/AdminDashboard.tsx`, `src/types/index.ts`, `src/utils/revenue-collected.ts` (+ test, new)
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-07 (zero-earth019): replay test 6 red on the old handler, then 18/18 with the fix; full suite 245 files / 3215 pass; root tsc 0, backend tsc the 6 known TS2742. Walked a local build on made-up data at 1400 and 390. Backfill NOT run: no ITP Stripe or database key reaches this window.
+- 2026-11-07 (zero-earth019): a live delivery check on household notify answered 200 with sent:false, "no channels enabled": production has no default channel. The alert now names email and logs when no channel delivered.
+
+## Current request (2026-11-04) — request logs stop carrying secret headers, then PRINT_BRIDGE_TOKEN rotates (task f2cadac6, sifu)
+
+pino-http wrote every request's headers to the host's logs in plain text: the bridge token on every 5-minute pull,
+shopper session tokens, cookies.
+
+Decisions:
+- `redact` sits on the base pino logger, so pino-http's child and every `req.log` inherit it. One list of header names in
+  `backend/lib/log-redaction.ts`, because index.ts boots the server on import and a test cannot load it.
+- Beyond the card's list: x-webhook-secret, x-health-probe-token, stripe-signature, svix-signature, x-replicate-signature,
+  every secret-shaped header the API reads. The test fails if backend code reads one the list does not name.
+  x-vercel-proxy-signature too: the API never reads it, but 12 hours of live logs showed it arriving.
+- Rotation comes AFTER this is live, or the new token is written to the same logs within five minutes.
+
+### File shortlist (approved scope — 2026-11-04 log redaction)
+- `backend/lib/log-redaction.ts` (+ test, new), `backend/index.ts` (import + one option), `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-04 (sifu): redaction built, 7 tests; four deliberate breaks of the list each turned a test red. The real
+  index.ts booted on fake env logged [redacted] for all six headers sent, zero raw values in stdout or stderr.
+
+## Current request (2026-11-05) — give back the 50 ITC when /create fails after charging (task fed33097, vinny-carbone)
+
+POST /api/user-products/create charges before it calls the model; a failure after that kept the 50 ITC.
+
+Decisions:
+- Not a copy of the /variations refund: that one writes back the balance it read before the slow call and writes no
+  ledger row, so there is no ledger shape to match. This adds to the live balance under the optimistic lock (routes/tryon.ts).
+- Refund row keys to the charge with metadata.refunded_transaction_id, the key itc_transactions_one_refund_per_debit
+  enforces. refund_itc_for_debit() refuses design_generation debits, so it is not used.
+- A failed ai_jobs insert now refunds and answers 500, as /variations does: it used to answer 200 and the page sat at 90%.
+
+### File shortlist (approved scope — 2026-11-05 /create refund)
+- `backend/routes/user-products.ts`: POST /create only; the charge row reads its id back, nothing else about the charge moves
+- `backend/routes/user-products.create-refund.test.ts` (new)
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-05 (vinny-carbone): scope filed; branch fast-forwarded to main 8720573b (it sat 68 behind).
+- 2026-11-05 (vinny-carbone): refund on the catch, both early 500s and the ai_jobs failure. 15 route tests through real
+  auth, 12 red first; 13 deliberate breaks all caught, a literal /variations copy turns 12 red. verify green: 244 files,
+  3212 tests. Sizing query NOT run on prod: Sifu refused the only key that reaches it, so it went to Nine on a card.
+
+## Current request (2026-11-05) — give the ITC back when a paid image job fails in the worker (task f6d2643f, marcus-wolfe)
+
+fec7dda5 (SHIP 40785280; this branch carries it, so either can land first) covers failures inside POST /create. A job that queues fine and
+then fails in the worker kept the 50 ITC. Same hole on /variations: three jobs on one 25 ITC charge.
+
+Decisions:
+- The worker settles from a sweep at the end of every tick, not from each failure site. 'failed' is written from four
+  places (worker catch, worker poll, /:id/status poll, replicate-callback), and a sweep that reads the status catches all
+  of them and retries a refund that hit a database blip.
+- The latch sits on the charge's own ledger row: metadata.refund_claim, compare-and-swap. NOT on ai_jobs.output: the admin
+  retry route wipes output, so the creator-studio latch copied here would pay twice. NOT per job: three variation jobs
+  share one charge, and the money is what can only be owed once.
+- The guard index (itc_transactions_one_refund_per_debit): its migration file reached main 11/4 (422951b4, train:
+  refund-guard), but nothing on record says that SQL ever ran on prod, and query 3 (card 91cf3f07) has not run. So live
+  state is UNKNOWN. The latch does not need the index either way. No new migration: 20261013120000 already holds it, is
+  idempotent, and is what to apply if query 3 comes back empty.
+- /variations: ONE refund row per charge, once all three jobs are done, for the share that failed: round(25 x failed / 3)
+  = 8, 17, 25. One row because the guard index allows one row per debit; waits because a blocked sibling may still deliver.
+- A blocked, queued or running job on the charge holds the whole charge. Blocked is held, not failed.
+
+### File shortlist (approved scope — 2026-11-05 worker refund)
+- `backend/services/itc-charge-refund.ts` (new): the sweep, the latch, the /variations rule
+- `backend/worker/ai-jobs-worker.ts`: one call at the end of processQueuedJobs
+- `backend/worker/ai-jobs-worker.charge-refund.test.ts` (new): real route + real worker loop + real admin retry
+- `backend/routes/user-products.ts`: POST /create and POST /:id/variations stamp the charge id on the job; the
+  /variations charge row reads its id back. Nothing else in /variations moves: its refund bugs are card 948f9e12.
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-05 (marcus-wolfe): scope filed; branch fast-forwarded to fec7dda5 (it sat 68 behind main, and the refund
+  shape the card names only exists on that commit).
+- 2026-11-05 (marcus-wolfe): sweep, latch and /variations rule built; 47 tests through the real routes, real worker loop
+  and real admin retry, 34 red first. Real Postgres + PostgREST, 8 racing sweeps x 40 charges: 39 overpaid with the latch
+  removed, 0 with it, with or without the guard index. A read-through found a worker that lost the latch closed the job,
+  stranding a refund its holder was about to retry; fixed test first, it now waits and only gives up on a dead latch.
+
+## Current request (2026-11-05) — lock the ITC charge write in /create and /variations (task 8572ffe6, ada-brooks)
+
+Both charges read the balance, subtract, and write with no check that it still holds, so a credit landing in that gap
+is erased. Wallet 70, /create reads 70, a 50 ITC refund lands (120), the charge writes 20: the refund is gone.
+
+Decisions:
+- A lock miss RETRIES, 3 attempts like the refunds, and re-checks the balance on every read. Failing the request would
+  turn a customer's refund into a failed paid click. The re-check matters because a spend can land in the gap too, and
+  nothing in the database stops a wallet going negative: decrement_itc and its non-negative CHECK are recorded as never
+  applied (supabase/migrations/MIGRATION_LEDGER.md), which is also why this is the lock and not that RPC.
+- Too little left after a re-read answers the 402 the client already handles, with the fresh balance. A balance that
+  keeps moving past 3 attempts answers 409 with nothing taken, as imagination-station.ts does.
+- The refund code is not touched: takeFromWallet sits beside it and copies the lock. 948f9e12 generalises
+  addBackGenerationCost and refundGenerationCharge, so sharing a helper with them now would collide with that card.
+- Based on Marcus's cc4e440c, not main: the refund, the test file and the job stamp only exist there.
+
+### File shortlist (approved scope — 2026-11-05 charge lock)
+- `backend/routes/user-products.ts`: takeFromWallet + refuseCharge, used by the take-write in POST /create and POST
+  /:id/variations. The /variations refund stays as it is: card 948f9e12.
+- `backend/routes/user-products.create-refund.test.ts`: the race tests, one set per route
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-05 (ada-brooks): scope filed; branch fast-forwarded to cc4e440c (it sat 68 behind main, and the lock and the
+  test file the card names only exist on that branch).
+- 2026-11-05 (ada-brooks): lock built on both routes; 16 new route tests, 13 red first (wallet left at 20 where 70 is
+  right, the card's own example), 21 of 21 deliberate breaks caught. Real Postgres + PostgREST, real routes against the
+  real worker refund, 60 races a route, run twice: 0 refunds erased with the lock, 18-22 of 60 on /create and 48-53 of 60
+  on /variations with the lock line removed. The first rig run was thrown out: its control erased 0 of 60 on /create, so
+  it never reached the race. Same rig found the unlocked charge gave 7 free designs per 8 parallel clicks; now 0.
+- 2026-11-05 (ada-brooks): a refused charge now logs who it hit: a balance with more digits than a JS number holds misses
+  the lock every time (409, nothing taken, proven on the rig) and would otherwise leave no trace. Test first; every proof
+  re-run on this tip: 18 new route tests, 23 of 23 breaks caught, race 0 erased against 20 and 53 of 60 with no lock.
+
+## Current request (2026-11-05) — the same lock on the other 7 ITC charges (task 08f10cb1, cole-iverson)
+
+POST /download, /:productId/buy-digital, community boost-paid, realistic-mockups generate, imagination-pricing deductITC,
+wallet payout-request and the /deduct-itc fallback all read the balance, subtract and write with no check it still holds.
+Based on Ada's f33b13f2 (SHIP b649db25), not main: the card's line numbers and the shape to copy only exist there.
+
+Decisions:
+- ONE helper, backend/services/itc-wallet.ts, moved out of user-products.ts. Seven copies of a money lock is seven places
+  to get it wrong; it takes the client as an argument because imagination-pricing has its own. /create and /variations
+  move onto it and answer byte for byte as they did.
+- buy-digital and payout-request do NOT retry a miss. Each has an "already bought / already pending" guard that runs
+  before the charge, so re-reading and charging again walks past it: a double click would pay twice for one download,
+  or file two payouts. One try, then 409 with nothing taken, and the next try lands on the guard. Measured: the plain
+  retry lost more than one price in 20 of 20 runs on both routes (67 charges for 20 downloads, 64 payouts for 20).
+- buy-digital reads the wallet BEFORE its ownership check, as payout-request already did. Reading after it, a click could
+  pass the check and then read a clean balance behind the first charge: 1 to 3 runs in 20. Now 0 of 60. Every answer is
+  the same, pinned by tests. Narrowed, not closed: only a unique key on the purchase closes it, and that is a migration.
+- imagination-ai.ts takes the charge out of the try whose catch refunds it. Every refusal there would otherwise refund a
+  charge that never landed, which pays the customer for being refused. The lock makes refusals routine, so this is part
+  of "nothing taken", not a separate fix.
+- studio-flow.ts meterITC catches a refused charge. It is async middleware on Express 4, so a throw there is an unhandled
+  rejection on an API with no handler for one, not a 500.
+- SCOPE WIDENED, ONE ARGUMENT: realistic-mockups /generate passes the balance from BEFORE the charge to refundGeneration,
+  which adds the cost to it, so a failed upload leaves the customer 25 up. It now passes the balance the charge left. The
+  stale unlocked write inside refundGeneration stays, listed with the other credit sites.
+- The 5 credit sites are read and listed, not fixed (the card's default): follow-up card.
+- Not the RPC: decrement_itc and its CHECK are recorded as never applied. Applying them needs its own ruling.
+
+### File shortlist (approved scope — 2026-11-05 charge lock, the other 7)
+- `backend/services/itc-wallet.ts` (+ test, new)
+- `backend/routes/user-products.ts`, `backend/routes/community.ts`, `backend/routes/realistic-mockups.ts`, `backend/routes/wallet.ts`
+- `backend/services/imagination-pricing.ts`, `backend/services/imagination-ai.ts` (charge out of the refunding try)
+- `backend/routes/studio-flow.ts` (+ `studio-flow.test.ts`, meterITC answers a refusal)
+- `backend/routes/itc-charge-lock.test.ts`, `backend/services/imagination-pricing.charge-lock.test.ts` (new)
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-05 (cole-iverson): scope written after reading all 12 sites and every caller, before any code.
+- 2026-11-05 (cole-iverson): tests first, 48 red on the unlocked code. The fake's reads aliased live rows and hid the mint
+  (a stale read updated itself), so reads now hand back copies; the mint test then went red, 55 ended at 80.
+- 2026-11-05 (cole-iverson): built at 50aa7734 and 69c523de. Real Postgres 18.6 + PostgREST 16.5, 3 runs: 0 of 60 erased on
+  all 7 with the lock, 12 to 59 of 60 with it removed; 8 at once on one charge's money: 0 free v 134 to 140. Failed upload:
+  0 up v 250 up over 10 tries. 64 deliberate breaks: 62 caught, 2 equivalent. verify 248 files, 3360 tests. Backend tsc clean.
+  Proof and the credit-site findings: E:/memory/watchtower/assets/08f10cb1/.
+
+## Current request (2026-11-01) — Etsy pet order: --apply fixes the order and re-queues the line (task 4ef9db82, zero-earth019)
+
+Follow-up of 5d007181 (ada-brooks 7daf849; this branch is a fast-forward of it). A held Etsy pet ornament line, re-run
+with --photo/--pet/--stock, wrote files only: order_items kept print_file_path null and the bridge's /queue cursor
+(orders.paid_at) had passed the order, so the fix never reached the printer.
+
+Decisions:
+- `--apply` on scripts/etsy-pet-order.ts writes petLineMeta onto the order_items row of order ETSY-<receipt> whose
+  metadata.etsy_transaction_id matches, keeps the row's own keys, and stamps `metadata.print_requeued_at`. Without
+  --apply the order is never touched. Only a line that BUILT is written (a held re-run never replaces the row).
+- Re-queue = a stamp, not a pull-by-order route (none exists, and the factory already polls /queue): /queue sends every
+  paid order's stamped lines on every pull whatever `since`, never moves the cursor for them, marks them `requeuedAt`.
+  The factory dedupes on (itpOrderId, lineItemId); the fixed line's lineItemId is product:<print folder>, new, so it
+  lands as a new print with its parts.
+- Cleared by POST /status printing / insert_pause / ready_for_packing / shipped_soon (moved to
+  `metadata.print_requeue_cleared`); a 7-day window is the backstop. No schema change (jsonb).
+- --apply re-runs the same pipeline; storage is content-addressed (print folder = hash of the values, portrait cached
+  by photo), so existing files are reused, not rewritten.
+
+### File shortlist (approved scope — 2026-11-05 creator studio refund once, task b8074ada)
+- `backend/routes/creator-studio.ts` (status route: mark moves to input), `backend/routes/admin/ai-products.ts` (retry
+  carries an old output mark across), `backend/routes/creator-studio.refund-once.test.ts` (new), `TASK_NOTES.md`
+- 2026-11-05 (vinny-carbone): reproduced first, real routes: one retry left the wallet at 160, five at 320, on a 120 start.
+  The mark now lives in input. Output is still read, and the retry carries an old output mark across, because a plain
+  move would have refunded every job already refunded. 20/20 route tests, 15/15 mutants, verify 3217 green; real Postgres
+  + PostgREST run twice: 0/40 overpaid with the fix, 40/40 with the claim filter removed.
+
+### File shortlist (approved scope — 2026-11-01 Etsy pet re-queue)
+- `backend/scripts/etsy-pet-order.ts` (--apply)
+- `backend/services/pet-ornament/etsy-order.ts` (+ test: applyEtsyPetLine)
+- `backend/services/print-requeue.ts` (+ test, new: the stamp's key, window, clear rule; shared by writer and bridge
+  so they cannot drift, and so the route does not import the drawing/vision graph)
+- `backend/routes/print-bridge.ts` (/queue re-queued lines, /status clear) + `backend/routes/print-bridge.requeue.test.ts` (new)
+- `backend/scripts/etsy-pet-requeue-proof.ts` (new: the live end-to-end proof, one backdated test order, deleted after)
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-01 (zero-earth019): built --apply + stamp + /queue + /status clear; vitest 216 files / 2844 pass (17 new);
+  backend tsc 0, root tsc -b 0, no type errors in touched files under the esnext scripts+tests check. Live proof PASS
+  (E:/memory/watchtower/projects/imagine-this-printed/2026-11-01-4ef9db82-etsy-pet-requeue/proof.json): ingest held
+  ETSY-9000000202 (paid_at backdated behind the factory cursor), /queue before = absent, re-run without --apply = row
+  unchanged, --photo --apply = print_file_path + stamp, /queue = the line with 4 petOrnamentParts (all 200), cursor
+  unmoved, POST /status printing = cleared; test order deleted.
+
+## Current request (2026-11-04) — sign print_artwork on read (task cca4a8a3, iahhm)
+
+Follow-up of 4c100f9f. products.metadata is public on an active product, so a link stored there is a working link to
+the file. Press files now go in as gs:// references and are signed per read. Built on Pluto's unshipped 4996e11
+(fast-forward), so this ships with or after SHIP da5c4ebd.
+
+Decisions:
+- The signing route sits on team-plate (requireAuth + requireAdmin), never the step flow router: that one is also
+  mounted for customers, and requireStudioAccess skips the admin check on that lane.
+- A back shot whose art cannot be signed fails. With no design_url the worker renders the FRONT on the back.
+- Sources (originals, print_upscale.from) that nothing else needs move private: a reference to a public file protects
+  nothing. Folgers' source stays public because metadata.gcs_path uses it; only its signature goes.
+- The card named the AdminDashboard form, but openEditProductModal has no caller. Edit opens AdminProductEditModal,
+  which never reads print_artwork, and create only writes fresh public uploads. So that file is unchanged.
+- src/lib/api.ts:764 on the card is a comment; MockupStep and productPrintsOnBack only test truthiness.
+- Converting the rows waits for the ship: live code cannot sign gs://. print-artwork-to-refs.mjs does it after live.
+
+### File shortlist (approved scope — 2026-11-04 print_artwork)
+- `backend/services/private-files.ts` (+ test): refForStoredLink
+- `backend/routes/admin/ai-products-step-flow.ts` (+ test): adopt writes refs; ensureBackArtworkAsset opens them
+- `backend/services/step-flow/shots.ts` (+ test): backArtworkUrl signs; back shot fails rather than render the front
+- `backend/routes/team-plate.ts` (+ `team-plate.print-artwork.test.ts`, new): GET /:productId/print-artwork
+- `backend/scripts/lib/private-move-rules.mjs` (+ test), `backend/scripts/move-last-private-files.mjs`
+- `backend/scripts/print-artwork-to-refs.mjs` (new): after-live conversion
+- `src/lib/api.ts`, `src/pages/TeamStudio.tsx`
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-04 (iahhm): built the above. Rolled-back rehearsal on the real Spartans row, read as a signed-in customer:
+  27/27, row byte for byte unchanged after. Real reader on the real bucket 8/8. Team Studio walked on a built copy at
+  1400 and 390 with a throwaway draft (deleted after). Two source files copied to the private bucket, md5 matched;
+  nothing else changed live.
+
+## Current request (2026-11-01) — Etsy pet ornament order -> print files (task 5d007181, ada-brooks)
+An Etsy sale of the create-your-own pet ornament (draft 4607572810) must turn into the same print files as a site
+checkout: read the pet name (max 12) and the buyer's uploaded photo from the transaction personalization, pick the
+pet type from the photo (cat/dog/bunny, no new buyer question), run services/pet-ornament/* unchanged, and leave the
+order line the print bridge turns into petOrnamentParts. One command for a receipt id; the receipt poller does the
+same for new sales. Etsy calls here are reads only.
+
+### File shortlist (approved scope — 2026-11-01 Etsy pet orders)
+- `backend/services/etsy-personalization.ts` / `.test.ts` (new: multi-answer reader + photo download)
+- `backend/services/pet-ornament/pet-detect.ts` / `.test.ts` (new: pet type from the photo)
+- `backend/services/pet-ornament/etsy-order.ts` / `.test.ts` (new: Etsy line -> print files)
+- `backend/services/pet-ornament/store.ts` (signed-parts helper + print_check spec, shared with the bridge and scripts)
+- `backend/routes/print-bridge.ts` (calls the shared signed-parts helper; no behaviour change)
+- `backend/scripts/etsy-pet-order.ts` (new: the command), `backend/scripts/pet-ornament-build.ts` (shared spec)
+- `backend/worker/etsy-receipt-ingest.ts` / `.test.ts` (pet lines built at ingest, before the order insert)
+- `backend/services/etsy.ts` (export the api-key header + a one-receipt read)
+- `backend/shared/pet-ornament.ts` / `.test.ts` (ADDED mid-task: the live seeded row dff53dc2 stores pets as
+  {id,label} objects and parsePetOrnament read only ids, so the product parsed as null - not a pet ornament - on
+  the site, at checkout, in the bridge and here; the parser now reads both)
+- `CLAUDE_TASK.md`, `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-01 (ada-brooks, Earth, task 5d007181): fast-forwarded this branch onto 200549e (pet ornament merge). Etsy pet
+  order -> print files: services/etsy-personalization.ts reads every property_id 54 answer (unescaped; upload answers =
+  URLs; only Etsy https hosts fetched, Etsy API headers only on a 401/403 and never off Etsy); pet-detect.ts reads the
+  pet type off the photo (house vision model, low detail; no animal -> held; unsure/no answer -> closest/first pet,
+  flagged); pet-ornament/etsy-order.ts runs portrait.ts + store.ts unchanged and returns checkout's line shape
+  (petLineMeta = checkout's order_items keys + etsy_pet). The receipt poller builds pet lines BEFORE the order insert
+  (bridge settles 60 s after paid_at; a drawing can take longer) and skips a receipt that is already an order.
+  scripts/etsy-pet-order.ts = the command (GET-only Etsy, token never refreshed). Bridge now calls the shared
+  signedPetParts. FOUND + FIXED: the live seeded row dff53dc2 stores pets as {id,label}, parsePetOrnament read ids
+  only -> the product parsed as null everywhere; parser reads both. etsy_listings row 754b08d9 maps 4607572810 ->
+  dff53dc2 (state draft: inert to the publish worker). Proof: test receipt (real lab photo) -> dog 99% -> 4 STLs +
+  print_spec.json; Saturn print_check PASS (0.0 mm2 wrong colour, 14.67 g, 1h 9m 46s); runner intake (dtc ce66c954)
+  accepts the bridge line. Gates: tsc -b 0, backend tsc 0, vitest 214 files / 2827 pass.
+
 ## Current request (2026-10-26) — Crystal's own referral link + her cut by Stripe transfer (task 1a699ba8, zero-pluto)
 
 David 10/26: "if one of her referrals use her link and buy a shirt she gets a cut. She needs her own link to give her
@@ -40,6 +332,125 @@ Decisions:
   main + 580c4f3 + Dr Dill's discount codes f9d8117 (SHIP a7a8eba8) on one branch; StoreManager imports + TASK_NOTES
   unioned; referral migration renamed 20261026210000 -> 20261026211000 (the inbox owns 210000) with its ledger row.
 
+## Current request (2026-11-05) — lock the remaining ITC charges, Stripe cashout first (task 7829adc6, ty-vale)
+
+The charges 08f10cb1 did not reach: the Stripe cashout, itc-to-credit, process-full-itc-payment, the three designer tools,
+the worker's 3D jobs and the ITC part of a card order. Based on Cole's 6179140d (SHIP 0bf3d966), not main: the shared
+helper only exists there. Full audit: E:/memory/watchtower/assets/7829adc6/audit.md.
+
+Decisions:
+- Cashout takes one try: /connect/cashout's pending-request guard runs first and is a plain read. The charge is out of
+  the try whose catch paid it back. Nothing goes back once money has moved: a transfer with no payout is reversed first, a
+  reversal that fails keeps the ITC taken and marks the row, and a payout that went out stands even if its records fail.
+- Designer tools: the price comes BEFORE the paid work, so a refusal costs nothing and no finished work is ever in
+  question. Work that then fails gives the price back, once. This is the "refuse before the work" option on the card.
+- order-payment: no more Math.max(0, ...). A short wallet has nothing taken, and the order goes On Hold, still paid, with
+  orders.metadata.itc_shortfall and a bell. It keeps the default retry: its claim is one atomic UPDATE, so only one
+  delivery gets there. The worker keeps it too, for the same reason (claimQueuedJob). The hold stops shipping (the order
+  state machine refuses on_hold to shipped) but not /print-bridge/queue, which reads payment_status only. Left alone on
+  purpose: skipping held orders there would let the cursor pass them, and a released order would then never print.
+- A guard that is a plain read takes attempts: 1; a guard that is one atomic write does not. Written on the helper.
+  That found two more: creator-studio /select-image (replay guard) and studio-flow meterShotsOnce (studio_billing stamp)
+  both ran a plain-read guard into deductITC's default retry. deductITC and meterITC now take attempts. Narrowed, not
+  closed: the stamp lands when the response finishes, so a second click during a long first one still pays.
+- Worker: a job charges once, keyed by metadata.job_id on the ledger row, because the 12-minute sweep re-runs a stuck job
+  from the top. A refused charge is no longer refunded by the catch around it.
+- addToWallet added beside takeFromWallet, in the shape c2257f7a asks for: the give-backs on these paths needed it. That
+  closes stripe-connect's two stale write-backs and worker refundItc on that card's list. The rest stay with it.
+- takeForStoreCredit: both balances in one statement, both locked. Two writes could lose the ITC between them.
+- takeFromWallet refuses a NaN or negative cost: NaN goes over the wire as null and blanks the wallet.
+- SCOPE WIDENED, ONE SITE: 3d-models purchase-download charged through a deduct_itc function no migration defines and prod
+  does not have (404 PGRST202), error ignored, so every licence was free. Locked like the rest, and its licence write is
+  conditional, because a real Postgres still paid twice in 2 of 20 runs without that.
+- Not the RPC: decrement_itc stays unapplied. It needs David's ruling, filed as an APPROVE card.
+
+### File shortlist (approved scope — 2026-11-05 remaining charges)
+- `backend/services/itc-wallet.ts` (+ test), `backend/services/stripe-connect.ts`, `backend/services/order-payment.ts`
+- `backend/routes/wallet.ts`, `backend/routes/designer.ts`, `backend/routes/3d-models.ts`
+- `backend/worker/ai-jobs-worker.ts`
+- `backend/services/imagination-pricing.ts` (+ `.charge-lock.test.ts`), `backend/routes/creator-studio.ts`,
+  `backend/routes/studio-flow.ts` (+ test): one try past a plain-read guard, added to scope after the guard sweep
+- `backend/routes/itc-charge-lock-rest.test.ts` (new), `backend/routes/checkout.live-opt-in.test.ts` (its fake reads back a write)
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-05 (ty-vale): read all 9 listed sites and every caller first; red run on the unlocked code, then the fixes.
+- 2026-11-05 (ty-vale): red 78 of 119 on the unlocked code. Real Postgres + PostgREST, 3 runs: 0 credits erased and 0 sold on
+  the same money with the lock at all 9 sites; the control erased 22-48 of 60 per site. 65 deliberate breaks: 62 caught, 3
+  equivalent. The worker mint has its own hotfix patch. Kit: E:/memory/watchtower/assets/7829adc6/.
+
+## Current request (2026-11-05) — refund a hung 3D job, stop the sweep re-running a live Tripo job (task 80d59527, lucas-blaze)
+
+Two gaps in processQueuedJobs, found beside 7829adc6. Based on Ty's 4a73bf2d, not main: the refundItc keyed to the job only
+exists on that stack, and main's takes no job at all. Backstory: E:/memory/watchtower/assets/7829adc6/audit.md.
+
+Decisions:
+- The ledger decides what a hung job is owed, not the job row. refundItc pays when it finds no ledger rows, because its other
+  callers have just watched the charge land, and a job can hang before its charge. Called blind it would mint the price.
+- The refund is what the ledger says was paid, not today's price list: a dead run's ceiling lands after the deploy that killed it.
+- The write that moves a job off 'running' is the claim, and whoever makes it pays. That is on the ceiling and on
+  process3DModelTripo's catch, which was not on the card: the real stack paid twice in 40 of 60 races between them.
+- A refund that does not land is logged and owed by hand, not tried again: a wallet write whose reply was lost may already have
+  paid, and the card rules out a new double-refund path. An unreadable ledger writes nothing, so that case does retry.
+- SCOPE WIDENED, ONE WRITE: the ceiling also marks the model failed. It left the row on generating_3d, so the customer's screen
+  said it was still being made, for good, with the ITC already back.
+
+### File shortlist (approved scope — 2026-11-05 hung 3D job)
+- `backend/worker/ai-jobs-worker.ts`: the sweep, the ceiling, jobLedger, one list of Tripo job types
+- `backend/worker/ai-jobs-worker.hung-3d.test.ts` (new)
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-05 (lucas-blaze): both gaps confirmed in the code; branch moved onto 4a73bf2d. Red run on the unfixed worker: 19 of 25.
+- 2026-11-05 (lucas-blaze): sweep and ceiling read one list, TRIPO_JOB_TYPES. The filter stays in the query, so silent Tripo
+  jobs cannot fill the sweep's batch of 20.
+- 2026-11-05 (lucas-blaze): ceiling refunds through refundItc, once. Real Postgres + PostgREST: 0 of 60 paid twice between two
+  workers and 0 of 60 between the ceiling and a failing run; controls with the locks out 60 of 60 and 38-44 of 60. Old sweep
+  billed Tripo twice 5 of 5, the fix 0 of 5. 19 deliberate breaks, 19 caught. Kit: E:/memory/watchtower/assets/80d59527/.
+
+## Current request (2026-11-05) — keep engine names out of customer error text (task 7d5d7d86, vinny-carbone)
+
+### File shortlist (approved scope — 2026-11-05 engine error scrub)
+- `backend/middleware/engine-error-scrub.ts` (+ test, new): the one scrub, mounted per router
+- `backend/routes/imagination-station.ts`, `backend/routes/mockups.ts`: one `router.use` line each
+- `backend/routes/engine-error-scrub.test.ts` (new): failed Remove BG and generate through the real routers
+- `src/pages/ImaginationStation.tsx`: 10 toasts read `failureLine(err)`. Scope widened from read only: they read
+  `err.response.data.error`, which the fetch client in `api.ts` never sets, so they always said "Please try again."
+- `src/lib/api.ts` (+ `src/lib/api.failure-line.test.ts`, new): `failureLine`, kept beside the client that throws
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-05 (vinny-carbone): scope filed; flare-studio.ts left alone, its admin split lands with Iahhm's 728fa6a3.
+- 2026-11-05 (vinny-carbone): scrub mounted on both routers; 59 tests pass, 6 go red with it off, 2 go red reading `.sub`.
+- 2026-11-05 (vinny-carbone): 10 Station toasts now show the server's line. Pressed Remove BG and Generate in a real
+  browser (real page + router + role-cache, fake Supabase): customer clean at 1400 and 390, admin raw, ITC line verbatim.
+  verify green: 209 files, 2816 tests, tsc clean.
+
+## Current request (2026-11-05) — mount the engine scrub on the remaining routers (task dd4f4e9c, marcus-wolfe)
+
+Mounted on 9 of the 12: user-products, ai/voice-chat, realistic-mockups, ai/design-assistant, designer,
+ai/mr-imagine-chat, ai/voice, ai/transcribe, ai/chat. Skipped: image-flow (every engine route is requireAuth +
+requireAdmin), team-plate (same, and public /preview answers fixed lines), ai/replicate-callback (signed webhook,
+the caller is Replicate). All nine use the shared requireAuth/optionalAuth, which set req.user.id.
+
+### File shortlist (approved scope — 2026-11-05 scrub mounts)
+- `backend/middleware/engine-error-scrub.ts` (+ test): `scrubEngineText` for a stored error inside a 200; Google and
+  provider env names added to the list
+- The nine routers above: one `router.use` line each
+- `backend/routes/realistic-mockups.ts`, `backend/routes/user-products.ts`, `backend/routes/ai/voice-chat.ts`: scope
+  widened past the mount: a job that fails after its call answered reaches the customer inside a 200, which the mount
+  cannot see, and MakeProductModal prints the mockup one on screen
+- `backend/routes/imagination-station.ts` (+ `backend/routes/engine-error-scrub.test.ts`): generate's `failures[]`
+- `backend/routes/engine-error-scrub-routers.test.ts` (new): every mounted router, real auth, signed tokens
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-05 (marcus-wolfe): nine mounts, three 200 paths and generate's failures[] done; 105 tests pass in the three
+  scrub suites, backend tsc and tsc -b clean. Mutation proof next.
+- 2026-11-05 (marcus-wolfe): 19 mutants all red, each mount only reds its own router. verify green: 244 files, 3243
+  tests. Walked a failed Make a Product mockup (real page, real status route, signed token, fake Supabase): customer
+  reads the refund line at 1400 and 390, admin reads the raw text at 1400.
+
 ## Current request (2026-10-29) — weekly Etsy shop review
 
 - Review the live Etsy storefront against the 2026-10-22 baseline.
@@ -57,6 +468,19 @@ Decisions:
 - Delivered the illustrated report from `mrimagine@imaginethisprinted.com` to `wecare@imaginethisprinted.com`; Resend reported delivered with four received attachments, the Mr. Imagine Sent record contains four attachments, the WeCare record contains four attachments, and all four recipient downloads passed true-PNG signature checks.
 - Fresh true-PNG screenshots are stored at `D:/Scratch/etsy-review-2026-10-29`.
 - No live Etsy changes or repo implementation-code changes were made.
+
+## File shortlist (approved scope — 2026-11-07 invoice Total Billed, task e12614ba)
+- `backend/routes/invoices.ts`: GET /stats/summary calls buildInvoiceStats instead of its own loop
+- `backend/routes/invoices.stats-summary.test.ts` (new): the real route over HTTP, database and auth faked
+- Read only: `backend/services/invoice-stats.ts` (+ test), `backend/routes/stripe.ts` (who writes overdue),
+  `src/components/AdminInvoiceManagement.tsx`, `src/pages/FoundersDashboard.tsx` (the two readers of the payload)
+- `TASK_NOTES.md`
+
+## Work log (append-only) — 2026-11-07 invoice Total Billed
+- 2026-11-07 (lucas-blaze): live admin Invoices page read $1,100.10 Total Billed on 8 rows, $995 of it void. The route
+  now delegates the whole payload to buildInvoiceStats. On those 8 rows the old route answers 110010 cents and the new
+  one 10510 ($105.10); Collected stays $0.00. Over 20,000 random ledgers the only other changes are overdue founder
+  shares joining pending_earnings and a stray `uncollectible: null` key going away. Not live until shipped.
 
 ## File shortlist (approved scope — 2026-10-29 weekly Etsy review)
 
@@ -371,6 +795,30 @@ FloatingCart only where the shop sidebar is not showing (full-screen routes, adm
   button clear, sidebar / top-bar cart counts intact, pill still on full-screen /imagination-station. npm run verify
   165 files / 2365 pass, vite build OK. Seen, not fixed here (other owners): checkout ignores the 2-for-$25 bundle
   the cart and server apply; desktop "Chat with us" pill over the bottom-right catalog card while scrolling.
+## Current request (2026-10-12) — merge Saturn's on-person model_id stamping (df79da8) onto main (Watchtower 6055f034, zero-saturn)
+
+New casting/reshoot shots wrote mockup_model_* rows with no metadata.model_id, so the step-flow engine line went blank
+after every reshoot (the 71 old rows were backfilled by c7f6efdc / 12ec1e1). df79da8 stamps them going forward.
+
+### File shortlist (approved scope — 2026-10-12 model_id stamping merge)
+- merge of df79da8 only: `backend/services/etsy-model-shots.ts` (+test), `backend/services/step-flow/shots.ts` (+test),
+  `backend/services/image-flow/worker-helpers.ts` (export only), `backend/scripts/ab-image-models-bakeoff.ts` + fixture,
+  `docs/IMAGE_MODEL_BAKEOFF_2026-10-09.md`, `TASK_NOTES.md`
+- added on send-back (Nine asked for a proof a checker can follow): `backend/scripts/prove-on-person-model-id.mjs`
+  (new, read-only after-live check: df79da8 on origin/main + every on-person row / engine line / step-flow shot job
+  since the ship carries model_id; prints RESULT: PASS | FAIL | WAITING)
+
+### Work log (append-only)
+- 2026-10-12 (zero-saturn): branch earth/zero-saturn/itp-merge-saturn-s-on-pe-6055f034-mv5fdgzk = origin/main 7314e53 +
+  merge of df79da8 (clean, no conflicts; also clean vs Nine's hotfix ship ad575329). `npm run verify`: tsc -b clean,
+  vitest 165 files / 2370 pass. Backend `tsc --noEmit` clean (6 TS2742 in untouched middleware/rate-limits.ts only with
+  declaration on, from node_modules junctioned to the shared checkout). Ship is Zero Nine's (SHIP_OWNERS).
+- 2026-10-12 (zero-saturn, send-back): merged live main ad57532 into the branch (clean; origin/main is now an ancestor,
+  so the ship fast-forwards). `npm run verify` green again: 165 files / 2370 pass; backend tsc clean. merge-tree clean vs
+  Rhea's 10/13 batch cb310e3. Added the after-live proof script; dry run against prod with --since 2026-09-01: 24
+  on-person rows + their engine lines PASS (backfill), 34 pre-fix step_flow_model_shot ai_jobs lack output.model_id
+  (history, the gap df79da8 closes); with --since today: df79da8 not on origin/main yet. ITP shipped 15:30Z + hotfix
+  15:55Z today, so this rides Nine's 10/13 daily ship.
 
 ## Current request (2026-10-07) — ship the ITP batch with private 3D files (Watchtower e086c595, zero-nine)
 
@@ -588,6 +1036,39 @@ Decisions (noted for the handoff):
   paint kit with prices from TOY_ADDONS, figurines only (no candle holder), grown-ups facts, closing band with the live
   cheapest-toy price ($15.99, not the old $5.99). Printed this week sticker and emoji chips gone. Walked 1440 + 390.
   Replicate credit fell under $5 while rendering (burst 1, 6/min).
+## Current request (2026-11-04) — GPT Image 2.6 on the ITP lanes the bake-off says (task f023a1e4, iahhm)
+
+David 11/04: "gpt came out with new image model ... make sure u add it to every flow that needs it". Switch only what
+bake-off ab95e18d + Ethan's addendum say, and run one real ITP job per flow first (the bake-off tested none of ours).
+
+Decisions (numbers: E:/memory/watchtower/assets/f023a1e4/results.jsonl, ITP's own key, 26 calls, $2.3959):
+- 2.6 leads DEFAULT_OPENAI_IMAGE_CHAIN, 2.5 behind it. chainForQuality keeps unpinned low/medium on 2.5: on a 1536 square
+  low bills $0.0435 vs $0.0167 and medium $0.0706 vs $0.0272. A pin always wins. complexity is never sent.
+- SWITCH: Flare Studio High/X-High/Max, team plates + erase, print-true, on-person shots, Image Flow generate + edit.
+- KEEP 2.5: Flare Draft/Good, room mockup, gen-metal-mockup, credit probe, pet portrait (pinned, low).
+- paramsForModel treated 2.6 as an old model: custom sizes and xhigh/max would have been downgraded. Fixed.
+- A masked edit on 2.6 with background unset turned solid art semi-transparent with a halo (2.5 did not). Flare now always
+  sends a background.
+- Credit math unchanged: worst lane Max + large is $0.5996 against 135 ITC, $0.945 at the deepest pack discount.
+
+### File shortlist (approved scope — 2026-11-04 GPT Image 2.6)
+- `backend/services/image-flow/providers/openai-image.ts` (+ test), `backend/services/image-flow/models.ts`, `worker-helpers.ts` (comments)
+- `backend/services/flare-studio.ts` (+ test), `backend/routes/flare-studio.ts` (+ test, new)
+- `backend/services/team-plate/generate.ts` (+ test), `plate-store.ts` (+ test), `backend/shared/team-template.ts`
+- Comments that named the old model: `backend/routes/team-plate.ts`, `backend/routes/stripe.ts`, `backend/scripts/team-plate-smoke.ts`, `backend/services/step-flow/shots.ts`
+- Scope added for "no customer-facing string names the model": `src/components/imagination/flare/FlareLab.tsx`, `flareGuide.ts`,
+  `MrImagineModal.tsx`, `ReimagineItModal.tsx`, `src/components/CreateDesignModal.tsx`, `VoiceConversationEnhanced.tsx`,
+  `src/components/studio/DesignStep.tsx` (+ test), `MockupStep.tsx`, `src/pages/ImaginationStation.tsx`, `src/pages/TeamStudio.tsx` (admin, version claim only)
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-05 (iahhm): switched the lanes above, real job per lane read by eye, 26 calls booked in llm_spend (caller
+  itp-image-switch-proof). OPENAI_IMAGE_MODELS and HOUSE_GPT_IMAGE_QUALITY unset on Render API + worker and Fly api + worker.
+  Customer step flow no longer shows the engine (admin still does). FlareLab tool list was squeezed to a sliver at 390, fixed with
+  auto-rows-max. npm run verify green.
+- 2026-11-05 (iahhm): second sweep found engines still reaching customers: the lab's "via <model>" line after a run, the worker progress text,
+  and raw failed-job errors. All gated to the team lane, each pinned by a test that fails without its gate. Scope +3 tests: FlareLab.test.tsx, MockupStep.lane.test.tsx, DesignStep.test.tsx.
+
 ## Current request (2026-10-07) — ITP policies: contact block + one shipping story (task 5c713452, dane-marsh)
 
 ### File shortlist (approved scope — 2026-10-07 policies)
@@ -775,6 +1256,70 @@ admin rows all write creator_id too.
   vite build green; walked at 390px + desktop on local vite against live data.
 
 ## Previous request (2026-10-07) — product page option sets by product kind (Watchtower b2784c8d)
+
+## Current request (2026-10-07) — Etsy bag card goes Etsy-safe (Watchtower d9a98efc, zero-pluto, Nine's gate)
+
+Decision: option A. Etsy's Off-Platform Transactions Policy (updated 2026-10-05, re-read live 10/7) bans
+"off-platform discounts ... that encourage members to purchase off Etsy", "using a QR code to direct members
+off Etsy" AND "instructing a member to purchase an item through an off-platform destination, such as a
+personal website". The card did all three. It now carries an Etsy SHOP promo code (Etsy: "share codes ...
+anywhere"), keeps the thank-you + brand, drops the site discount, the QR, the "only on our website" list and
+the off-Etsy email. Christina types her Etsy code + % on the print page (admin_settings key etsy_bag_card,
+table already live); until she does, printing stays on hold. ETSYBAG stays live for pickup/markets/social.
+
+### File shortlist (approved scope — 2026-10-07 Etsy-safe bag card)
+Rationale: same feature as the section below; one new admin GET/PUT for the shop code.
+- `backend/shared/etsy-bag.ts` + `.test.ts`, `backend/routes/admin/coupons.ts`
+- `backend/services/etsy-bag-card-settings.ts` + `.test.ts` (new: load/save the shop code), `backend/services/etsy-bag-report.ts` (comment only)
+- `src/components/etsy-bag/EtsyBagCard.tsx`, `src/pages/admin/EtsyBagCardPage.tsx` + `.test.tsx` (new), `public/etsy-bag/etsy-bag-qr.svg` (delete)
+- `src/components/AdminCouponManagement.tsx` (link text only), `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-10-07 (zero-pluto): built on d2d564e (dispatch branch reset onto it, no commits of mine lost). Card now:
+  thank-you + brand, "{n}% off your next order in our Etsy shop" + the saved Etsy code, three come-back-on-Etsy
+  lines (favorite, search ImagineThisPrinted1, message us on Etsy); no QR, no URL, no site code, no email. Print
+  page: Etsy steps, code + % form (GET/PUT /api/admin/coupons/etsy-bag/card, admin_settings key etsy_bag_card,
+  refuses ETSYBAG and non-Etsy-shaped codes), print buttons off until saved, ETSYBAG section kept for
+  pickup/markets/social (QR column dropped). Proven on prod admin_settings with a throwaway key (upsert, read,
+  delete; real key reads null = on hold). Tests: backend 1701/1701, frontend src 398/398, app tsc 0 errors.
+
+## Earlier request (2026-10-07) — Etsy bag coupon card (Watchtower 8cde2a1d, zero-pluto)
+
+David 10/7: "when we sell something on Etsy, we're going to add a coupon code for the site, a little
+coupon in the bag." Restated: Christina (packer) drops a 4x6 thank-you card in every Etsy order; an Etsy
+buyer reads it, scans the QR or types ETSYBAG on our site, and gets 15% off a first order, once.
+
+### File shortlist (approved scope — 2026-10-07 Etsy bag card)
+Rationale: the previous shortlist was for Team Studio and does not cover coupons/checkout.
+- `backend/services/coupon-customer-rules.ts` + `.test.ts` (new: one-per-customer + first-order-only, guests by email)
+- `backend/services/order-pricing.ts` + `.test.ts`, `backend/routes/coupons.ts`, `backend/routes/stripe.ts`, `backend/routes/wallet.ts`
+- `backend/shared/etsy-bag.ts` + `.test.ts` (new: the card's facts + weekly summary), `backend/services/etsy-bag-report.ts` (new)
+- `backend/routes/admin/coupons.ts` (GET /etsy-bag/weekly), `backend/scripts/etsy-bag-weekly.ts` (new)
+- `src/components/etsy-bag/EtsyBagCard.tsx`, `src/pages/admin/EtsyBagCardPage.tsx` (new), `public/etsy-bag/etsy-bag-qr.svg` (new)
+- `src/App.tsx` (route), `src/components/AdminCouponManagement.tsx` (link), `src/pages/Checkout.tsx`, `src/context/CartContext.tsx`
+- `TASK_NOTES.md`
+- Added on the send-back (needs "on main"): `package.json` scripts only. Rationale: Nine's ship tool gates on
+  `npm run verify`, and ITP's `verify` was a broken puppeteer smoke test (4 of 5 checks fail on removed/Playwright-only
+  APIs, crashes in a fresh worktree, and probes whatever serves :5173 instead of the branch). `verify` becomes the real
+  suite; the old browser check stays as `verify:browser`.
+
+### Work log (append-only)
+- 2026-10-07 (zero-pluto): ETSYBAG row created LIVE in discount_codes (id ca335691, 15%, per_user_limit 1,
+  metadata.first_order_only). Found guests could reuse any one-per-customer code (per_user_limit only read
+  coupon_usage.user_id, null for guests); now checked by checkout email against ever-paid orders, in both the
+  preview route and the server pricing engine; a refused code now returns 400 couponError and checkout drops it
+  with the reason instead of stalling on an amount mismatch. Card + admin print page (/admin/etsy-bag-card:
+  4x6 or letter 2-up, weekly table). QR generated from the URL and decoded back: exact match. Etsy's
+  Off-Platform Transactions Policy (updated 2026-10-05, read live) bans off-Etsy discounts AND QR codes that
+  send Etsy buyers off Etsy, so the page shows a hold until David rules. Tests: backend 1691/1691, frontend
+  pages/context/lib 106/106, both tsconfigs clean.
+- 2026-10-07 (zero-pluto, send-back "not on main"): the ship tool refused ITP twice (counts origin/master; ITP has
+  only main) and its verify gate would have gone red (ITP's `verify` was the broken puppeteer check). Fixed the tool on
+  david-trinidad-com f2a0aca8 (task cf612fb0) and made `verify` = typecheck + vitest here (cdd5525). Merged origin/main
+  (7c3cfc9) and the Etsy-safe card 4d3a7ae (d9a98efc) so one ship carries all of it. Patched tool rehearsed end to end
+  on a local copy of ITP: rules -> main merged -> verify green -> main fast-forwarded, no master created. Merged tree:
+  npm run verify green, 141 files / 2165 tests.
+
 ## Current request (2026-10-07) — product page option sets by product kind (Watchtower b2784c8d)
 
 David's 10/7 live phone walk: the $5 "Patriotic Heartbeat DTF" transfer shows shirt sizes,
@@ -5445,6 +5990,26 @@ branch (merged in) because /referrals + src/lib/referral-program.ts live there.
 - 2026-10-07 (dane-marsh): contact block component, per-page dates, shared SHIPPING_TRANSIT/PROCESSING_LINE in shipping-calculator used by Home, product box and Shipping policy; overnight row now Next-Day Air 1 business day transit from $34.99 (matches UPS Next Day Air Saver); pickup row added; royalty line removed; tsc + calculator tests green.
 - 2026-10-18 (mason-blaze): backend: backend/shared/qr-stand.ts (price + link/caption/logo rules), line type priced server-side, checkout gate + order-line qr_stand metadata, qr_stand_builds table + builder/admin routes, paid hook queues builds + posts reseller sale (signed with the storefront key). vitest: shared 15, reseller 8, pricing +2, builds 3, checkout line 3 all pass; backend tsc only the 6 known TS2742.
 - 2026-10-18 (mason-blaze): order page /business/qr-stand (approved mock), Business Products nav, live preview (same layout as gen.py, decodes), cart line shows link/words/logo, admin stand editor on Orders (banner + edit + rebuild + send to print), tools/qr-stand/builder.mjs. Local E2E on live DB with a throwaway order: server priced 2 x 17.95, line holds checked fields + verified reseller, builder ready+scans in ~10 s, admin rebuild to a new link decodes, print hand-off to a stub queue picked the idle printer. Only the newest build may print (found in the walk).
+
+## Current request (2026-10-12) — Monthly Jiffy blank-cost sync + negative-margin report (task 213c2183, vinny-carbone)
+
+### File shortlist (approved scope — 2026-10-12 monthly Jiffy sync)
+- `backend/worker/jiffy-cost-sync.ts` (+ test), `backend/worker/index.ts` (one start call)
+- `backend/services/negative-margin.ts` (+ test), `backend/shared/blank-cost-diff.ts` (+ test)
+- `docs/BLANK_COST_SYNC.md`
+- Brought in UNCHANGED from unmerged branches because the job runs them and neither is on main: from 803c8bb3
+  (marcus-wolfe 767f74d4): `backend/scripts/sync-jiffy-costs.ts` (+test, fixture), `reprice-catalog-variants.ts`,
+  `backend/shared/jiffy-catalog.ts`, `variant-pricing.ts` (+test), `backend/services/variant-cost-resolver.ts`,
+  the `blank_variant_costs` migration (already applied live 9/22); from 3b5d2abc (zero-nine itp-blanks-jiffy):
+  `backend/scripts/jiffy-capture.ts`, `seed-blanks.ts`, `backend/data/jiffy-blank-costs.json`,
+  `backend/shared/blank-line.ts`, `blank-pricing.ts` (+test). Byte-identical so a later merge of either branch is clean.
+  Not taken: the storefront/admin UI half of 803c8bb3 (conflicts with main in ProductPage/Cart/Checkout).
+
+### Work log (append-only)
+- 2026-10-12 (vinny-carbone): neither dependency was on main. Took the backend scripts only; wrote the worker job
+  (monthly claim row in admin_settings, 4 steps as child processes, dependency skipping), negative-margin check, and
+  capture diff (>5% move, dropped size/colour). Reporting = admin bell + email + log; clean run silent.
+  30 new tests, full vitest 2255/2255, backend tsc clean apart from pre-existing rate-limits.ts junction errors.
 - 2026-10-07 (dr-dill): scope +1 file with rationale: `backend/routes/stripe.ts` create-payment-intent read
   user_profiles by the NULL user_id column, same root cause as the referral route; proven live (non-admin
   account -> 500 "Failed to fetch user profile" on api.imaginethisprinted.com). Re-keyed on id.
@@ -5787,3 +6352,271 @@ Fix at the one chokepoint (`sendEmailWithTracking`) so all paths log, with error
 - 2026-10-12 (levi-james): scope added; live schema read-only inspected (20 cols, 6 rows, newest 2025-12-23).
 - 2026-10-12 (levi-james): shipped recorder `backend/services/email-log.ts`; `sendEmailWithTracking` now logs every send (sent/failed/suppressed/no-key) and 28 senders carry template keys; logEmail delegates; admin send-test no longer double-logs. 9 new vitest + live proof `backend/scripts/verify-email-logs.ts` (real Resend sink sends, rows read back via the admin query, cleaned up). Not deployed.
 - 2026-10-30 (zero-nine, ship 01e26f7c): rebuilt b7ee3be as one pick onto the 10/30 ITP train 418d060 (c026572f: origin/main 8290701b + Crystal + name gifts + rider c29e49f5); only TASK_NOTES.md conflicted (kept the train's copy, appended this block). Gates re-run on the pick; ships in the same promote as c026572f.
+
+## Current request (2026-10-28) — print bridge cursor walks the paid time, not created_at (task b17dc9f6, zero-pluto)
+
+GET /api/print-bridge/queue walked created_at, but checkout writes the order pending before the customer pays, so an
+order opened first and paid second was skipped forever once a newer order's pull moved the cursor. Fix (a), ITP side:
+a DB trigger stamps orders.paid_at, the queue orders, filters and cursors on it, and only walks stamps over a minute old.
+
+### File shortlist (approved scope — 2026-10-28 print bridge cursor)
+- `backend/routes/print-bridge.ts` (GET /queue only), `backend/routes/print-bridge.queue.test.ts` (new)
+- `backend/routes/3d-models.model-files.test.ts` (its fake DB learns `.lte()` + the fixture gets paid_at)
+- `supabase/migrations/20261028220000_orders_paid_at.sql` (new, applied live), `supabase/migrations/MIGRATION_LEDGER.md`
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-10-28 (zero-pluto): new A/B test red on the old route (second pull empty), green after; migration dry-run in a
+  rolled-back transaction then applied + tracked live; vitest 199 files / 2716 tests green; backend tsc only the 6
+  worktree-path TS2742 notes in middleware/rate-limits.ts.
+- 2026-10-31 (zero-nine, SHIP c6a5a3ec): merged 2270793 onto ITP main 4010ddb (origin/main 2e14daa9 + the QR stand tools);
+  only TASK_NOTES.md conflicted (union). The name-print test fake already had `.lte()` + order `paid_at` (Pluto's prep f996303),
+  so no test change was needed. Live DB re-checked and an A/B dry run rolled back before the ship.
+- 2026-11-01 (ada-brooks, Saturn, task 81358f3a): create-your-own pet ornament. products.metadata.pet_ornament (backend/shared/pet-ornament.ts); photo -> GPT Image 2.5 Flare low flat portrait -> 4-colour print map (services/pet-ornament/quantize.ts, 0.2 mm grid, ink thickened, slivers/specks/saddles fixed) -> one watertight STL per colour, stacked by height (plate 2.6 / coats 3.4 / ink+name+rim 4.2) + print-spec.json (geometry.ts, store.ts). Routes /api/pet-ornament/portrait (rate-limited, daily cap, same photo never redrawn) + /preview (free). Checkout petOrnamentForLine, print bridge sends petOrnamentParts. Stock cat/dog/bunny maps in backend/assets/pet-ornament. PetOrnamentPanel on ProductPage, cart chips + own-pet thumb. Seed: scripts/pet-ornament-seed.ts ($19.99, draft unless --activate). Scope additions: name-print/geometry.ts (exports only), stripe.ts, print-bridge.ts, index.ts, Cart.tsx, ProductPage.tsx, public/pet-ornament/. vitest 2783/2783, tsc clean, real Bambu CLI slice PASS (15.2 g, 1h12m), walked 390 + 1400 with a real cat photo.
+- 2026-11-01 (vinny-carbone, Earth, task 0d6c4b33): merged Saturn's pet ornament e3f81a0 onto this branch (no conflicts; same tree a1a8278 against local main 4010ddb and origin/main cfe64a0). Gates on the merge: tsc -b 0, backend tsc 0 (--preserveSymlinks; without it only the 6 worktree-path TS2742 notes), vitest 211 files / 2783 pass. Seed run with --apply (NOT --activate, card bf67ba74 print not done): draft product dff53dc2-38ec-4125-9cae-bbc41e094b23, $19.99, 3 images 200, anon reads 0 rows. Etsy DRAFT 4607572810 at $19.99 with two REQUIRED questions (name text max 12 + one photo upload, Etsy's upload question type), Dec 12 order-by line first, 1-3 day processing. Kit: E:/memory/watchtower/projects/imagine-this-printed/2026-11-01-0d6c4b33-pet-ornament-etsy/. Production = Zero Nine's SHIP card.
+### Work log (append-only) — 2026-09-22 ITC refund self-mint (Watchtower b66fb61f)
+
+- `POST /api/wallet/refund-itc` was an ITC mint. It runs on the service-role
+  client, so the 2026-08-16 wallet RLS lockdown never reached it, and it did
+  `newBalance = wallet.itc_balance + req.body.amount` after checking only that
+  `amount > 0` and `reason` was truthy. Any logged-in user could POST themselves
+  unlimited ITC and cash it out through Stripe Connect or spend it on merch.
+- **Caller audit.** Exactly ONE thing calls the HTTP route:
+  `src/components/ProductPreviewCarousel.tsx:228` (mounted at
+  `src/pages/UserProductCreator.tsx:1093`) — the compensating refund after a
+  premium mockup unlock fails. Every other `refundITC` in the tree is
+  `pricingService.refundITC` (`backend/services/imagination-pricing.ts:198`),
+  an in-process server-side call that no client can reach: creator-studio.ts,
+  studio-flow.ts and imagination-ai.ts all go through it. So the route has one
+  legitimate shape to preserve.
+- **The fix is a binding, not a check.** A refund now has to name the
+  `itc_transactions` debit row it compensates. The route verifies the row
+  exists, belongs to the caller, is a *feature* debit (`type='usage'`,
+  `reference='feature_usage'` — the exact shape `/deduct-itc` writes), has no
+  refund pointing at it already, and that the credit is <= the original debit.
+  `/deduct-itc` now returns that row's id as `transaction_id`, and the carousel
+  sends it back as `debit_transaction_id`.
+- **Why the type/reference allowlist matters.** Restricting to "any debit row"
+  would have opened a second hole: order payments, ITC->credit conversions,
+  payout holds, Stripe Connect cashouts and admin debits all write negative
+  rows too. Refunding one of those would hand a user their ITC back while they
+  keep the goods. Only the two lines in wallet.ts that write `feature_usage`
+  are refundable here (community.ts's boost debit is `usage`/`community_boost`
+  and deliberately is not).
+- **Open question answered.** Live `itc_transactions` is
+  `(id,user_id,type,amount,balance_after,reference,metadata,created_at)` — no
+  `refunded_at`/`refund_ref_id` column, and three unmerged branches already
+  touch this money table. The refund link therefore lives in the existing
+  `metadata` jsonb as `refunded_transaction_id`, and
+  `supabase/migrations/20260922120000_itc_refund_guard.sql` gives that
+  convention real teeth: a partial UNIQUE INDEX on
+  `(metadata->>'refunded_transaction_id') WHERE type='refund'` makes a second
+  refund row for the same debit impossible, plus
+  `refund_itc_for_debit()` which does lock/verify/cap/credit/log in one
+  transaction. Partial so pre-existing refund rows and the Imagination Station
+  path (`type='credit'`, no such key) are untouched.
+- **Deploy skew is handled.** Vercel and Render ship independently, so browsers
+  will POST without `debit_transaction_id` for a while. Rather than break their
+  refund, the route matches the newest unrefunded `feature_usage` debit of that
+  user inside a 1-hour window that can cover the amount. That still cannot
+  mint — it only guesses which real receipt they meant — and the debit is
+  burned once used. The route also survives code-before-migration: if
+  `refund_itc_for_debit` isn't installed (PGRST202) it falls back to
+  read-then-write with every same check applied in JS, losing atomicity only.
+- **Not done, deliberately:** moving the charge itself server-side into
+  `POST /api/mockups/itp-enhance` (deliverable 3). It would need the mockup
+  price table to move out of the component, and during the Vercel/Render skew
+  window an old bundle + new API double-charges while a new bundle + old API
+  charges nothing — a live money path. Filed as a follow-up instead. The
+  minting hole does not depend on it: a client dictating its own *debit* only
+  destroys its own ITC.
+- 19 new tests in `backend/routes/wallet.refund-itc.test.ts`, written from the
+  attacker's side (no debit, forged id, another user's debit, an order debit, a
+  credit row, over-refund, double refund, salami-slicing) plus the legitimate
+  deduct->fail->refund flow on both the RPC and pre-migration paths. Verified
+  they are real: run against `git show HEAD:backend/routes/wallet.ts`, 15 of 19
+  fail; against the fix, 19/19 pass. Root + backend typecheck clean, eslint 0
+  errors on the touched files. `backend/services/etsy-copy-repair.test.ts`
+  fails 3 tests in this checkout — pre-existing and unrelated (it reaches a
+  live model instead of a stub); filed separately.
+## Current request (2026-10-30) — ITP phone number (470) 227-8666 on the shared voice bridge (task 20d54c05, zero-pluto)
+
+David 10/30: ITP needs to be the (470) 227-8666 number. Calls reach ITP through the shared bridge (Dial fallback to David's mobile),
+inbound texts land where ITP reads, Twilio friendly name reads Imagine This Printed, the site shows this number.
+
+### File shortlist (approved scope — 2026-10-30 phone line)
+- new `backend/lib/phone-agent-token.ts` (verbatim from Darrell V2), `backend/lib/phone-agent-persona.ts`, `backend/lib/phone-gemini.ts`, `backend/lib/phone-twilio.ts`
+- new `backend/services/phone-agent.ts`, `backend/routes/phone.ts` (+ `phone.test.ts`)
+- `backend/index.ts` (mount `/api/phone`), `backend/middleware/rate-limits.ts` (exempt `/api/phone`), `vitest.hermetic-env.ts` (strip the phone secrets)
+- new `supabase/migrations/20261030120000_phone_calls.sql` + `MIGRATION_LEDGER.md`
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-10-30 (zero-pluto): built the phone line on the Express API (not Next): Twilio signature + TwiML by hand (no twilio package), Mr. Imagine persona from the help-page facts, take_message / transfer_to_shop, texts -> support tickets (Becky pings Christina), missed calls -> tickets, transcript onto the ticket at hangup. Migration applied live. vitest 207 files / 2772 tests green, tsc clean; voiced harness call through the real bridge code PASS (E:/memory/watchtower/assets/20d54c05/harness-run.txt).
+
+## Current request (2026-10-12) — Jev product-kind detection, no more silent shirt defaults (task 28ab467c, dr-dill)
+
+Product kind is guessed four different ways (copy-repair `kindOf`, composer `isHoodieProduct`, the approval route's
+template sniff + `'shirts'` default, and the Etsy taxonomy's category-only lookup). One resolver replaces the guessing:
+admin-set category wins unconditionally; Jev (multi-option choice, 8 kinds, described) reads the product's WORDS; the old
+heuristics stay as the deterministic floor; a low-confidence or contradicted row is flagged for a human, never defaulted
+to shirts. Rollout `PRODUCT_KIND_JEV` = shadow (default) | on | off, measured first by a dry run on the live catalog.
+
+### File shortlist (approved scope — 2026-10-12 product kind)
+- The brief's four: `backend/services/etsy-copy-repair.ts`, `backend/services/etsy-seo-composer.ts`,
+  `backend/routes/admin/user-product-approvals.ts`, `backend/shared/etsy-tiers.ts` (+ their tests)
+- New: `backend/shared/product-kind.ts` (pure floor + decision rules), `backend/services/product-kind-jev.ts` (the Jev
+  call), `backend/scripts/jev-product-kind-dryrun.ts` (read-only live comparison), their tests, `docs/reports/jev-product-kind-*`
+- Added, with rationale: `backend/services/etsy.ts` (the ONE publish call site that turns category into a taxonomy id —
+  without it etsy-tiers' review gate is dead code); `backend/routes/admin/ai-products.ts` (stamp `category_source` where
+  the admin's wizard pick wins vs. where the 'shirts' default fires, so the resolver can tell an admin choice from a guess)
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-10-12 (dr-dill): merged origin/main (branch was 55 behind). Built shared/product-kind.ts (8 kinds, admin > Jev >
+  floor, review instead of shirts, metadata.product_kind stamp) + services/product-kind-jev.ts (words-only Jev choice,
+  PRODUCT_KIND_JEV shadow default, bar 0.85). Wired copy repair (8 vocabularies; 'other' no longer writes tee copy),
+  composer (per-kind prompt, tee prompt byte-identical, kind anchor, no shirt colours off garments, refuses an
+  unidentifiable product), approvals (admin category wins + stamped; 409 pick-a-category instead of 'shirts'),
+  etsy-tiers taxonomyIdForProduct (review stamp blocks; no tee default) + its one publish call site, wizard
+  category_source stamp. Dry run on all 2,605 live rows: $0.0998, 98% agree, 29 on-mode reviews (21 real misroutes),
+  shadow changes 0 rows (docs/reports/jev-product-kind-dryrun-2026-10-12.md). vitest 170 files / 2429 pass (+48 new;
+  mutations turn 6 red), backend tsc clean bar the 6 known TS2742, app tsc 0, vite build green, eslint 0 errors.
+
+## 2026-09-22 — legacy wide-open RLS policies reconciled FORWARD (Sifu, Watchtower `82d4ae2e`)
+
+The August 2026 hardening dropped wide-open RLS policies by running SQL straight
+at production, so production is hardened but the migration chain still CREATEs
+them. Any fresh environment built by replaying the chain — `supabase db reset`, a
+staging stack, a DR rebuild, a test DB — came up WIDE OPEN while prod was locked.
+One forward migration closes that; no historical migration file is touched.
+
+### File shortlist (approved scope — 2026-09-22 RLS reconciliation)
+- `supabase/migrations/20260922210000_drop_legacy_wide_open_rls_policies.sql` (new)
+- `scripts/verify-rls-policy-reconciliation.mjs` (new — re-runnable proof)
+- `docs/SECURITY-rls-policy-reconciliation-82d4ae2e.md` (new — audit + evidence)
+- `supabase/migrations/MIGRATION_LEDGER.md`
+- `TASK_NOTES.md`
+
+Explicitly NOT in scope and NOT touched: every historical migration file (their
+checksums and history must stay intact), table-level `anon` write GRANTs
+(Watchtower `b6d6720f`), and `src/context/SupabaseAuthContext.tsx`.
+
+### Work log (append-only) — 2026-09-22 RLS reconciliation
+- Dumped live production `pg_policies` (read-only): 187 policies, 8 of them
+  wide-open and every one a public `FOR SELECT USING (true)` read.
+- Static-replayed every `CREATE POLICY`/`DROP POLICY` in `supabase/migrations/`
+  in filename order: 149 policies, 13 wide-open. Diffed against live. Seven
+  wide-open WRITE policies exist only in the files, never in production.
+- Confirmed the nine wide-open policies in `20251219_coupons_giftcards_support.sql`
+  are ALREADY dropped forward by `20260805_security_lockdown.sql` /
+  `20260805_02_discount_codes_lockdown.sql`, so they need no new statement.
+- Proved blast radius is nil: every writer of the seven tables is service-role
+  `backend/**` (RLS bypassed). Only browser-client hit anywhere in `src/` is the
+  already-dead wallet fallback at `src/context/SupabaseAuthContext.tsx:191`.
+- Verified against live, inside a rolled-back transaction, that
+  `DROP POLICY IF EXISTS … ON <missing table>` still raises `42P01` — so each
+  drop sits behind a `to_regclass(...) IS NOT NULL` guard.
+- Wrote the migration, the verifier and the evidence doc. Replayed set is now
+  142 policies / 6 wide-open, all six allow-listed by name with a reason.
+  `node scripts/verify-rls-policy-reconciliation.mjs --live` exits 0.
+- Applied to production as a proven no-op (transaction + full `pg_policies`
+  snapshot either side: 0 removed, 0 added, 187 -> 187), committed, and recorded
+  in `supabase_migrations.schema_migrations` as `20260922210000`. First pick
+  `20260922160000` was already taken by another agent's branch — checked and
+  moved rather than overwriting.
+- Two findings deliberately left for follow-up tasks: the live
+  `email_logs` "Service can insert email logs" INSERT-to-authenticated policy
+  (live, so dropping it would diverge), and production's `products`
+  `USING (true)` SELECT policy, which exists in no migration file and exposes
+  2,474 of 2,602 unapproved/inactive product rows to the anon key.
+
+## Current request (2026-10-12) — restrict products RLS to published rows + sync missing public policies (task 7e54a10f, cole-iverson)
+
+Follow-up of 82d4ae2e. Anon must read only `approved = true AND status = 'active'` products; signed-in readers of
+unpublished rows keep working; the live public reads on imagination_products / imagination_product_sizes /
+shipping_methods go into the chain. Branch carries Sifu's 6242274 + fb4de67 (merged by SHA, not cherry-picked, so
+Ada's e14d239c batch merges them as no-ops) because the verifier and doc live there.
+
+### File shortlist (approved scope — 2026-10-12 products RLS)
+- `supabase/migrations/20261012210000_restrict_products_public_read.sql` (new; applied live 2026-10-12)
+- `scripts/apply-restrict-products-public-read.mjs` (new: dry run / --apply in one transaction with in-transaction probe)
+- `scripts/verify-rls-policy-reconciliation.mjs` (strict convergence for 4 tables, visibility probe, live-only drift fails, SQL comments stripped)
+- `supabase/migrations/MIGRATION_LEDGER.md`, `docs/SECURITY-rls-policy-reconciliation-82d4ae2e.md`, `TASK_NOTES.md`
+- READ-ONLY audit (no edits needed): every `from('products')` caller in `src/`, `api/_seo/*`, backend supabase clients
+
+### Work log (append-only) — 2026-10-12 products RLS
+- Audited all 56 `products` reads/writes in src/: storefront callers already filter to published rows; the only
+  readers of unpublished rows are admin/manager screens (AdminDashboard, PromoPicker admin lane, PromoPricingModal,
+  AdminTeamTemplatesIndex, TeamStudio, AdminAIProductBuilder, AdminCreateProductWizard), VendorDashboard (own rows)
+  and UserProfile (own designs). Customer Step Flow, backend and worker are service-role. Decision: role/owner-scoped
+  signed-in SELECT policies instead of moving ~30 admin call sites to new endpoints; no src change needed.
+- Live before: 2,605 products, 38 published, anon REST read 2,605 (2,567 unpublished). No staff/vendor/creator
+  SELECT policy existed, so a narrowed public read alone would have silently zeroed admin UPDATEs.
+- Wrote 20261012210000 + apply script; dry run rolled back clean; applied + recorded in schema_migrations.
+  Anon REST now 38 (0 unpublished, draft by id = []); catalogue tables 3 / 34 / 0 unchanged.
+- `verify-rls-policy-reconciliation.mjs --live` PASS: strict convergence identical (products 10/10, imagination 2/2,
+  sizes 2/2, shipping 1/1), probe anon 38, customer 38, draft owner 40, admin 2,605.
+- Real-JWT PostgREST check with a throwaway user (deleted after; 0 orphan rows): customer 38 + PATCH on a draft = 0 rows;
+  as admin 2,605, pending queue 1, held-back library 2,369, no-op PATCH on a draft returns the row.
+- Fleet-browser walk of the live storefront at 1400 and 390: catalog 38 products with category counts, home, a live
+  product page, /blanks all render; a draft's product URL shows Product Not Found.
+- 2026-10-12 SHIP 17d474e6 (zero-nine): branch fast-forwards live main a28c1b1 (8 files, docs/scripts/migrations only, no src/ or backend/);
+  verify-rls-policy-reconciliation --live PASS again; schema_migrations has 20260922210000, 20260922220000, 20261012210000;
+  apply script NOT re-run; npm run verify green (166 files / 2371). Not pushed 10/12 (ITP's one regular ship went 15:30Z,
+  this is not a hotfix): rides the 10/13 ship 4646cb1f. TASK_NOTES/LEDGER conflicts vs a9abbfb, eac8f19 and the other 10/13
+  tips resolve with the memory-tree resolve-append-only-notes.cjs (keeps both sides, no duplicated ledger section).
+
+## Current request (2026-11-04) — live printer cam, ITP side (task 528180f9, cole-iverson)
+Watchtower pushes each printing order's live view to POST /api/print-bridge/live every ~45 s (404s harmlessly today).
+ITP stores the newest view per order line, shows it to the logged-in owner, and adds the optional checkout box.
+
+### File shortlist (approved scope — 2026-11-04 live printer cam)
+- `supabase/migrations/20261104130000_order_print_live.sql` (new) + `supabase/migrations/MIGRATION_LEDGER.md`
+- `backend/services/print-live.ts` (+ test, new): parse a push, save/read the row, the customer-safe view
+- `backend/routes/print-bridge.ts`: POST /live, liveOptIn on both /queue line shapes (+ `print-bridge.live.test.ts`, new)
+- `backend/routes/orders.ts`: GET /:orderId/live, owner only (+ `orders.live.test.ts`, new)
+- `backend/routes/stripe.ts`, `backend/routes/wallet.ts`: stamp orders.metadata.live_opt_in on both checkout paths
+- `src/components/LivePrintView.tsx` (+ test, new), `src/pages/MyOrders.tsx`, `src/pages/OrderStatus.tsx`
+- `src/lib/live-print.ts` (+ test, new), `src/pages/Checkout.tsx`: the box
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-04 (cole-iverson): branch was cut from local main af119d4, 13 commits behind origin/main 1b4b781 (no paid_at
+  queue, no pet ornament). Merged origin/main in (clean) so this work lands on the live print-bridge.ts.
+- 2026-11-04 (cole-iverson): built the push endpoint, owner-only read, order view (MyOrders + emailed status link when signed
+  in), checkout box on both pay paths, liveOptIn on both /queue line shapes. Fixed a lost tick: createPaymentIntent drops a
+  call made while one is in flight, so the box re-checks as each call lands. 12 guards broken on purpose, all 12 caught.
+  Migration proven on a throwaway local Postgres, NOT applied to prod. Walked the built site with the fleet browser at
+  1400 + 390 against the real orders + print-bridge routers and a local stand-in database (no production touched): owner
+  sees Live, flips to Last update by itself on the 30 s poll, timelapse link clicked; stranger and signed-out see no view.
+  Evidence E:/memory/watchtower/assets/528180f9/.
+
+## Current request (2026-10-13) — ITP wholesale portal: drop invented vendor filter + stock photo (task 67755f9a, dane-marsh)
+
+### File shortlist (approved scope — 2026-10-13 wholesale invented data)
+- `src/pages/WholesalePortal.tsx` (vendor filter <select> + the hard-coded product's images.unsplash.com photo only)
+- `src/pages/WholesalePortal.test.tsx` (new: source guard + approved-account render of the Products tab)
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-10-13 (dane-marsh): merged origin/main (branch base was 68 behind; production already had the WholesalePublic page). The hard-coded product has no real image in its data, so the image is removed (no placeholder); filter grid goes 4 -> 3 columns so no empty slot.
+- 2026-10-13 (dane-marsh): guard is now WholesalePortal.test.tsx (source scan + approved-account Products tab render: 2 selects, no vendor filter, no img); both fail on origin/main's file. tsc 0, vitest 169 files / 2384, vite build OK; local 390 signed-out walk OK; local wholesale chunk has none of the 4 strings. No wholesale account exists on live (0 applications, 0 wholesale-role users).
+
+## Current request (2026-10-13) — ITP: one ITP-owned broken-image fallback + stock-host source guard (task 227293bd, mia-potts)
+
+Decision: an ITP-owned image asset (`public/catalog/product-image-fallback.svg`: the bulb mark on --bg-warm, 1 KB SVG,
+crisp at every size), not a token tile with the product name. All four call sites already print the product name next
+to the image, and every one swaps `src` in `onError` (ProductCard inside ProtectedImage + the hover crossfade), so an
+asset is a drop-in with no new state per call site.
+
+### File shortlist (approved scope — 2026-10-13 image fallback)
+- new `src/lib/product-image-fallback.ts` (PRODUCT_IMAGE_FALLBACK + showProductImageFallback) + `src/lib/product-image-fallback.test.tsx` (src-wide stock-host guard)
+- new `public/catalog/product-image-fallback.svg`
+- `src/components/ProductCard.tsx`, `src/pages/Cart.tsx`, `src/pages/ProductPage.tsx`, `src/components/FloatingCart.tsx` (fallback only)
+- `src/pages/RecommendationsDashboard.tsx` (unrouted mock page; its 3 stock images only, so src greps clean)
+- merged dane-marsh's unshipped wholesale branch (2eed761 + 741ce36, SHIP a2d54df7) for the last WholesalePortal stock photo
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-10-13 (mia-potts): merged origin/main (68 behind). Reproduced on a local dev server whose Supabase replies point every image at an unresolvable host: catalog, product page, cart and mini cart all showed the stranger's stock tee. After: all four show the ITP tile at 1400 and 390. Guard red with a probe file holding the old URL, green without. tsc -b 0, vitest 170 files / 2390, vite build OK, built dist has no stock host. Evidence: E:/memory/watchtower/projects/imagine-this-printed/2026-10-13-227293bd-fallback/.

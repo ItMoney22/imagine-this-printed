@@ -51,7 +51,7 @@ import {
   Send,
 } from 'lucide-react'
 
-import { apiFetch, imaginationApi } from '../lib/api'
+import { apiFetch, imaginationApi, failureLine } from '../lib/api'
 import { useCart } from '../context/CartContext'
 import { useAuth } from '../context/SupabaseAuthContext'
 import { useGuestGate } from '../components/GuestGate'
@@ -315,6 +315,8 @@ export default function MetalArtStudio() {
   const [generatedImages, setGeneratedImages] = useState<GeneratedImage[]>([])
   const [walletBalance, setWalletBalance] = useState<number | null>(null)
   const [itcCost, setItcCost]   = useState<number | null>(null)
+  // The room / wall shot price (imagination_pricing room_mockup, floor 5 ITC; money audit 2026-11-27)
+  const [roomCost, setRoomCost] = useState<number>(5)
   const [freeTrial, setFreeTrial] = useState(false)
 
   // Mr. Imagine design help (wall-art tuned brainstorm) — he leads the flow.
@@ -371,6 +373,8 @@ export default function MetalArtStudio() {
         }
         const genPricing = data.pricing?.find(p => p.feature_key === 'generate')
         if (genPricing) setItcCost(genPricing.current_cost)
+        const roomPricing = data.pricing?.find(p => p.feature_key === 'room_mockup')
+        if (roomPricing) setRoomCost(roomPricing.current_cost)
         const trialEntry = data.freeTrials?.find(t => t.feature_key === 'generate')
         setFreeTrial((trialEntry?.uses_remaining ?? 0) > 0)
       } catch {
@@ -483,8 +487,11 @@ export default function MetalArtStudio() {
       const { data } = await imaginationApi.roomMockup({ imageUrl: artworkUrl, location: (loc ?? mrLocation) || undefined, size })
       if (data?.url) setRoomMockupUrl(data.url)
       else toast.error('Mockup failed', 'Could not render the room — try again.')
-    } catch {
-      toast.error('Mockup failed', 'Could not render the room — try again.')
+    } catch (err) {
+      // The room shot costs ITC now (money audit 2026-11-27); a short wallet gets the server's plain line.
+      const line = failureLine(err, '')
+      if (/ITC/.test(line)) toast.error('Add a little ITC', line)
+      else toast.error('Mockup failed', 'Could not render the room — try again.')
     } finally {
       setRoomBusy(false)
     }
@@ -1167,7 +1174,7 @@ export default function MetalArtStudio() {
                 <div>
                   <p className="text-base font-bold" style={{ color: '#6d28d9' }}>See it in your space</p>
                   <p className="text-xs" style={{ color: '#6b7280' }}>
-                    {mrLocation ? `A real mockup on the wall of your ${mrLocation}.` : 'A photoreal mockup of your piece hanging on a real wall — pick a room.'}
+                    {mrLocation ? `A real mockup on the wall of your ${mrLocation}.` : 'A photoreal mockup of your piece hanging on a real wall — pick a room.'} {roomCost} ITC a shot.
                   </p>
                 </div>
                 <button
