@@ -5990,6 +5990,26 @@ branch (merged in) because /referrals + src/lib/referral-program.ts live there.
 - 2026-10-07 (dane-marsh): contact block component, per-page dates, shared SHIPPING_TRANSIT/PROCESSING_LINE in shipping-calculator used by Home, product box and Shipping policy; overnight row now Next-Day Air 1 business day transit from $34.99 (matches UPS Next Day Air Saver); pickup row added; royalty line removed; tsc + calculator tests green.
 - 2026-10-18 (mason-blaze): backend: backend/shared/qr-stand.ts (price + link/caption/logo rules), line type priced server-side, checkout gate + order-line qr_stand metadata, qr_stand_builds table + builder/admin routes, paid hook queues builds + posts reseller sale (signed with the storefront key). vitest: shared 15, reseller 8, pricing +2, builds 3, checkout line 3 all pass; backend tsc only the 6 known TS2742.
 - 2026-10-18 (mason-blaze): order page /business/qr-stand (approved mock), Business Products nav, live preview (same layout as gen.py, decodes), cart line shows link/words/logo, admin stand editor on Orders (banner + edit + rebuild + send to print), tools/qr-stand/builder.mjs. Local E2E on live DB with a throwaway order: server priced 2 x 17.95, line holds checked fields + verified reseller, builder ready+scans in ~10 s, admin rebuild to a new link decodes, print hand-off to a stub queue picked the idle printer. Only the newest build may print (found in the walk).
+
+## Current request (2026-10-12) — Monthly Jiffy blank-cost sync + negative-margin report (task 213c2183, vinny-carbone)
+
+### File shortlist (approved scope — 2026-10-12 monthly Jiffy sync)
+- `backend/worker/jiffy-cost-sync.ts` (+ test), `backend/worker/index.ts` (one start call)
+- `backend/services/negative-margin.ts` (+ test), `backend/shared/blank-cost-diff.ts` (+ test)
+- `docs/BLANK_COST_SYNC.md`
+- Brought in UNCHANGED from unmerged branches because the job runs them and neither is on main: from 803c8bb3
+  (marcus-wolfe 767f74d4): `backend/scripts/sync-jiffy-costs.ts` (+test, fixture), `reprice-catalog-variants.ts`,
+  `backend/shared/jiffy-catalog.ts`, `variant-pricing.ts` (+test), `backend/services/variant-cost-resolver.ts`,
+  the `blank_variant_costs` migration (already applied live 9/22); from 3b5d2abc (zero-nine itp-blanks-jiffy):
+  `backend/scripts/jiffy-capture.ts`, `seed-blanks.ts`, `backend/data/jiffy-blank-costs.json`,
+  `backend/shared/blank-line.ts`, `blank-pricing.ts` (+test). Byte-identical so a later merge of either branch is clean.
+  Not taken: the storefront/admin UI half of 803c8bb3 (conflicts with main in ProductPage/Cart/Checkout).
+
+### Work log (append-only)
+- 2026-10-12 (vinny-carbone): neither dependency was on main. Took the backend scripts only; wrote the worker job
+  (monthly claim row in admin_settings, 4 steps as child processes, dependency skipping), negative-margin check, and
+  capture diff (>5% move, dropped size/colour). Reporting = admin bell + email + log; clean run silent.
+  30 new tests, full vitest 2255/2255, backend tsc clean apart from pre-existing rate-limits.ts junction errors.
 - 2026-10-07 (dr-dill): scope +1 file with rationale: `backend/routes/stripe.ts` create-payment-intent read
   user_profiles by the NULL user_id column, same root cause as the referral route; proven live (non-admin
   account -> 500 "Failed to fetch user profile" on api.imaginethisprinted.com). Re-keyed on id.
