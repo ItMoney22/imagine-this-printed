@@ -5,7 +5,10 @@
  * The site charged the buyer on its own Stripe platform (a destination charge
  * to the spa's connected account, ITP's share as the application fee), so the
  * order arrives paid. ITP re-prices every line itself (shared/vendor-order-pricing.ts)
- * and refuses an order whose claimed share is not its own number to the cent.
+ * and refuses an order whose claimed share is not its own number to the cent, or
+ * whose payment is smaller than that share. One exception: on a shirt the I AM
+ * Network sells its partner at ITP's own price, the payment may be short by ITP's
+ * 3% on it, which I AM owes (task ac55c053).
  *
  *   shirt / mug  the art comes as base64 PNG and goes to the PRIVATE print-file
  *                bucket, so the press always has it (order line print_file_refs,
@@ -42,6 +45,7 @@ import {
 import {
   VendorPricingError,
   priceVendorOrder,
+  vendorPricingRules,
   type VendorLine,
   type VendorLineKind,
   type VendorOrderType,
@@ -224,7 +228,7 @@ export async function createPrepaidVendorOrder(input: PrepaidOrderInput, log?: L
   const shippingCents = Number(b.shippingCents) || 0
   let pricing
   try {
-    pricing = priceVendorOrder(lines, type, shippingCents)
+    pricing = priceVendorOrder(lines, type, shippingCents, vendorPricingRules(), vendor)
   } catch (err) {
     if (err instanceof VendorPricingError) throw new PrepaidOrderError(400, err.message)
     throw err
@@ -236,7 +240,7 @@ export async function createPrepaidVendorOrder(input: PrepaidOrderInput, log?: L
       claimedCents: Number.isFinite(claimed) ? claimed : null,
     })
   }
-  if (payment.amount_cents < pricing.itpShareCents) {
+  if (payment.amount_cents < pricing.itpShareCents - pricing.vendorOwesCents) {
     throw new PrepaidOrderError(409, 'The payment is smaller than ITP share')
   }
 

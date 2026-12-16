@@ -246,6 +246,74 @@ describe('a metal print line (I AM Network)', () => {
   })
 })
 
+// Task ac55c053: David priced a partner's I AM shirt at $12, which IS ITP's own
+// price (ITW card c2d08c17, option A). The 3% on it comes out of I AM's pocket,
+// so the door takes the line and a payment short by that 3%, from I AM only.
+describe('a shirt I AM sells its partner at ITP\'s own price', () => {
+  const partnerTee = (over: Record<string, any> = {}) => shirt({ name: 'I AM Tee', retailCents: 1200, ...over })
+  const send = (lines: any[], paid: number, shareCents: number, over: Record<string, any> = {}) =>
+    createPrepaidVendorOrder({
+      vendor: 'iamnetwork',
+      body: body(lines, { orderType: 'store', shippingCents: 750, itpShareCents: shareCents, payment: { paymentIntentId: 'pi_partner1', livemode: false, amountCents: paid }, ...over }),
+    })
+  const refusal = async (p: Promise<unknown>) => {
+    const err: any = await p.catch((e) => e)
+    expect(err).toBeInstanceOf(PrepaidOrderError)
+    expect(tables.orders).toHaveLength(0)
+    return [err.status, err.message]
+  }
+  beforeEach(() => { process.env.STOREFRONT_PREPAID_VENDORS = 'zentress,iamnetwork' })
+
+  it('takes one M at $12: $19.50 paid, ITP still owed $19.86', async () => {
+    expect(await send([partnerTee()], 1950, 1986)).toMatchObject({ duplicate: false, itpShareCents: 1986 })
+    expect(tables.orders[0]).toMatchObject({ source: 'iamnetwork', payment_status: 'paid', total: 19.86, shipping_amount: 7.5 })
+    expect(tables.orders[0].metadata.itp_share).toEqual({ items_cents: 1200, fee_cents: 36, shipping_cents: 750, total_cents: 1986 })
+    expect(tables.orders[0].metadata.external_payment.amount_cents).toBe(1950)
+    expect(tables.order_items[0]).toMatchObject({ unit_price: 12, metadata: { retail_unit_cents: 1200, itp_fee_cents: 36 } })
+  })
+
+  it('takes a mix with a 2XL at $15: $36.00 paid, ITP owed $36.31', async () => {
+    const lines = [partnerTee(), partnerTee({ size: '2XL', retailCents: 1500 })]
+    expect(await send(lines, 3600, 3631, { shippingCents: 900 })).toMatchObject({ duplicate: false, itpShareCents: 3631 })
+    expect(tables.order_items.map((i) => i.metadata.itp_fee_cents)).toEqual([36, 45])
+  })
+
+  it('refuses a shirt a cent under ITP\'s price, and one between that price and price + 3%', async () => {
+    expect(await refusal(send([partnerTee({ retailCents: 1199 })], 1949, 1986))).toEqual([400, 'retail price below ITP cost'])
+    expect(await refusal(send([partnerTee({ retailCents: 1201 })], 1951, 1986))).toEqual([400, 'retail price below ITP cost'])
+    expect(await refusal(send([partnerTee({ size: '2XL', retailCents: 1200 })], 1950, 2236))).toEqual([400, 'retail price below ITP cost'])
+  })
+
+  it('refuses a payment short by a cent more than the 3% on the $12 shirts', async () => {
+    expect(await refusal(send([partnerTee()], 1949, 1986))).toEqual([409, 'The payment is smaller than ITP share'])
+    // The 2XL at $15 covers its own 3%, so its 45 cents is not part of what may be missing.
+    const mixed = [partnerTee(), partnerTee({ size: '2XL', retailCents: 1500 })]
+    expect(await refusal(send(mixed, 3631 - 37, 3631, { shippingCents: 900 }))).toEqual([409, 'The payment is smaller than ITP share'])
+  })
+
+  it('a member shirt, sold above ITP\'s price, must still be paid in full', async () => {
+    expect(await refusal(send([partnerTee({ retailCents: 1500 })], 1994, 1995))).toEqual([409, 'The payment is smaller than ITP share'])
+    expect(await send([partnerTee({ retailCents: 1500 })], 2250, 1995)).toMatchObject({ itpShareCents: 1995 })
+  })
+
+  it('ITP\'s share must still be ITP\'s number: the 3% can be owed, not left out', async () => {
+    expect(await refusal(send([partnerTee()], 1950, 1950))).toEqual([409, 'ITP share does not match ITP pricing'])
+  })
+
+  it('no other vendor gets it, and no other line kind does', async () => {
+    const zentress = createPrepaidVendorOrder({
+      vendor: 'zentress',
+      body: body([partnerTee()], { orderType: 'store', shippingCents: 750, itpShareCents: 1986, payment: { paymentIntentId: 'pi_zt', livemode: false, amountCents: 1950 } }),
+    })
+    expect(await refusal(zentress)).toEqual([400, 'retail price below ITP cost'])
+    expect(await refusal(send([mug({ retailCents: 800 })], 1550, 1574))).toEqual([400, 'retail price below ITP cost'])
+    const metal = { kind: 'metal', quantity: 1, size: '8x10', retailCents: 1695, frontPng: PNG }
+    expect(await refusal(send([metal], 2445, 2496))).toEqual([400, 'retail price below ITP cost'])
+    // A spa order carries no 3%, so nothing may be missing from it.
+    expect(await refusal(send([partnerTee()], 2149, 2150, { orderType: 'spa' }))).toEqual([409, 'The payment is smaller than ITP share'])
+  })
+})
+
 // Task cb187ff5: the vendor site reads its order back, so its own row moves
 // from "submitted" on its own: ITP's stage, and tracking only when it is real.
 describe('reading a prepaid order back', () => {
