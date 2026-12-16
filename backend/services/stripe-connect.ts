@@ -6,6 +6,7 @@
 import Stripe from 'stripe'
 import { supabase } from '../lib/supabase.js'
 import { addToWallet, BALANCE_MOVED_MESSAGE, takeFromWallet } from './itc-wallet.js'
+import { checkCashable } from './itc-earned.js'
 
 // Initialize Stripe
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, {
@@ -396,8 +397,14 @@ export async function processInstantPayout(
   if (amountItc < MINIMUM_CASHOUT_ITC) {
     return {
       success: false,
-      error: `Minimum cashout is ${MINIMUM_CASHOUT_ITC} ITC ($${MINIMUM_CASHOUT_ITC * ITC_TO_USD})`
+      error: `Minimum cashout is ${MINIMUM_CASHOUT_ITC} ITC (${MINIMUM_CASHOUT_ITC * ITC_TO_USD})`
     }
+  }
+
+  // Only earned ITC can be cashed out; bought ITC is spend-only (money audit 2026-11-27).
+  const earned = await checkCashable(userId, wallet.itc_balance, amountItc)
+  if (!earned.ok) {
+    return { success: false, error: earned.error }
   }
 
   // 3. Calculate amounts
