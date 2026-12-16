@@ -20,6 +20,7 @@ import {
 import { slugify, generateUniqueSlug } from '../utils/slugify.js'
 import { plusSizeUpchargeCents, PLUS_SIZE_UPCHARGE_CENTS } from '../shared/catalog-capability.js'
 import { createPrepaidVendorOrder, readPrepaidVendorOrder, PrepaidOrderError } from '../services/vendor-prepaid-orders.js'
+import { listStorefrontSales } from '../services/storefront-sales.js'
 
 // Headless checkout API for external storefronts (earth019.com). A trusted
 // storefront server POSTs a mixed cart; ITP resolves catalog prices server-side,
@@ -942,6 +943,36 @@ router.get('/orders/:externalRef', requireStorefrontSecret, async (req: Request,
     if (error instanceof PrepaidOrderError) return res.status(error.status).json({ error: error.message })
     req.log?.error({ err: error }, 'storefront prepaid order read failed')
     return res.status(500).json({ error: 'Failed to read order' })
+  }
+})
+
+// GET /api/storefront/sales?since=<ISO>&limit=<n> — what this creator
+// storefront's products sold (task edf62053). READ ONLY: one line per (order,
+// product) with the storefront's own externalRef, quantity, what the buyer paid,
+// the order's paid state (paid / disputed / refunded / cancelled) and what ITP
+// booked to the creator account. The I AM Network reads it to pay each member
+// their share; ITP's own creator margin booking is unchanged.
+// since defaults to 120 days ago; limit to 1000 (max 2000). Orders whose last
+// change is at or after `since` are listed, so a later refund shows up again.
+// Scoped like /products/status: a creator-mapped key only, its own products.
+router.get('/sales', requireStorefrontSecret, async (req: Request, res: Response): Promise<any> => {
+  try {
+    const creatorUserId = req.storefront?.creatorUserId
+    const vendor = req.storefront?.vendor || 'storefront'
+    if (!creatorUserId) {
+      return res.status(403).json({ error: 'This storefront key has no creator mapping — sales reporting requires a creator-scoped key' })
+    }
+    const rawSince = typeof req.query.since === 'string' ? req.query.since : ''
+    const sinceMs = rawSince ? Date.parse(rawSince) : Date.now() - 120 * 86_400_000
+    if (!Number.isFinite(sinceMs)) return res.status(400).json({ error: 'since must be an ISO date' })
+    const rawLimit = Number(req.query.limit)
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 2000) : 1000
+
+    const sales = await listStorefrontSales({ creatorUserId, vendor, since: new Date(sinceMs).toISOString(), limit: limit + 1 })
+    return res.json({ vendor, since: new Date(sinceMs).toISOString(), sales: sales.slice(0, limit), more: sales.length > limit })
+  } catch (error: any) {
+    req.log?.error({ err: error }, 'storefront: sales report failed')
+    return res.status(500).json({ error: 'Failed to load sales', message: error.message })
   }
 })
 
