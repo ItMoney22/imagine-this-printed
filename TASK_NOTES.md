@@ -1,5 +1,40 @@
 # TASK_NOTES
 
+## Current request (2026-12-17) — uploads store the plain photo address (task 8d33af00, iahhm)
+
+The four upload helpers returned a one-year signed link, and callers store what they get. Deleting one storage key on
+11/9 killed 1,468 stored photo links at once. 83c03ffe cleaned the old rows; every new upload still added a signed one.
+The photo bucket answers anyone, so the helpers now return the plain address.
+
+Decisions:
+- `backend/services/public-file-url.ts` spells the address the way Google's own signer does (`'()!*` encoded too), so a
+  new link and a cleaned old one for the same file are the same text. Own file, because many tests mock the GCS module.
+- A new signature used to double as a cache-buster. Google keeps serving the old file at its plain address for up to an
+  hour after an overwrite (measured 12/17: 6 of 6 reads), so every caller that saves over a path hands out
+  `stampedUrl()` (`?v=`). A stamp, not a new file name: those paths are cache keys, or `/toys` allows only that name.
+- Callers stamped: team shirt art (`plate-store.ts`: the spelling redraw, and the press file), 3D toy concept, angles and
+  preview (`ai-jobs-worker.ts`), and the scripts name-gifts-seed, pet-ornament-seed, publish-print-product,
+  generate-style-previews, make-blank-base, test-gcs-upload. The team shirt one was a money trap: the redraw paid for
+  to fix a misspelled name would have been printed from the misspelled picture.
+- `refresh-product-images.ts` skips plain links. It would have signed every one of them again.
+- No QA re-hash for old rows (83c03ffe did them). `getSignedUrl`, `signObjectInBucket` and the private bucket untouched.
+
+### File shortlist (approved scope — 2026-12-17 plain upload address)
+- `backend/services/public-file-url.ts` (new), `backend/services/google-cloud-storage.ts`, `backend/services/gcs-storage.ts`
+- `backend/services/team-plate/plate-store.ts`, `backend/worker/ai-jobs-worker.ts`
+- `backend/scripts/`: name-gifts-seed, pet-ornament-seed, publish-print-product, generate-style-previews, make-blank-base,
+  test-gcs-upload, refresh-product-images
+- comments only: `backend/routes/media.ts`, `backend/routes/ai/transcribe.ts`, `backend/services/watermark.ts`,
+  `backend/services/image-flow/storage.ts`, `backend/services/image-flow/providers/openai-image.ts`
+- new tests: `backend/services/public-upload-address.test.ts`, `backend/services/team-plate/plate-store.redraw-cache.test.ts`,
+  `backend/worker/ai-jobs-worker.redone-picture.test.ts`; `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-17 (iahhm): one test per helper, 6 red on d0746645 and green after; 5 overwrite tests red with the plain address
+  and no stamp, green with it; 8 of 8 deliberate breaks caught. All four helpers run against the real bucket: 4 uploads
+  opened with no signature, deleted after. NOT live: needs the Fly API and worker together, then
+  E:/memory/watchtower/assets/8d33af00/kit (list-signed.mjs, clean-new.mts). No new signed public link since 12/17 so far.
+
 ## Current request (2026-12-16) — I AM may sell its partners a shirt at ITP's own price (task ac55c053, amelia-chan)
 
 David 12/15 (ITW card c2d08c17, option A): partners stay at $12 a shirt, and I AM pays ITP's 3% out of its own pocket.

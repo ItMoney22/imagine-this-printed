@@ -124,6 +124,13 @@ async function refreshProductImages() {
         const url = new URL(imageUrl)
         const expires = url.searchParams.get('Expires')
 
+        // A plain address never dies. Signing it here would put a one-year
+        // link back on the product (task 8d33af00).
+        if (!/[?&](Expires|X-Goog-Expires)=/.test(url.search)) {
+          newImages.push(imageUrl)
+          continue
+        }
+
         if (expires) {
           const expiryDate = new Date(parseInt(expires) * 1000)
           const now = new Date()

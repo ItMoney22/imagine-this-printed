@@ -1,5 +1,6 @@
 import { Storage } from '@google-cloud/storage'
 import fetch from 'node-fetch'
+import { publicFileUrl } from './public-file-url.js'
 
 // Initialize GCS client
 const storage = new Storage({
@@ -13,6 +14,11 @@ const bucketName = process.env.GCS_BUCKET_NAME || 'imagine-this-printed-main'
 const bucket = storage.bucket(bucketName)
 
 export interface UploadImageResult {
+  /**
+   * The file's permanent plain address (public-file-url.ts). Saving over a path
+   * that already holds a file? Hand out stampedUrl(publicUrl), or people keep
+   * seeing the old one for up to an hour.
+   */
   publicUrl: string
   path: string
 }
@@ -77,17 +83,14 @@ export async function uploadImageFromUrl(
     resumable: false, // Faster for small files, avoids some ACL operations
   })
 
-  // Note: Bucket has public access prevention enforced at organization level
-  // Using signed URLs as a workaround (valid for 1 year - maximum allowed)
-  const [signedUrl] = await file.getSignedUrl({
-    action: 'read',
-    expires: Date.now() + 365 * 24 * 60 * 60 * 1000, // 1 year
-  })
+  // The bucket is public by path, so the plain address opens for anyone and
+  // never expires.
+  const publicUrl = publicFileUrl(bucketName, destinationPath)
 
-  console.log('[gcs] ✅ Image uploaded successfully:', signedUrl)
+  console.log('[gcs] ✅ Image uploaded successfully:', publicUrl)
 
   return {
-    publicUrl: signedUrl,
+    publicUrl,
     path: destinationPath,
   }
 }
@@ -123,16 +126,12 @@ export async function uploadImageFromBase64(
     resumable: false,
   })
 
-  // Generate signed URL (valid for 1 year)
-  const [signedUrl] = await file.getSignedUrl({
-    action: 'read',
-    expires: Date.now() + 365 * 24 * 60 * 60 * 1000, // 1 year
-  })
+  const publicUrl = publicFileUrl(bucketName, destinationPath)
 
-  console.log('[gcs] ✅ Image uploaded successfully:', signedUrl)
+  console.log('[gcs] ✅ Image uploaded successfully:', publicUrl)
 
   return {
-    publicUrl: signedUrl,
+    publicUrl,
     path: destinationPath,
   }
 }
@@ -160,16 +159,12 @@ export async function uploadImageFromBuffer(
     resumable: false,
   })
 
-  // Generate signed URL (valid for 1 year)
-  const [signedUrl] = await file.getSignedUrl({
-    action: 'read',
-    expires: Date.now() + 365 * 24 * 60 * 60 * 1000, // 1 year
-  })
+  const publicUrl = publicFileUrl(bucketName, destinationPath)
 
-  console.log('[gcs] ✅ Image uploaded successfully:', signedUrl)
+  console.log('[gcs] ✅ Image uploaded successfully:', publicUrl)
 
   return {
-    publicUrl: signedUrl,
+    publicUrl,
     path: destinationPath,
   }
 }

@@ -22,7 +22,7 @@ export function generateKey(parts: ImageFlowKeyParts): string {
   return `image-flow/loose/${slug}`
 }
 
-/** Upload an image (by source URL) to GCS and return the public/signed URL. */
+/** Upload an image (by source URL) to GCS and return its public URL. */
 export async function uploadFromUrl(opts: {
   key: string
   url: string
@@ -32,8 +32,8 @@ export async function uploadFromUrl(opts: {
 
 /** Pull a fresh signed URL for an existing GCS path. */
 export async function getReadUrl(_path: string, _ttlSeconds = 3600): Promise<string> {
-  // The existing GCS helper returns a 1-year signed URL on upload; that's already
-  // stored on product_assets.url. For now, callers should use that stored URL.
+  // The existing GCS helper returns the permanent public URL on upload; that's
+  // already stored on product_assets.url, and callers should use it.
   // Hook left in for parity with Watchtower's getPresignedReadUrl.
   throw new Error('getReadUrl not implemented — use the URL returned at upload time')
 }

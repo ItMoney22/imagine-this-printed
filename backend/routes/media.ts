@@ -1,10 +1,10 @@
 // ---------------------------------------------------------------------------
 // Stable media proxy — permanent public addresses for private GCS objects.
 //
-// Public bucket access is blocked at the org level (see services/gcs-storage.ts),
-// so every asset URL we persisted was a 365-day signed URL. Those URLs rot: the
-// design-library import minted ~2,700 of them, and every one of those product
-// images would start returning 403 a year after import.
+// Every asset URL we persisted used to be a 365-day signed URL. Those URLs rot:
+// the design-library import minted ~2,700 of them, and every one of those product
+// images would start returning 403 a year after import. (Since task 8d33af00 new
+// uploads store the plain public address instead: services/public-file-url.ts.)
 //
 // This route is the permanent address. `/api/media/<gcs-path>` 302s to a freshly
 // minted, short-lived signed URL, so the string we store in the database never

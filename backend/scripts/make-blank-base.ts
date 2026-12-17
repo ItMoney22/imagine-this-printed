@@ -22,6 +22,7 @@ import sharp from 'sharp'
 import { runReplicate } from '../services/image-flow/providers/replicate.js'
 import { removeBackgroundToBuffer } from '../services/background-removal.js'
 import { uploadImageFromBuffer } from '../services/google-cloud-storage.js'
+import { stampedUrl } from '../services/public-file-url.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const BASES_DIR = path.resolve(__dirname, 'assets/blank-bases')
@@ -90,7 +91,7 @@ async function main(): Promise<void> {
   // the same base rather than paying to regenerate a slightly different one.
   const { publicUrl } = await uploadImageFromBuffer(cut, `blank-bases/blank-${name}.png`, 'image/png')
   console.log(`saved ${out} (${info.width}x${info.height}, ${(share * 100).toFixed(0)}% opaque, cut via ${removal.method})`)
-  console.log(`mirrored to ${publicUrl.split('?')[0]}`)
+  console.log(`mirrored to ${stampedUrl(publicUrl)}`) // stamped: a re-run saves over the same file
 }
 
 main().catch((e) => { console.error('make-blank-base failed:', e?.message || e); process.exit(1) })

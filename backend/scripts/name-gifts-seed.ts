@@ -123,6 +123,7 @@ async function main() {
   mkdirSync(OUT, { recursive: true })
   const supabase = APPLY ? createClient(process.env.SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!) : null
   const upload = APPLY ? (await import('../services/google-cloud-storage.js')).uploadImageFromBuffer : null
+  const { stampedUrl } = await import('../services/public-file-url.js')
 
   for (const seed of SEEDS) {
     const images = [await coverImage(seed), await lineupImage(seed)]
@@ -133,7 +134,7 @@ async function main() {
     const urls: string[] = []
     for (const [i, buf] of images.entries()) {
       const { publicUrl } = await upload!(buf, `products/name-gifts/${seed.slug}-${i + 1}.png`, 'image/png')
-      urls.push(publicUrl)
+      urls.push(stampedUrl(publicUrl)) // a re-run saves over the same file
     }
 
     const row = {

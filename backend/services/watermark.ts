@@ -142,7 +142,7 @@ export async function addWatermarkToBuffer(imageBuffer: Buffer): Promise<Buffer>
 
 /**
  * Watermark an image URL and upload the result to GCS, returning the new
- * (signed) URL. Used to produce the PUBLIC display variant of a design while
+ * public URL. Used to produce the PUBLIC display variant of a design while
  * the clean original stays gated for paid digital delivery.
  */
 export async function watermarkUrlToGcs(imageUrl: string, destinationPath: string): Promise<string> {

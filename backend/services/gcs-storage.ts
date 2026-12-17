@@ -7,6 +7,7 @@ import { Storage, Bucket, File } from '@google-cloud/storage'
 import path from 'path'
 import { v4 as uuidv4 } from 'uuid'
 import { sniffImageContentType, extForImageContentType } from './google-cloud-storage.js'
+import { publicFileUrl } from './public-file-url.js'
 
 const projectId = process.env.GCS_PROJECT_ID || 'imagine-this-printed-main'
 const bucketName = process.env.GCS_BUCKET_NAME || 'imagine-this-printed-main'
@@ -92,19 +93,11 @@ export async function uploadFile(
     validation: 'crc32c'
   })
 
-  // Public access is blocked at the org level, so a plain
-  // storage.googleapis.com/<bucket>/<path> URL returns 403 — which is why
-  // Remove BG / Enhance / Upscale / Reimagine outputs and design thumbnails
-  // previously rendered blank even though the upstream model succeeded. Mint a
-  // long-lived signed URL instead (same workaround as google-cloud-storage.ts).
-  const [publicUrl] = await file.getSignedUrl({
-    action: 'read',
-    expires: Date.now() + 365 * 24 * 60 * 60 * 1000 // 1 year (max allowed)
-  })
-
   return {
     gcsPath,
-    publicUrl,
+    // The bucket is public by path: this address opens for anyone and never
+    // expires, where the signed link it used to be died with its storage key.
+    publicUrl: getPublicUrl(gcsPath),
     filename: uniqueFilename
   }
 }
@@ -227,7 +220,7 @@ export async function moveFile(
  * Get public URL for a file
  */
 export function getPublicUrl(gcsPath: string): string {
-  return `https://storage.googleapis.com/${bucketName}/${gcsPath}`
+  return publicFileUrl(bucketName, gcsPath)
 }
 
 /**

@@ -329,10 +329,10 @@ async function main(): Promise<void> {
   // services/gcs-storage.ts `uploadFile()` cannot be used here: it hardcodes the
   // object path to `users/<userId>/<folder>/<file>` with a closed union of
   // folder names, so it physically cannot write print-factory/<slug>/model.stl.
-  // uploadImageFromBuffer() takes an explicit destination path and mints the
-  // same 1-year signed URL (public reads are blocked at the GCS org level, so a
-  // plain storage.googleapis.com URL 403s). Despite the name it is a plain
-  // buffer upload — the content type is a parameter.
+  // uploadImageFromBuffer() takes an explicit destination path and returns the
+  // same permanent public address. Despite the name it is a plain buffer upload
+  // — the content type is a parameter. The names are fixed per slug, so a second
+  // try after a failed insert saves over the first file: the address is stamped.
   const stlObjectPath = `print-factory/${uniqueSlug}/model.stl`
   const previewObjectPath = args.preview
     ? `print-factory/${uniqueSlug}/preview${args.preview.match(/\.[a-z0-9]+$/i)?.[0] ?? '.png'}`
@@ -345,17 +345,18 @@ async function main(): Promise<void> {
 
   if (args.commit) {
     const { uploadImageFromBuffer } = await import('../services/google-cloud-storage.js')
+    const { stampedUrl } = await import('../services/public-file-url.js')
 
     const stlBuffer = readFileSync(stlPath)
     console.log(`  Uploading  ${stlObjectPath} (${stlBuffer.length} bytes)`)
-    stlUrl = (await uploadImageFromBuffer(stlBuffer, stlObjectPath, 'model/stl')).publicUrl
+    stlUrl = stampedUrl((await uploadImageFromBuffer(stlBuffer, stlObjectPath, 'model/stl')).publicUrl)
 
     if (args.preview && previewObjectPath) {
       const previewBuffer = readFileSync(resolve(args.preview))
       const ext = previewObjectPath.split('.').pop()!.toLowerCase()
       const contentType = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'webp' ? 'image/webp' : 'image/png'
       console.log(`  Uploading  ${previewObjectPath} (${previewBuffer.length} bytes)`)
-      previewUrl = (await uploadImageFromBuffer(previewBuffer, previewObjectPath, contentType)).publicUrl
+      previewUrl = stampedUrl((await uploadImageFromBuffer(previewBuffer, previewObjectPath, contentType)).publicUrl)
     }
     console.log('')
   }

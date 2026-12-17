@@ -21,6 +21,7 @@
 import '../load-env.js'
 import Replicate from 'replicate'
 import { uploadImageFromUrl } from '../services/google-cloud-storage.js'
+import { stampedUrl } from '../services/public-file-url.js'
 import { AI_STYLES } from '../config/imagination-presets.js'
 
 const SUBJECT = 'a majestic tiger portrait, head and shoulders'
@@ -72,10 +73,10 @@ async function generateOne(style: typeof AI_STYLES[number]): Promise<PreviewResu
   if (!replicateUrl) throw new Error(`No URL returned for ${style.key}`)
 
   // Persist to a STABLE path so we can hardcode the URL on the frontend.
-  // Note: GCS public URLs in this project are signed; we'll use the public
-  // direct path via uploadImageFromUrl which returns a long-lived URL.
+  // A re-run saves over the same file, so the printed address is stamped; the
+  // site picks the new ones up when STYLE_PREVIEW_VERSION is bumped.
   const objectPath = `style-previews/${style.key}.png`
-  const { publicUrl } = await uploadImageFromUrl(replicateUrl, objectPath)
+  const publicUrl = stampedUrl((await uploadImageFromUrl(replicateUrl, objectPath)).publicUrl)
   const elapsed = ((Date.now() - t0) / 1000).toFixed(1)
   console.log(`[preview-gen] ${style.key} ✓ ${elapsed}s — ${publicUrl.substring(0, 80)}...`)
   return { key: style.key, label: style.label, url: publicUrl }
