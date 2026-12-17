@@ -3,6 +3,7 @@ import { requireAuth } from '../../middleware/supabaseAuth.js'
 import { requireAdmin } from '../../middleware/requireAdmin.js'
 import { supabase } from '../../lib/supabase.js'
 import { logWalletAction, logWalletError } from '../../utils/wallet-logger.js'
+import { addToWallet, BALANCE_MOVED_MESSAGE, setWalletBalance, takeFromWallet } from '../../services/itc-wallet.js'
 
 const router = Router()
 
@@ -223,24 +224,12 @@ router.post('/credit', async (req: Request, res: Response): Promise<any> => {
       return res.status(500).json({ error: 'Failed to fetch wallet' })
     }
 
-    const balanceBefore = wallet.itc_balance
-    const balanceAfter = balanceBefore + amount
-
     // Update wallet (ITC only)
-    const { data: updated, error: updateError } = await supabase
-      .from('user_wallets')
-      .update({
-        itc_balance: balanceAfter,
-        updated_at: new Date().toISOString()
-      })
-      .eq('user_id', userId)
-      .select()
-      .single()
-
-    if (updateError) {
-      console.error('[admin/wallet/credit] Error updating wallet:', updateError)
+    const credit = await addToWallet(supabase, userId, amount, { site: 'admin/wallet/credit' })
+    if (credit.outcome !== 'added') {
+      console.error('[admin/wallet/credit] Error updating wallet:', credit.reason)
       logWalletError({
-        error: updateError.message,
+        error: credit.reason,
         userId,
         action: 'credit',
         currency: 'itc',
@@ -251,6 +240,8 @@ router.post('/credit', async (req: Request, res: Response): Promise<any> => {
       })
       return res.status(500).json({ error: 'Failed to credit wallet' })
     }
+    const { balanceBefore, balanceAfter } = credit
+    const updated = { ...wallet, itc_balance: balanceAfter }
 
     // Create ITC transaction record
     const { error: txError } = await supabase
@@ -344,34 +335,31 @@ router.post('/debit', async (req: Request, res: Response): Promise<any> => {
       return res.status(404).json({ error: 'User wallet not found' })
     }
 
-    const balanceBefore = wallet.itc_balance
-    const balanceAfter = balanceBefore - amount
-
     // Check for negative balance (unless explicitly allowed)
-    if (!allowNegative && balanceAfter < 0) {
+    if (!allowNegative && wallet.itc_balance - amount < 0) {
       return res.status(400).json({
         error: 'Insufficient balance',
-        current: balanceBefore,
+        current: wallet.itc_balance,
         requested: amount,
-        shortfall: Math.abs(balanceAfter)
+        shortfall: Math.abs(wallet.itc_balance - amount)
       })
     }
 
     // Update wallet (ITC only)
-    const { data: updated, error: updateError } = await supabase
-      .from('user_wallets')
-      .update({
-        itc_balance: balanceAfter,
-        updated_at: new Date().toISOString()
+    const take = await takeFromWallet(supabase, userId, wallet.itc_balance, amount, { site: 'admin/wallet/debit', allowNegative })
+    if (take.outcome === 'short') {
+      return res.status(400).json({
+        error: 'Insufficient balance',
+        current: take.current,
+        requested: amount,
+        shortfall: amount - take.current
       })
-      .eq('user_id', userId)
-      .select()
-      .single()
-
-    if (updateError) {
-      console.error('[admin/wallet/debit] Error updating wallet:', updateError)
+    }
+    if (take.outcome === 'moving') return res.status(409).json({ error: BALANCE_MOVED_MESSAGE })
+    if (take.outcome === 'failed') {
+      console.error('[admin/wallet/debit] Error updating wallet:', take.reason)
       logWalletError({
-        error: updateError.message,
+        error: take.reason,
         userId,
         action: 'debit',
         currency: 'itc',
@@ -382,6 +370,8 @@ router.post('/debit', async (req: Request, res: Response): Promise<any> => {
       })
       return res.status(500).json({ error: 'Failed to debit wallet' })
     }
+    const { balanceBefore, balanceAfter } = take
+    const updated = { ...wallet, itc_balance: balanceAfter }
 
     // Create ITC transaction record
     const { error: txError } = await supabase
@@ -478,21 +468,15 @@ router.post('/adjust', async (req: Request, res: Response): Promise<any> => {
     const balanceBefore = wallet.itc_balance
     const difference = newBalance - balanceBefore
 
-    // Update wallet (ITC only)
-    const { data: updated, error: updateError } = await supabase
-      .from('user_wallets')
-      .update({
-        itc_balance: newBalance,
-        updated_at: new Date().toISOString()
-      })
-      .eq('user_id', userId)
-      .select()
-      .single()
-
-    if (updateError) {
-      console.error('[admin/wallet/adjust] Error updating wallet:', updateError)
+    // Update wallet (ITC only). If the balance moved, the number typed was chosen against an old one.
+    const set = await setWalletBalance(supabase, userId, wallet.itc_balance, newBalance)
+    if (set.outcome === 'moving') {
+      return res.status(409).json({ error: 'This balance changed while you were adjusting it. Check it and try again.' })
+    }
+    if (set.outcome === 'failed') {
+      console.error('[admin/wallet/adjust] Error updating wallet:', set.reason)
       logWalletError({
-        error: updateError.message,
+        error: set.reason,
         userId,
         action: 'adjust',
         currency: 'itc',
@@ -503,6 +487,7 @@ router.post('/adjust', async (req: Request, res: Response): Promise<any> => {
       })
       return res.status(500).json({ error: 'Failed to adjust wallet' })
     }
+    const updated = { ...wallet, itc_balance: newBalance }
 
     // Create ITC transaction record
     const { error: txError } = await supabase

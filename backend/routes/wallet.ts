@@ -25,7 +25,7 @@ import { validateCouponForOrder, recordCouponUsage } from './coupons.js'
 import { sanitizeAttribution, DIRECT_ATTRIBUTION } from '../services/order-attribution.js'
 import { isStoreReferralCode } from '../services/store-referral.js'
 import { liveOptInStamp } from '../services/print-live.js'
-import { BALANCE_MOVED_MESSAGE, takeFromWallet, takeForStoreCredit, refuseCharge, type WalletTake } from '../services/itc-wallet.js'
+import { addToWallet, BALANCE_MOVED_MESSAGE, takeFromWallet, takeForStoreCredit, refuseCharge, type WalletTake } from '../services/itc-wallet.js'
 
 const router = Router()
 
@@ -473,11 +473,20 @@ router.post('/payout-request', requireAuth, async (req: Request, res: Response):
 
     if (requestError) {
       console.error('[wallet/payout-request] Request error:', requestError)
-      // Refund if request creation fails
-      await supabase
-        .from('user_wallets')
-        .update({ itc_balance: wallet.itc_balance })
-        .eq('user_id', userId)
+      // Give the ITC back onto the wallet as it stands now: writing the first read back would erase
+      // anything that landed since.
+      const back = await addToWallet(supabase, userId, amount_itc, { site })
+      if (back.outcome === 'added') {
+        const { error: refundLedgerError } = await supabase.from('itc_transactions').insert({
+          user_id: userId,
+          type: 'refund',
+          amount: amount_itc,
+          balance_after: back.balanceAfter,
+          reference: 'payout_request_refund',
+          metadata: { description: `Payout request could not be created - ${amount_itc} ITC returned` }
+        })
+        if (refundLedgerError) console.error('[wallet/payout-request] refund ledger insert failed:', refundLedgerError.message)
+      }
       return res.status(500).json({ error: 'Failed to create payout request' })
     }
 
@@ -538,37 +547,44 @@ router.delete('/payout-request/:id', requireAuth, async (req: Request, res: Resp
       })
     }
 
-    // Refund the ITC
-    const { data: wallet } = await supabase
-      .from('user_wallets')
-      .select('itc_balance')
-      .eq('user_id', userId)
-      .single()
-
-    if (wallet) {
-      const newBalance = wallet.itc_balance + request.amount_itc
-      await supabase
-        .from('user_wallets')
-        .update({ itc_balance: newBalance })
-        .eq('user_id', userId)
-
-      // Log the refund (itc_transactions live schema: type/amount/balance_after/reference/metadata)
-      const { error: cancelLedgerError } = await supabase.from('itc_transactions').insert({
-        user_id: userId,
-        type: 'refund',
-        amount: request.amount_itc,
-        balance_after: newBalance,
-        reference: 'payout_cancelled',
-        metadata: { description: `Payout request cancelled - ${request.amount_itc} ITC refunded` }
-      })
-      if (cancelLedgerError) console.error('[wallet/payout-cancel] ledger insert failed:', cancelLedgerError.message)
-    }
-
-    // Delete the request
-    await supabase
+    // The delete is the claim: of two cancels at once exactly one gets the row back, so the ITC goes
+    // back once, and a request an admin has already picked up stays out of reach.
+    const { data: claimed, error: claimError } = await supabase
       .from('payout_requests')
       .delete()
       .eq('id', id)
+      .eq('user_id', userId)
+      .eq('status', 'pending')
+      .select()
+
+    if (claimError) {
+      console.error('[wallet/payout-cancel] claim failed:', claimError.message)
+      return res.status(500).json({ error: 'Failed to cancel payout request' })
+    }
+    if (!claimed?.length) {
+      return res.status(400).json({ error: 'This payout request has already been cancelled or picked up' })
+    }
+
+    const back = await addToWallet(supabase, userId, request.amount_itc, { site: 'wallet/payout-cancel' })
+    if (back.outcome !== 'added') {
+      // Nothing came back, so the request has to: it is the customer's only claim on this ITC.
+      if (!back.maybeLanded) {
+        const { error: restoreError } = await supabase.from('payout_requests').insert(claimed[0])
+        if (restoreError) console.error('[wallet/payout-cancel] ⚠️ could not restore the request:', { id, reason: restoreError.message })
+      }
+      return res.status(500).json({ error: 'Failed to cancel payout request' })
+    }
+
+    // Log the refund (itc_transactions live schema: type/amount/balance_after/reference/metadata)
+    const { error: cancelLedgerError } = await supabase.from('itc_transactions').insert({
+      user_id: userId,
+      type: 'refund',
+      amount: request.amount_itc,
+      balance_after: back.balanceAfter,
+      reference: 'payout_cancelled',
+      metadata: { description: `Payout request cancelled - ${request.amount_itc} ITC refunded` }
+    })
+    if (cancelLedgerError) console.error('[wallet/payout-cancel] ledger insert failed:', cancelLedgerError.message)
 
     console.log('[wallet/payout-request] ✅ Payout request cancelled and refunded:', id)
 
@@ -1045,26 +1061,12 @@ router.post('/refund-itc', requireAuth, async (req: Request, res: Response): Pro
     // its unique index rejects the second insert outright).
     console.warn('[wallet/refund-itc] refund_itc_for_debit RPC not yet installed — falling back to read-then-write')
 
-    const { data: wallet, error: walletError } = await supabase
-      .from('user_wallets')
-      .select('itc_balance')
-      .eq('user_id', userId)
-      .single()
-
-    if (walletError || !wallet) {
-      return res.status(404).json({ error: 'Wallet not found' })
-    }
-
-    const newBalance = (Number(wallet.itc_balance) || 0) + refundAmount
-    const { error: updateError } = await supabase
-      .from('user_wallets')
-      .update({ itc_balance: newBalance })
-      .eq('user_id', userId)
-
-    if (updateError) {
-      console.error('[wallet/refund-itc] Update error:', updateError)
+    const back = await addToWallet(supabase, userId, refundAmount, { site: 'wallet/refund-itc' })
+    if (back.outcome !== 'added') {
+      console.error('[wallet/refund-itc] Update error:', back.reason)
       return res.status(500).json({ error: 'Failed to refund ITC' })
     }
+    const newBalance = back.balanceAfter
 
     // itc_transactions live schema: type/amount/balance_after/reference/metadata.
     // refunded_transaction_id is what makes this refund un-repeatable.

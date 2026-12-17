@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express'
 import { createClient } from '@supabase/supabase-js'
 import dotenv from 'dotenv'
+import { addToWallet } from '../services/itc-wallet.js'
 
 dotenv.config()
 
@@ -113,7 +114,14 @@ router.post('/redeem', async (req: Request, res: Response) => {
             return res.status(400).json({ error: 'This gift card has already been redeemed' })
         }
 
-        // Get user's current wallet
+        // The card is spent, so the credit has to land or the card has to come back: a failure here
+        // would otherwise cost the customer a card they paid for.
+        const putCardBack = () => supabase
+            .from('gift_cards')
+            .update({ is_active: true, redeemed_by: null, redeemed_at: null, balance: giftCard.balance })
+            .eq('id', giftCard.id)
+            .eq('redeemed_by', userId)
+
         const { data: wallet, error: walletError } = await supabase
             .from('user_wallets')
             .select('itc_balance')
@@ -121,24 +129,13 @@ router.post('/redeem', async (req: Request, res: Response) => {
             .single()
 
         if (walletError && walletError.code !== 'PGRST116') {
+            await putCardBack()
             throw walletError
         }
 
-        const currentBalance = wallet?.itc_balance || 0
-        const newBalance = currentBalance + itcAmount
-
-        // Update or create wallet
-        if (wallet) {
-            const { error: walletUpdateError } = await supabase
-                .from('user_wallets')
-                .update({
-                    itc_balance: newBalance,
-                    updated_at: new Date().toISOString()
-                })
-                .eq('user_id', userId)
-
-            if (walletUpdateError) throw walletUpdateError
-        } else {
+        let newBalance = itcAmount
+        let created = false
+        if (!wallet) {
             const { error: walletInsertError } = await supabase
                 .from('user_wallets')
                 .insert({
@@ -148,7 +145,23 @@ router.post('/redeem', async (req: Request, res: Response) => {
                     usd_balance: 0
                 })
 
-            if (walletInsertError) throw walletInsertError
+            // A wallet that appeared since the read is the only insert failure worth going on from.
+            if (walletInsertError && walletInsertError.code !== '23505') {
+                // A refusal from the database has a code. No code means the answer was lost, so the
+                // wallet may hold the ITC already, and a card put back would pay a second time.
+                if (walletInsertError.code) await putCardBack()
+                throw walletInsertError
+            }
+            created = !walletInsertError
+        }
+
+        if (!created) {
+            const credit = await addToWallet(supabase, userId, itcAmount, { site: 'gift-cards/redeem' })
+            if (credit.outcome !== 'added') {
+                if (!credit.maybeLanded) await putCardBack()
+                return res.status(500).json({ error: 'Could not redeem this gift card, please try again' })
+            }
+            newBalance = credit.balanceAfter
         }
 
         // Also update user_profiles.itc_balance for consistency

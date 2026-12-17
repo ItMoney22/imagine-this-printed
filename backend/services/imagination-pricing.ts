@@ -1,7 +1,7 @@
 // backend/services/imagination-pricing.ts
 
 import { createClient } from '@supabase/supabase-js';
-import { takeFromWallet, BALANCE_MOVED_MESSAGE } from './itc-wallet.js';
+import { addToWallet, takeFromWallet, BALANCE_MOVED_MESSAGE } from './itc-wallet.js';
 
 const supabase = createClient(
   process.env.SUPABASE_URL!,
@@ -193,29 +193,26 @@ export class ImaginationPricingService {
     if (ledgerError) console.error('[imagination-pricing] deduct ledger insert failed:', ledgerError.message);
   }
 
-  async refundITC(userId: string, amount: number, reason: string): Promise<void> {
-    const { data: wallet } = await supabase
-      .from('user_wallets')
-      .select('itc_balance')
-      .eq('user_id', userId)
-      .single();
-
-    const newBalance = (wallet?.itc_balance || 0) + amount;
-
-    await supabase
-      .from('user_wallets')
-      .update({ itc_balance: newBalance })
-      .eq('user_id', userId);
+  /**
+   * Give a charge back. True when the money landed. Refunds run inside the catch of a failed job, so
+   * this answers instead of throwing: a throw there would replace the error the customer should see,
+   * and flare-studio's outer catch would pay the whole price on top. A false has been logged with who
+   * is owed what, and leaves no ledger row for money that never moved.
+   */
+  async refundITC(userId: string, amount: number, reason: string): Promise<boolean> {
+    const back = await addToWallet(supabase, userId, amount, { site: 'imagination-pricing/refund' });
+    if (back.outcome !== 'added') return false;
 
     const { error: refundLedgerError } = await supabase.from('itc_transactions').insert({
       user_id: userId,
       type: 'credit',
       amount: amount,
-      balance_after: newBalance,
+      balance_after: back.balanceAfter,
       reference: `imagination_station_refund:${reason}`,
       metadata: { source: 'imagination_station', reason, status: 'refund' }
     });
     if (refundLedgerError) console.error('[imagination-pricing] refund ledger insert failed:', refundLedgerError.message);
+    return true;
   }
 
   // Admin methods

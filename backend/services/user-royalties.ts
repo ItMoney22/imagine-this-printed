@@ -4,6 +4,8 @@
  */
 
 import { supabase } from '../lib/supabase.js'
+import { queueRoyaltyRetry } from './creator-margins.js'
+import { addToWallet } from './itc-wallet.js'
 
 const ROYALTY_PERCENTAGE = 0.15 // 15% of sale price for creators
 const ITC_CONVERSION_RATE = 1 // 1 cent = 1 ITC
@@ -56,37 +58,18 @@ export async function processRoyaltyPayment(payment: RoyaltyPayment): Promise<vo
 
     console.log('[royalties] ✅ Royalty record created:', royalty.id)
 
-    // 2. Credit ITC to user's wallet
-    const { data: wallet, error: walletError } = await supabase
-      .from('user_wallets')
-      .select('itc_balance')
-      .eq('user_id', payment.userId)
-      .single()
-
-    if (walletError || !wallet) {
-      console.error('[royalties] ❌ User wallet not found:', walletError)
-      throw new Error('User wallet not found')
-    }
-
-    const newBalance = (wallet.itc_balance || 0) + payment.itcAmount
-
-    const { error: updateError } = await supabase
-      .from('user_wallets')
-      .update({
-        itc_balance: newBalance,
-        updated_at: new Date().toISOString()
-      })
-      .eq('user_id', payment.userId)
-
-    if (updateError) {
-      console.error('[royalties] ❌ Error updating wallet:', updateError)
-      throw updateError
+    // 2. Credit ITC to user's wallet. A failure with nothing moved leaves the row owed, and the
+    // worker's sweep in creator-margins.ts pays it.
+    const credit = await addToWallet(supabase, payment.userId, payment.itcAmount, { site: 'user-royalties' })
+    if (credit.outcome !== 'added') {
+      if (!credit.maybeLanded) await queueRoyaltyRetry(royalty, credit.reason)
+      throw new Error(`Could not credit the royalty: ${credit.reason}`)
     }
 
     console.log('[royalties] ✅ ITC credited to wallet:', {
       userId: payment.userId,
-      previousBalance: wallet.itc_balance,
-      newBalance,
+      previousBalance: credit.balanceBefore,
+      newBalance: credit.balanceAfter,
       credited: payment.itcAmount
     })
 

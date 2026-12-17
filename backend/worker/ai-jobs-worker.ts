@@ -24,6 +24,7 @@ import { monitorHealthAndOrders } from '../services/order-monitor.js'
 import { sweepMissingSeoPacks } from '../services/seo-pack.js'
 import { claimOnce } from '../lib/webhook-helpers.js'
 import { settleFailedPaidJobs } from '../services/itc-charge-refund.js'
+import { retryOwedRoyalties } from '../services/creator-margins.js'
 import { addToWallet, takeFromWallet } from '../services/itc-wallet.js'
 import sharp from 'sharp'
 import Replicate from 'replicate'
@@ -2880,7 +2881,7 @@ async function cleanupExpiredDesignSessions() {
 // monitorHealthAndOrders is deliberately NOT wrapped here — it already has its
 // own top-level try/catch (backend/services/order-monitor.ts) that logs and
 // swallows everything, so wrapping it again would be redundant.
-async function runCleanupSweeps() {
+export async function runCleanupSweeps() {
   try {
     await cleanupIncompleteOrders()
   } catch (error) {
@@ -2890,6 +2891,11 @@ async function runCleanupSweeps() {
     await cleanupExpiredDesignSessions()
   } catch (error) {
     console.error('[worker] ❌ cleanupExpiredDesignSessions threw:', error)
+  }
+  try {
+    await retryOwedRoyalties(console)
+  } catch (error) {
+    console.error('[worker] ❌ retryOwedRoyalties threw:', error)
   }
   try {
     await sweepLowStockBlanks()

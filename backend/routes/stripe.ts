@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express'
 import Stripe from 'stripe'
 import { requireAuth, requireRole, optionalAuth } from '../middleware/supabaseAuth.js'
 import { supabase } from '../lib/supabase.js'
+import { addToWallet } from '../services/itc-wallet.js'
 import { checkOrderTransition } from '../lib/order-status.js'
 import {
   ITC_PACKAGES,
@@ -1148,28 +1149,7 @@ router.post('/webhook', async (req: Request, res: Response): Promise<any> => {
       case 'payout.failed': {
         const payout = event.data.object as Stripe.Payout
         if (event.account) {
-          const cashoutRequestId = payout.metadata?.cashout_request_id
-          // Idempotency claim — same atomic pattern as the checkout-order guard
-          // above: flip status to 'failed' only if it isn't already, so a
-          // redelivered payout.failed can't refund ITC to the wallet twice.
-          if (cashoutRequestId) {
-            const { claimOnce } = await import('../lib/webhook-helpers.js')
-            const claim = await claimOnce(
-              supabase
-                .from('itc_cashout_requests')
-                .update({ status: 'failed' })
-                .eq('id', cashoutRequestId)
-                .neq('status', 'failed')
-                .select('id')
-            )
-            if (claim.error) {
-              req.log?.error({ err: claim.error, cashoutRequestId }, 'Failed to claim cashout request for payout.failed')
-            }
-            if (!claim.claimed) {
-              req.log?.info({ payoutId: payout.id, cashoutRequestId }, 'Cashout already failed — duplicate webhook delivery, skipping ITC refund')
-              break
-            }
-          }
+          // handlePayoutFailed takes its own claim, and throws when Stripe should deliver this again.
           req.log?.info({ payoutId: payout.id, account: event.account }, '[Stripe Connect Webhook] Payout failed')
           const { handlePayoutFailed } = await import('../services/stripe-connect.js')
           await handlePayoutFailed(payout, event.account)
@@ -1663,33 +1643,16 @@ async function handleITCPurchase(paymentIntent: Stripe.PaymentIntent, req: Reque
     return
   }
 
-  // Update user wallet
-  const { data: wallet, error: walletError } = await supabase
-    .from('user_wallets')
-    .select('*')
-    .eq('user_id', userId)
-    .single()
-
-  if (walletError || !wallet) {
-    req.log?.error({ err: walletError, userId }, 'Failed to fetch wallet')
-    throw new Error('Failed to fetch wallet')
-  }
-
-  // Credit ITC to wallet
-  const newBalance = parseFloat(wallet.itc_balance) + itcAmountNum
-
-  const { error: updateError } = await supabase
-    .from('user_wallets')
-    .update({
-      itc_balance: newBalance,
-      updated_at: new Date().toISOString()
-    })
-    .eq('user_id', userId)
-
-  if (updateError) {
-    req.log?.error({ err: updateError, userId }, 'Failed to update wallet')
+  // Credit ITC to wallet. A failure throws, so Stripe delivers this again. Not one that may have
+  // landed: the dedupe above reads the ledger row, which does not exist yet, so a second delivery would
+  // credit it twice. addToWallet has logged who is owed what.
+  const credit = await addToWallet(supabase, userId, itcAmountNum, { site: 'stripe/itc-purchase' })
+  if (credit.outcome !== 'added') {
+    req.log?.error({ reason: credit.reason, userId, paymentIntentId: paymentIntent.id }, 'Failed to update wallet')
+    if (credit.maybeLanded) return
     throw new Error('Failed to update wallet')
   }
+  const newBalance = credit.balanceAfter
 
   // Record transaction (live schema: type/amount/reference/balance_after/metadata)
   const { error: transactionError } = await supabase
@@ -1891,34 +1854,14 @@ async function handleInvoicePaid(stripeInvoice: Stripe.Invoice, req: Request) {
   const founderEarningsCents = invoice.founder_earnings_cents
   const founderEarningsUSD = founderEarningsCents / 100
 
-  const { data: wallet, error: walletError } = await supabase
-    .from('user_wallets')
-    .select('itc_balance')
-    .eq('user_id', founderId)
-    .single()
-
-  if (walletError || !wallet) {
-    req.log?.error({ err: walletError, founderId }, '[Invoice Webhook] Founder wallet not found')
-    return
-  }
-
   // Convert USD earnings to ITC (1 ITC = $0.01, so $1 = 100 ITC)
   const itcEarnings = founderEarningsCents
-  const { addBalance } = await import('../lib/webhook-helpers.js')
-  const newBalance = addBalance(wallet.itc_balance, itcEarnings)
-
-  const { error: walletUpdateError } = await supabase
-    .from('user_wallets')
-    .update({
-      itc_balance: newBalance,
-      updated_at: new Date().toISOString()
-    })
-    .eq('user_id', founderId)
-
-  if (walletUpdateError) {
-    req.log?.error({ err: walletUpdateError, founderId }, '[Invoice Webhook] Failed to update wallet')
+  const credit = await addToWallet(supabase, founderId, itcEarnings, { site: 'stripe/founder-earnings' })
+  if (credit.outcome !== 'added') {
+    req.log?.error({ reason: credit.reason, founderId }, '[Invoice Webhook] Failed to update wallet')
     return
   }
+  const newBalance = credit.balanceAfter
 
   // Record the ITC transaction (live schema: type/amount/balance_after/reference/
   // metadata — the old reason/usd_value/reference_id columns don't exist; same

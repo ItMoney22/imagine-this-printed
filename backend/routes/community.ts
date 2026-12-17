@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express'
 import { requireAuth, optionalAuth, requireRole } from '../middleware/supabaseAuth.js'
 import { supabase } from '../lib/supabase.js'
-import { takeFromWallet, refuseCharge } from '../services/itc-wallet.js'
+import { addToWallet, takeFromWallet, refuseCharge } from '../services/itc-wallet.js'
 
 const router = Router()
 
@@ -483,11 +483,20 @@ router.post('/posts/:id/boost-paid', requireAuth, async (req: Request, res: Resp
 
     if (insertError) {
       console.error('[community/boost-paid] Insert error:', insertError)
-      // Refund the ITC
-      await supabase
-        .from('user_wallets')
-        .update({ itc_balance: wallet.itc_balance })
-        .eq('user_id', userId)
+      // Give the ITC back onto the wallet as it stands now: writing the first read back would erase
+      // anything that landed since.
+      const back = await addToWallet(supabase, userId, amount, { site })
+      if (back.outcome === 'added') {
+        const { error: refundTxError } = await supabase.from('itc_transactions').insert({
+          user_id: userId,
+          type: 'refund',
+          amount,
+          balance_after: back.balanceAfter,
+          reference: 'community_boost_refund',
+          metadata: { post_id: postId, description: 'Paid boost could not be created, ITC returned' }
+        })
+        if (refundTxError) console.error('[community/boost-paid] refund ledger insert failed:', refundTxError.message)
+      }
       return res.status(500).json({ error: 'Failed to create boost' })
     }
 
@@ -697,27 +706,20 @@ async function creditCreatorITC(
   const itcToCredit = COMMUNITY_CONFIG.CREATOR_EARN_PER_BOOST
 
   try {
-    // Get creator's wallet
-    const { data: wallet, error: walletError } = await supabase
-      .from('user_wallets')
-      .select('itc_balance')
-      .eq('user_id', creatorId)
-      .single()
-
-    if (walletError || !wallet) {
-      console.error('[creditCreatorITC] Creator wallet not found:', creatorId)
-      return
-    }
-
-    // Credit ITC to creator
-    const newBalance = (wallet.itc_balance || 0) + itcToCredit
-    const { error: updateError } = await supabase
-      .from('user_wallets')
-      .update({ itc_balance: newBalance })
-      .eq('user_id', creatorId)
-
-    if (updateError) {
-      console.error('[creditCreatorITC] Update error:', updateError)
+    // Free votes let many people write to one wallet at once, so this takes the lock like a refund.
+    const credit = await addToWallet(supabase, creatorId, itcToCredit, { site: 'community/creator-credit' })
+    if (credit.outcome !== 'added') {
+      // The boost stands either way. This row is the record of who went unpaid.
+      const { error: unpaidError } = await supabase.from('community_boost_earnings').insert({
+        post_id: postId,
+        creator_id: creatorId,
+        boost_id: boostId,
+        booster_id: boosterId,
+        itc_earned: itcToCredit,
+        boost_type: boostType,
+        status: 'failed'
+      })
+      if (unpaidError) console.error('[creditCreatorITC] could not record the unpaid credit:', unpaidError.message)
       return
     }
 
@@ -728,7 +730,7 @@ async function creditCreatorITC(
         user_id: creatorId,
         type: 'reward',
         amount: itcToCredit,
-        balance_after: newBalance,
+        balance_after: credit.balanceAfter,
         reference: 'community_boost',
         metadata: { boost_id: boostId, boost_type: boostType, description: `Community boost reward (${boostType})` }
       })
