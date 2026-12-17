@@ -1117,7 +1117,21 @@ describe('what a wholesale tier does not come off', () => {
     ])
     expect(result.errors).toEqual([])
     expect(result.productSubtotalCents).toBe(5500 + 2500 + 1776 + 2499)
-    expect(result.wholesaleDiscountCents).toBe(2000) // 25% of 80.00, not of 122.75
+    expect(result.wholesaleDiscountCents).toBe(1375) // 25% of 55.00, not of 122.75
+  })
+
+  it('a pair of 2 for $25 shirts stays $25, and one on its own gets the tier', async () => {
+    const off = async (tier: 'silver' | 'platinum', quantity: number, selectedSize?: string) => {
+      const r = await price(tier, [{ productId: PRODUCT_B, quantity, selectedSize }])
+      return [r.productSubtotalCents, r.wholesaleDiscountCents]
+    }
+    expect(await off('silver', 1)).toEqual([2500, 625])
+    expect(await off('silver', 2)).toEqual([2500, 0])
+    expect(await off('silver', 3)).toEqual([5000, 625])
+    expect(await off('silver', 4)).toEqual([5000, 0])
+    expect(await off('silver', 2, '2XL')).toEqual([3000, 125]) // 25% of the two $2.50 extras
+    // The pair must never cost more than two singles, or nobody should take it.
+    expect(2500).toBeLessThan(2 * (2500 - (await off('platinum', 1))[1]))
   })
 
   it('reads the database for an approved buyer only', async () => {

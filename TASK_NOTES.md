@@ -10,8 +10,9 @@ Built on 3843b89f (task 5f977c5a, SHIP 61320f32), which is the approve path the 
 Decisions:
 - 25% is right for silver. The typed-in shirt's 30% was never charged by anything. The rates now live once, in
   `backend/shared/wholesale.ts`; the checkout, the portal and the tier list read them.
-- The tab prices from the rate the server sent with the account, rounded like the checkout. A "2 for $25" shirt shows
-  the deal's price, because that is what checkout charges for one or two.
+- The tab prices from the rate the server sent with the account, rounded like the checkout.
+- A pair of "2 for $25" shirts stays $25 for a wholesale buyer; one on its own gets the tier. The tier used to stack on
+  the deal, down to $6.88 a shirt at platinum. Asked as card 128a1f3d; the board handed it back as an agent's call.
 - Blank tees and creators' own apparel get no tier, in the checkout as well as on the tab. Blanks sell at cost plus 15%
   (David 2026-10-07), so every tier sold them under cost. A creator is paid from the full price, so silver on Walk By
   Faith would have paid Darrell $14.24 out of $18.74. 0 buyers today, so nobody's price changes.
@@ -26,10 +27,10 @@ Decisions:
 - `backend/utils/wholesale-emails.ts` + `.test.ts` (one sentence), `TASK_NOTES.md`
 
 ### Work log (append-only)
-- 2026-12-17 (dr-dill): built, with 16 new tests across the checkout price, the shared rates, the tab and the email.
-  283 files / 3,914 tests green, 20 deliberate breaks caught.
+- 2026-12-17 (dr-dill): built, with 17 new tests across the checkout price, the shared rates, the tab and the email.
+  283 files / 3,915 tests green, 22 deliberate breaks caught. Merged with 27f05aeb and 41c7557f: 292 files green.
 - 2026-12-17 (dr-dill): walked on a local copy with the 45 live products at 390 and 1400, 119 checks: apply, approve as
-  silver, every control, Neon Koi into the cart, checkout takes $6.25 off $25.00. All 45 prices (and 16 "2 for" prices)
+  silver, every control, Neon Koi into the cart, checkout takes $6.25 off $25.00. All 45 prices (and 16 "2 for $25" pairs)
   match what the server charges at all four tiers. Walk and screenshots: `E:/memory/watchtower/assets/7bb63cbd/`.
 
 ## Current request (2026-12-17) — nobody could become a wholesale buyer (task 5f977c5a, dane-marsh)

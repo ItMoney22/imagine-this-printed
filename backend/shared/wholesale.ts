@@ -20,6 +20,8 @@ export const WHOLESALE_TIER_DISCOUNT_RATES: Record<string, number> = {
  *   - a creator's own apparel: the creator is paid from the full price, so a tier
  *     comes out of ITP's share and goes past it. Same rule as the "2 for $25" deal
  *     (isBundleEligible in promos.ts).
+ * A pair of "2 for $25" shirts stays $25 too, because the tier on top of the deal sold
+ * them from $10.63 down to $6.88 each. One on its own gets the tier (card 128a1f3d).
  */
 export function takesWholesaleTier(metadata: Record<string, any> | null | undefined): boolean {
   return !isBlankGarmentMeta(metadata) && !isCreatorProductMeta(metadata)

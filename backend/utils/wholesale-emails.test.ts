@@ -19,7 +19,7 @@ describe('wholesaleApprovedEmail', () => {
   })
 
   it('says which products keep their regular price', () => {
-    for (const body of [wholesaleApprovedEmail(approved).html, wholesaleApprovedEmail(approved).text]) expect(body).toMatch(/Blank tees and creators(&#39;|') own shirts keep their regular price\./)
+    for (const body of [wholesaleApprovedEmail(approved).html, wholesaleApprovedEmail(approved).text]) expect(body).toMatch(/Blank tees, creators(&#39;|') own shirts and the 2 for \$25 deal keep their regular price\./)
   })
 
   it('reads well with no first name', () => {

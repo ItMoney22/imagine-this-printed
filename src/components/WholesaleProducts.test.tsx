@@ -60,10 +60,10 @@ describe('the wholesale Products tab', () => {
     expect(document.body.textContent).toContain('Silver prices, 25% off')
   })
 
-  it('a 2 for $25 shirt shows what checkout charges for one and for two', async () => {
+  it('one 2 for $25 shirt gets the tier, and the pair stays $25', async () => {
     open()
     await screen.findAllByRole('listitem')
-    expect(card('Alien Tee').textContent).toMatch(/\$18\.75\$25\.00.*2 for \$18\.75/)
+    expect(card('Alien Tee').textContent).toMatch(/\$18\.75\$25\.00.*2 for \$25View/)
   })
 
   it('a blank tee and a creator shirt keep their own price', async () => {

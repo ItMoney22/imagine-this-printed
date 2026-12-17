@@ -591,7 +591,7 @@ export function computeSubtotalCents(
   /** Lines whose product is in this set make up `themedCents`, the part of
    *  the subtotal a theme-limited coupon (SPOOKY20) may take money off. */
   themedIds: Set<string> = new Set()
-): { subtotalCents: number; themedCents: number; errors: string[]; warnings: string[] } {
+): { subtotalCents: number; themedCents: number; pairCents: number; errors: string[]; warnings: string[] } {
   let subtotalCents = 0
   let themedCents = 0
   let themedBundleQty = 0
@@ -658,7 +658,10 @@ export function computeSubtotalCents(
   // share of the bundle is an equal per-unit split of it.
   if (themedBundleQty > 0) themedCents += Math.round((bundleCents * themedBundleQty) / totalEligibleQty)
 
-  return { subtotalCents, themedCents, errors, warnings }
+  // What the full pairs cost, without their extras or a leftover single.
+  const pairCents = bundleTotalCents(totalEligibleQty, 0)
+
+  return { subtotalCents, themedCents, pairCents, errors, warnings }
 }
 
 export interface ResolveShippingInput {
@@ -1163,7 +1166,8 @@ export async function calculateOrderPricing(
         productPriceMap, customItemPriceMap, blankPricingMap, metalProductIds
       ).subtotalCents
       wholesaleDiscountCents = wholesaleDiscountCentsOf(
-        subtotalCents - keepPriceCents,
+        // A pair is already the deal; one on its own still gets the tier (shared/wholesale.ts).
+        subtotalCents - keepPriceCents - subtotalResult.pairCents,
         WHOLESALE_TIER_DISCOUNT_RATES[wholesaleTier] ?? 0
       )
     }

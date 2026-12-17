@@ -18,7 +18,7 @@ const WholesalePublic: React.FC = () => {
   const highest = Math.round(Math.max(...tiers.map(t => t.discountPercentage)) * 100)
 
   const perks = [
-    { icon: BadgePercent, title: `${lowest}% to ${highest}% off`, body: "Approved accounts pay wholesale prices on the catalog, set by your account tier. Blank tees and creators' own shirts keep their regular price." },
+    { icon: BadgePercent, title: `${lowest}% to ${highest}% off`, body: "Approved accounts pay wholesale prices on the catalog, set by your account tier. Blank tees, creators' own shirts and the 2 for $25 deal keep their regular price." },
     { icon: Repeat, title: 'Quick reorder', body: 'Repeat your last order into the cart in one tap.' },
     { icon: ClipboardList, title: 'Orders in one place', body: 'Your wholesale orders and totals live on your portal.' },
   ]

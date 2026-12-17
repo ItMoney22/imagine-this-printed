@@ -92,8 +92,8 @@ export default function WholesaleProducts({ tier, discountRate }: { tier: string
         <h2 className="text-lg font-semibold text-text">{tierName} prices, {percent}% off</h2>
         <p className="text-sm text-muted leading-relaxed mt-1 max-w-3xl">
           Open a product to pick its size and add it to your cart. The product page and the cart show the regular
-          price. Your {percent}% comes off at checkout when you pay by card. Blank tees and creators' own shirts keep
-          their regular price.
+          price. Your {percent}% comes off at checkout when you pay by card. Blank tees, creators' own shirts and
+          the {BUNDLE_DEAL.label} deal keep their regular price.
         </p>
       </div>
 
@@ -201,7 +201,7 @@ export default function WholesaleProducts({ tier, discountRate }: { tier: string
                       </span>
                       <span className="text-xs text-muted mt-0.5">{tiered ? `Your ${tierName} price` : 'Regular price'}</span>
                       {price.bundle && (
-                        <span className="text-xs font-semibold text-text mt-1">{BUNDLE_DEAL.qty} for {dollars(price.cents)}</span>
+                        <span className="text-xs font-semibold text-text mt-1">{BUNDLE_DEAL.label}</span>
                       )}
                       <span className="mt-auto pt-3 inline-flex items-center gap-1.5 text-sm font-semibold text-primary">
                         View product <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-1" aria-hidden="true" />
