@@ -1,5 +1,28 @@
 # TASK_NOTES
 
+## Current request (2026-12-17) — refund the ITC when a paid Creator Studio picture fails after it is queued (task b913e6d5, marcus-wolfe)
+
+A creator pays ITC for a studio picture, the request answers 200, the picture fails later, nobody pays it back.
+The live count on 2026-12-17 was 5 charges and 145 ITC, one customer (task 91cf3f07).
+
+Rule for the free re-queue: a paid picture that failed pays back its share, so it stops being covered by the
+set's one charge. Shooting it again is a new buy at the Redo price. Pictures the set never failed stay free.
+
+### File shortlist (approved scope — 2026-12-17 studio picture refund)
+- `backend/services/itc-charge-refund.ts`, `backend/services/imagination-pricing.ts` (deductITC returns its row id)
+- `backend/routes/studio-flow.ts` (meter, shots billing, discard), `backend/routes/studio-flow.test.ts`
+- `backend/routes/admin/ai-products-step-flow.ts`, `backend/routes/admin/ai-products.ts` (hand the charge to the job; admin regenerate drops it)
+- `backend/services/step-flow/shots.ts`
+- `backend/worker/ai-jobs-worker.charge-refund.test.ts` (same harness, real `/api/studio` routes)
+- `src/components/studio/{MockupStep,DesignStep,StepFlowBuilder,shared}.tsx`, `stepFlowReducer.ts` + their tests, `src/pages/CreatorStudio.tsx`
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-17 (marcus-wolfe): read the whole path. Studio pictures render inside the API, not the worker queue; the worker tick reads the job status, so it still catches every failure.
+- 2026-12-17 (marcus-wolfe): server done. Every paid studio step puts its charge on the jobs it queues, and the worker tick pays the failed share back once, named. Recording a set's charge no longer wipes the photo cards. Final tests on the old source: 52 red; on the fix: green.
+- 2026-12-17 (marcus-wolfe): page done. Failed cards and a failed design say where the ITC is; both balances on the page follow it.
+- 2026-12-17 (marcus-wolfe): walked a production build at 390 and 1400 with every picture made to fail, on a real Postgres: 8 charges, 8 refunds, wallet back to 200 each time. The walk found and fixed three more: a dead Retry button on a failed design, a stale balance in the side menu, and phones left at the page footer after Generate. Full suite 3,910 passed, typecheck clean. Evidence: E:/memory/watchtower/assets/b913e6d5/.
+
 ## Current request (2026-12-16) — I AM may sell its partners a shirt at ITP's own price (task ac55c053, amelia-chan)
 
 David 12/15 (ITW card c2d08c17, option A): partners stay at $12 a shirt, and I AM pays ITP's 3% out of its own pocket.

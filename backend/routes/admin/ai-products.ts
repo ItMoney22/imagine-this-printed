@@ -15,6 +15,7 @@ import { uploadImageFromUrl, uploadImageFromBuffer } from '../../services/google
 import { addWatermark } from '../../services/watermark.js'
 import { suggestProductTrends, suggestSimpleWordPhrases, type TrendFamily, type TrendSource } from '../../services/product-trends.js'
 import { applyImageSelection, createWatermarkedDesignAsset } from '../../services/product-build.js'
+import { withoutCharge } from '../../services/itc-charge-refund.js'
 
 const replicateClient = new Replicate({ auth: process.env.REPLICATE_API_TOKEN! })
 
@@ -781,6 +782,8 @@ export async function handleAIProductCreate(req: Request, res: Response): Promis
           // opts.extra by processImageJobInline below, which resolves to
           // gpt-image-2's 1024x1536 real request size.
           ...(stepProductKind === 'metal' ? { extra: { aspect_ratio: '2:3' } } : {}),
+          // Customer lane: what they paid, so a failed design gives it back.
+          ...(req as any).itcStamp,
         },
       },
     ]
@@ -792,6 +795,8 @@ export async function handleAIProductCreate(req: Request, res: Response): Promis
 
     if (jobsError) {
       req.log?.error({ error: jobsError }, '[ai-products] ❌ Jobs error')
+      // Nothing will render, and a customer has paid: only an error gives their ITC back.
+      if (studioOwnerId) return res.status(500).json({ error: 'Could not start your design' })
     }
 
     req.log?.info({ count: createdJobs?.length }, '[ai-products] ✅ Jobs created')
@@ -1882,7 +1887,7 @@ router.post('/:id/regenerate-images', requireAuth, requireAdmin, rateLimitAI(10)
         type: 'replicate_image_v2',
         status: 'running',
         input: {
-          ...prior,
+          ...withoutCharge(prior),
           prompt: product.metadata.image_prompt,
           width: 1024,
           height: 1024,

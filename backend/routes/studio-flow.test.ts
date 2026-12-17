@@ -51,10 +51,23 @@ function makeQuery(table: string) {
       filters.push((row) => row[k] === v)
       return chain
     },
+    in: (k: string, vs: any[]) => {
+      filters.push((row) => vs.includes(row[k]))
+      return chain
+    },
+    // JSON paths (input->>itc_charge_id): no job in these tests carries a charge.
+    is: () => chain,
+    not: () => {
+      filters.push(() => false)
+      return chain
+    },
+    order: () => chain,
+    limit: () => chain,
     maybeSingle: async () => {
       const { data } = exec()
       return { data: (data as Row[])?.[0] ?? null, error: null }
     },
+    single: () => chain.maybeSingle(),
     then: (onOk: any, onErr?: any) => Promise.resolve(exec()).then(onOk, onErr),
   }
   return chain
@@ -278,6 +291,11 @@ describe('DELETE /:id/step/draft', () => {
 
 describe('the mockup fan-out is charged once per build', () => {
   const shots = () => routeHandlers('post', '/:id/step/shots').slice(-1)[0]
+  const build = () => ({
+    id: 'p1',
+    created_by_user_id: 'u1',
+    metadata: { step_flow: { garment: 'tshirt', colors: { primary: 'black', extras: [] }, shots: {}, approvals: {} } },
+  })
 
   /** Runs the meter and reports whether it let the request through. */
   const fire = async (id: string) => {
@@ -292,9 +310,10 @@ describe('the mockup fan-out is charged once per build', () => {
   }
 
   it('charges the first fan-out and nothing on the ones that follow', async () => {
-    db.products.push({ id: 'p1', created_by_user_id: 'u1', metadata: {} })
+    db.products.push(build())
 
     const first = await fire('p1')
+    await vi.waitFor(() => expect(db.products[0].metadata.studio_billing?.shots).toBeTruthy())
     expect(first.passed).toBe(true)
     expect(deductITC).toHaveBeenCalledTimes(1)
     // One try: the stamp is a plain read, so a retry could bill the whole fan-out twice (task 7829adc6).
@@ -309,12 +328,20 @@ describe('the mockup fan-out is charged once per build', () => {
   })
 
   it('does not record the charge when the fan-out failed', async () => {
-    db.products.push({ id: 'p1', created_by_user_id: 'u1', metadata: {} })
+    db.products.push(build())
     const res = makeRes()
     await shots()(req({ params: { id: 'p1' } }), res, () => {
       res.status(500).json({ error: 'nope' })
     })
     expect(refundITC).toHaveBeenCalledWith('u1', 50, 'studio_flow_shots_failed')
     expect((db.products[0].metadata as any).studio_billing).toBeUndefined()
+  })
+
+  it('charges nothing for a build that is not ready to shoot', async () => {
+    db.products.push({ id: 'p1', created_by_user_id: 'u1', metadata: {} })
+    const { res, passed } = await fire('p1')
+    expect(passed).toBe(false)
+    expect(res.statusCode).toBe(400)
+    expect(deductITC).not.toHaveBeenCalled()
   })
 })

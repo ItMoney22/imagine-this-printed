@@ -60,6 +60,55 @@ const baseState = (over: Partial<StepFlowState> = {}): StepFlowState => ({
   ...over,
 })
 
+describe('DesignStep — a customer whose design did not finish', () => {
+  const paid = { itc_charge_id: 'charge-1', itc_charge_jobs: 1 }
+  const show = (lane: StudioLane, over: Partial<StepFlowJob>) =>
+    render(
+      <StudioLaneProvider lane={lane}>
+        <DesignStep state={baseState({ jobs: [failedJob({ error: 'replicate failed: timed out', ...over })] })} dispatch={vi.fn()} refresh={vi.fn()} />
+      </StudioLaneProvider>
+    )
+
+  it('says it failed, that the ITC is back, and offers another try', () => {
+    const { container } = show(customerLane, { input: { ...paid, itc_charge_settled: { outcome: 'refunded' } } })
+
+    expect(screen.getByText('Your design did not finish')).toBeTruthy()
+    expect(screen.getByRole('status').textContent).toBe('Your ITC for this design is back in your wallet.')
+    expect(screen.getByRole('button', { name: 'Retry with this prompt' })).toBeTruthy()
+    expect(container.innerHTML).not.toMatch(/replicate|timed out|design library/i)
+  })
+
+  it('can retry as it is when the step opened before the brief had loaded', () => {
+    const step = (state: StepFlowState) => (
+      <StudioLaneProvider lane={customerLane}>
+        <DesignStep state={state} dispatch={vi.fn()} refresh={vi.fn()} />
+      </StudioLaneProvider>
+    )
+    const { rerender } = render(step(baseState({ stepFlow: null })))
+    rerender(step(baseState({ jobs: [failedJob({ error: 'timed out', input: paid })] })))
+
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toMatch(/hip-hop street monkey/)
+    expect((screen.getByRole('button', { name: 'Retry with this prompt' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('does not say the ITC is back before it is', () => {
+    show(customerLane, { input: paid })
+    expect(screen.getByRole('status').textContent).toBe('Your ITC for this design is on its way back to your wallet.')
+  })
+
+  it('says so when the safety filter refused it too', () => {
+    show(customerLane, { error: 'flagged as sensitive (E005)', input: { ...paid, itc_charge_settled: { outcome: 'refunded' } } })
+    expect(screen.getByText(/flagged by the image model's safety filter/)).toBeTruthy()
+    expect(screen.getByRole('status').textContent).toBe('Your ITC for this design is back in your wallet.')
+  })
+
+  it('leaves the staff panel as it was', () => {
+    show(adminLane, {})
+    expect(screen.getByText('No design on this product yet')).toBeTruthy()
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+})
+
 describe('DesignStep — who sees the engine', () => {
   const take = {
     id: 'asset-1',

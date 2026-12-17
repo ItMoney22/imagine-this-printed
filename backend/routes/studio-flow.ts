@@ -30,6 +30,16 @@ import { requireAuth } from '../middleware/supabaseAuth.js'
 import { requireCreator } from '../middleware/requireCreator.js'
 import { pricingService } from '../services/imagination-pricing.js'
 import { BALANCE_MOVED_MESSAGE } from '../services/itc-wallet.js'
+import { chargeStamp, refundFailedRequest, settleBeforeDelete } from '../services/itc-charge-refund.js'
+import {
+  askedShotKeys,
+  loadProductRow,
+  planStepShots,
+  recordShotsCharge,
+  StepFlowValidationError,
+  type MeteredShots,
+  type ShotKey,
+} from '../services/step-flow/shots.js'
 import stepFlowRouter from './admin/ai-products-step-flow.js'
 import { handleAIProductCreate } from './admin/ai-products.js'
 
@@ -91,8 +101,12 @@ async function walletBalance(uid: string): Promise<number> {
  * handlers this wraps own their own error responses — they answer 4xx/5xx
  * instead of throwing, so a catch block would never see the failure and the
  * customer would silently eat the charge for a step that did nothing.
+ *
+ * A step that answers 200 has only STARTED its pictures. The charge rides on
+ * each of them (`req.itcStamp`), and the worker tick pays back the ones that
+ * fail: services/itc-charge-refund.ts. `pictures` is how many it pays for.
  */
-function meterITC(reason: string, multiplier: number, chargeOptions: { attempts?: number } = {}) {
+function meterITC(reason: string, multiplier: number, { pictures = 1, ...chargeOptions }: { attempts?: number; pictures?: number } = {}) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     const uid = userId(req)
     const cost = Math.round((await perImageCost()) * multiplier)
@@ -111,8 +125,9 @@ function meterITC(reason: string, multiplier: number, chargeOptions: { attempts?
     }
     // A refusal has to be answered here. This is async middleware on Express 4, so a throw would
     // be an unhandled rejection, and the API has no handler for one: the process would exit.
+    let chargeId: string | null
     try {
-      await pricingService.deductITC(uid, cost, reason, chargeOptions)
+      chargeId = await pricingService.deductITC(uid, cost, reason, chargeOptions)
     } catch (error: any) {
       const message = String(error?.message ?? '')
       if (message === BALANCE_MOVED_MESSAGE) res.status(409).json({ error: message })
@@ -121,14 +136,17 @@ function meterITC(reason: string, multiplier: number, chargeOptions: { attempts?
       return
     }
     ;(req as any).itcCharged = cost
+    ;(req as any).itcChargeId = chargeId
+    ;(req as any).itcStamp = chargeStamp(chargeId, pictures)
 
     let settled = false
     res.on('finish', () => {
       if (settled) return
       settled = true
-      if (res.statusCode >= 400) {
-        void pricingService.refundITC(uid, cost, `${reason}_failed`).catch(() => {})
-      }
+      if (res.statusCode < 400) return
+      // With no ledger row there is nothing to name, and no picture carries the charge either.
+      if (chargeId) void refundFailedRequest(supabase, chargeId)
+      else void pricingService.refundITC(uid, cost, `${reason}_failed`).catch(() => {})
     })
     next()
   }
@@ -222,12 +240,29 @@ router.delete('/:id/step/draft', async (req: Request, res: Response): Promise<an
   if (product.status !== 'draft') {
     return res.status(400).json({ error: 'That one is already submitted — it can only be discarded while it is still a draft.' })
   }
+  try {
+    await settleBeforeDelete(supabase, product.id)
+  } catch (error: any) {
+    console.error('[studio-flow] Draft kept, its ITC is not back yet:', { productId: product.id, reason: error?.message })
+    return res.status(500).json({ error: 'Could not discard that draft yet. Try again in a moment.' })
+  }
   await supabase.from('product_assets').delete().eq('product_id', product.id)
   await supabase.from('ai_jobs').delete().eq('product_id', product.id)
   const { error } = await supabase.from('products').delete().eq('id', product.id)
   if (error) return res.status(500).json({ error: 'Could not discard that draft' })
   return res.json({ ok: true })
 })
+
+/** Every picture this build has queued, oldest first. */
+async function queuedPictures(productId: string): Promise<any[]> {
+  const { data, error } = await supabase
+    .from('ai_jobs')
+    .select('id, status, input')
+    .eq('product_id', productId)
+    .order('created_at', { ascending: true })
+  if (error) throw new Error(error.message)
+  return data ?? []
+}
 
 /**
  * The mockup fan-out, charged ONCE per build.
@@ -238,26 +273,68 @@ router.delete('/:id/step/draft', async (req: Request, res: Response): Promise<an
  * whole 5x fan-out again for a single extra render — so the charge is recorded
  * on the product and never taken twice. Redoes and extra model shots below are
  * priced per render, because that IS one render each.
+ *
+ * What that one charge stops covering is a picture that failed: its ITC goes
+ * back (services/itc-charge-refund.ts), so shooting it again here is a new buy
+ * at what its Redo button costs. Free as well would be a refund AND a picture.
+ * It costs the same whether or not the refund has landed yet, so there is no
+ * moment to slip in between. A whole set that failed covers nothing any more.
  */
 async function meterShotsOnce(req: Request, res: Response, next: NextFunction): Promise<void> {
   const productId = req.params.id
-  const { data: product } = await supabase.from('products').select('metadata').eq('id', productId).maybeSingle()
-  if ((product?.metadata as any)?.studio_billing?.shots) {
+  let keys: ShotKey[]
+  let pictures: any[]
+  let billing: { shots?: string; shots_charge_id?: string } | undefined
+  try {
+    const product = await loadProductRow(productId)
+    billing = product.metadata?.studio_billing
+    keys = planStepShots(product, askedShotKeys(req.body))
+    pictures = await queuedPictures(productId)
+  } catch (error: any) {
+    if (error instanceof StepFlowValidationError) res.status(400).json({ error: error.message })
+    else res.status(500).json({ error: 'Could not read that build. Nothing was charged, please try again.' })
+    return
+  }
+
+  const latest = new Map<ShotKey, any>(pictures.map((job) => [job.input?.stepKey, job]))
+  const finished = (key: ShotKey) => ['succeeded', 'failed', undefined].includes(latest.get(key)?.status)
+  // One that is still rendering is already bought: a second would be free if the first then failed.
+  keys = keys.filter(finished)
+
+  // The details card is composed here, not rendered, so it is never a picture anyone pays for.
+  let paidKeys = keys.filter((key) => key !== 'details')
+  if (billing?.shots) {
+    const setId = billing.shots_charge_id
+    const set = setId ? pictures.filter((job) => job.input?.itc_charge_id === setId) : []
+    const setPaidBack = set.length > 0 && set.every((job) => job.status === 'failed')
+    const paidBack = (key: ShotKey) => latest.get(key)?.status === 'failed' && !!latest.get(key).input.itc_charge_id
+    paidKeys = paidKeys.filter((key) => setPaidBack || paidBack(key))
+  }
+
+  const metered: MeteredShots = { keys, paidKeys, stamp: {} }
+  ;(req as any).meteredShots = metered
+  if (!paidKeys.length) {
     next()
     return
   }
-  // One try: the studio_billing stamp above is a plain read, and a retry would bill the fan-out twice.
-  await meterITC('studio_flow_shots', SHOTS_MULTIPLIER, { attempts: 1 })(req, res, async () => {
-    // Stamp only on a response that actually queued something; a failure has
-    // already been refunded by the meter's own finish handler.
-    res.on('finish', () => {
-      if (res.statusCode >= 400) return
-      void supabase
-        .from('products')
-        .update({ metadata: { ...(product?.metadata || {}), studio_billing: { ...((product?.metadata as any)?.studio_billing || {}), shots: new Date().toISOString() } } })
-        .eq('id', productId)
-        .then(undefined, () => {})
-    })
+
+  // One try: what was bought already is a plain read above, and a retry would bill it twice.
+  const charge = { attempts: 1, pictures: paidKeys.length }
+  const meter = billing?.shots
+    ? meterITC('studio_flow_redo_shot', Math.min(paidKeys.length, SHOTS_MULTIPLIER), charge)
+    : meterITC('studio_flow_shots', SHOTS_MULTIPLIER, charge)
+  await meter(req, res, () => {
+    metered.stamp = (req as any).itcStamp ?? {}
+    if (!billing?.shots) {
+      // Record it only on a response that actually queued something; a failure
+      // is refunded by the meter's own finish handler.
+      res.on('finish', () => {
+        if (res.statusCode >= 400) return
+        void recordShotsCharge(productId, (req as any).itcChargeId ?? null).catch((error) => {
+          console.error('[studio-flow] Could not record a paid photo set:', { productId, reason: error?.message })
+        })
+      })
+    }
     next()
   })
 }

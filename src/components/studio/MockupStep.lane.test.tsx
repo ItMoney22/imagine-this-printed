@@ -35,10 +35,10 @@ const state = {
   },
 } as unknown as StepFlowState
 
-const show = (lane: StudioLane) =>
+const show = (lane: StudioLane, shown: StepFlowState = state) =>
   render(
     <StudioLaneProvider lane={{ ...lane, api: new Proxy({}, { get: () => async () => ({ subjects: [] }) }) as StudioLane['api'] }}>
-      <MockupStep state={state} dispatch={vi.fn()} refresh={vi.fn(async () => {})} />
+      <MockupStep state={shown} dispatch={vi.fn()} refresh={vi.fn(async () => {})} />
     </StudioLaneProvider>
   )
 
@@ -55,5 +55,34 @@ describe('MockupStep — who sees the engine', () => {
 
     expect(screen.getByText('gpt-image-2.6-flare + real print')).toBeTruthy()
     expect(screen.getByText(engineError)).toBeTruthy()
+  })
+})
+
+describe('MockupStep — a failed picture the customer paid for', () => {
+  const withJob = (input: Record<string, unknown>) =>
+    ({
+      ...state,
+      stepFlow: { ...state.stepFlow, shots: { model: { status: 'failed', approved: false, error: engineError, jobId: 'job-1' } } },
+      jobs: [{ id: 'job-1', product_id: 'p-1', type: 'step_flow_model_shot', status: 'failed', error: engineError, input }],
+    }) as unknown as StepFlowState
+
+  it('says the ITC is back once it is', () => {
+    show(customerLane, withJob({ itc_charge_id: 'charge-1', itc_charge_settled: { outcome: 'refunded' } }))
+
+    expect(screen.getByText('This one did not finish. Press Redo to try again.')).toBeTruthy()
+    expect(screen.getByRole('status').textContent).toBe('Your ITC for it is back in your wallet.')
+  })
+
+  it('says it is on its way until then', () => {
+    show(customerLane, withJob({ itc_charge_id: 'charge-1' }))
+    expect(screen.getByRole('status').textContent).toBe('Your ITC for it is on its way back to your wallet.')
+  })
+
+  it.each([
+    ['nothing was paid for it', {}],
+    ['the server could not tell', { itc_charge_id: 'charge-1', itc_charge_settled: { outcome: 'uncertain' } }],
+  ])('promises nothing when %s', (_name, input) => {
+    show(customerLane, withJob(input))
+    expect(screen.queryByRole('status')).toBeNull()
   })
 })

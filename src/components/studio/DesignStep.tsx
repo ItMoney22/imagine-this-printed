@@ -11,7 +11,7 @@ import {
   type StepFlowAction,
   type StepFlowState,
 } from './stepFlowReducer'
-import { ApproveButton, BusyDot, Checkerboard, EngineLine, engineLabel, InlineError, SecondaryButton, StepCard } from './shared'
+import { ApproveButton, BusyDot, Checkerboard, EngineLine, engineLabel, InlineError, RefundNote, SecondaryButton, StepCard } from './shared'
 import ProgressBar from './ProgressBar'
 import PrintPrepPanel from './PrintPrepPanel'
 import AddWordsPanel from './AddWordsPanel'
@@ -34,7 +34,10 @@ const DesignStep: React.FC<DesignStepProps> = ({ state, dispatch, refresh }) => 
   const [regenerating, setRegenerating] = useState(false)
   const [tweaking, setTweaking] = useState(false)
   const [tweakOpen, setTweakOpen] = useState(false)
-  const [tweakPrompt, setTweakPrompt] = useState(state.stepFlow?.brief?.designPrompt ?? '')
+  // Null until someone types: this step opens before the brief has loaded, and a
+  // copy taken then stayed empty, with every retry button disabled.
+  const [editedPrompt, setTweakPrompt] = useState<string | null>(null)
+  const tweakPrompt = editedPrompt ?? state.stepFlow?.brief?.designPrompt ?? ''
   const [error, setError] = useState<string | null>(null)
 
   // Both selectors only read state.assets — state.assets is the exhaustive dep.
@@ -50,6 +53,9 @@ const DesignStep: React.FC<DesignStepProps> = ({ state, dispatch, refresh }) => 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const failedDesignJob = useMemo(() => getFailedDesignJob(state), [state.jobs])
   const sensitiveRefusal = candidates.length === 0 && isSensitivePromptError(failedDesignJob?.error)
+  // A customer gets the same way forward for any other failure. The panel below
+  // is for staff: it sends them to the design library, which a customer has not got.
+  const offerRetry = sensitiveRefusal || (!lane.showTeamTools && !!failedDesignJob)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const nobgAsset = useMemo(() => getNobgAsset(state), [state.assets])
   const selectedAssetId = state.assets.find((a) => a.is_primary && a.kind === 'source')?.id ?? null
@@ -166,17 +172,25 @@ const DesignStep: React.FC<DesignStepProps> = ({ state, dispatch, refresh }) => 
           flux-2-pro with E005). Reuses the exact same edit-and-retry action
           as Tweak (a fresh draft with the edited prompt), just reachable
           before any take exists. */}
-      {nothingToShow && !isGenerating && sensitiveRefusal && state.stepFlow?.brief && (
+      {nothingToShow && !isGenerating && offerRetry && state.stepFlow?.brief && (
         <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm space-y-3">
-          <div>
-            <p className="font-semibold text-text mb-1">This idea was flagged by the image model's safety filter</p>
-            <p className="text-muted">
-              {(lane.showTeamTools && failedDesignJob?.error) || 'The generator refused this prompt as potentially sensitive.'} This is
-              often a false positive — rephrasing it, dropping specific or provocative wording, or describing the
-              idea more generally usually gets past it. Edit the prompt below, or try the auto-softened version
-              as a starting point, then retry.
-            </p>
-          </div>
+          {sensitiveRefusal ? (
+            <div>
+              <p className="font-semibold text-text mb-1">This idea was flagged by the image model's safety filter</p>
+              <p className="text-muted">
+                {(lane.showTeamTools && failedDesignJob?.error) || 'The generator refused this prompt as potentially sensitive.'} This is
+                often a false positive — rephrasing it, dropping specific or provocative wording, or describing the
+                idea more generally usually gets past it. Edit the prompt below, or try the auto-softened version
+                as a starting point, then retry.
+              </p>
+            </div>
+          ) : (
+            <div>
+              <p className="font-semibold text-text mb-1">Your design did not finish</p>
+              <p className="text-muted">Try it again as it is, or change the words first.</p>
+            </div>
+          )}
+          {!lane.showTeamTools && <RefundNote job={failedDesignJob} what="this design" />}
           <textarea
             value={tweakPrompt}
             onChange={(e) => setTweakPrompt(e.target.value)}
@@ -184,12 +198,14 @@ const DesignStep: React.FC<DesignStepProps> = ({ state, dispatch, refresh }) => 
             className="w-full text-sm border border-border-subtle rounded-lg px-3 py-2 bg-bg text-text"
           />
           <div className="flex flex-wrap items-center gap-2">
-            <SecondaryButton
-              onClick={() => setTweakPrompt(softenDesignPrompt(tweakPrompt))}
-              disabled={tweaking || !tweakPrompt.trim()}
-            >
-              <Wand2 className="w-3.5 h-3.5" /> Auto-soften
-            </SecondaryButton>
+            {sensitiveRefusal && (
+              <SecondaryButton
+                onClick={() => setTweakPrompt(softenDesignPrompt(tweakPrompt))}
+                disabled={tweaking || !tweakPrompt.trim()}
+              >
+                <Wand2 className="w-3.5 h-3.5" /> Auto-soften
+              </SecondaryButton>
+            )}
             <ApproveButton onClick={handleTweak} disabled={!tweakPrompt.trim() || tweaking} busy={tweaking}>
               {tweaking ? 'Retrying…' : 'Retry with this prompt'}
             </ApproveButton>
@@ -197,7 +213,7 @@ const DesignStep: React.FC<DesignStepProps> = ({ state, dispatch, refresh }) => 
         </div>
       )}
 
-      {nothingToShow && !isGenerating && !sensitiveRefusal && (
+      {nothingToShow && !isGenerating && !offerRetry && (
         <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm">
           <p className="font-semibold text-text mb-1">No design on this product yet</p>
           <p className="text-muted">

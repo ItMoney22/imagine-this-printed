@@ -6,6 +6,7 @@ import React from 'react'
 import { Check, Cpu, Sparkles } from 'lucide-react'
 import type { StepId } from './types'
 import { STEP_LABELS, STEP_ORDER } from './types'
+import { failedPictureRefund, type StepFlowJob } from './stepFlowReducer'
 
 export const HEX_CLIP = 'polygon(25% 0%, 75% 0%, 100% 50%, 75% 100%, 25% 100%, 0% 50%)'
 
@@ -211,6 +212,17 @@ export const InlineError: React.FC<{ message: string | null }> = ({ message }) =
   message ? (
     <div className="text-sm text-red-800 bg-red-50 border border-red-500/40 rounded-xl px-4 py-2.5">{message}</div>
   ) : null
+
+/** Tells a customer where the ITC they paid for a failed picture is. */
+export const RefundNote: React.FC<{ job?: StepFlowJob; what: string }> = ({ job, what }) => {
+  const refund = failedPictureRefund(job)
+  if (!refund) return null
+  return (
+    <p className="text-xs font-medium text-text" role="status">
+      {refund === 'back' ? `Your ITC for ${what} is back in your wallet.` : `Your ITC for ${what} is on its way back to your wallet.`}
+    </p>
+  )
+}
 
 /** The hex step tracker, click-to-navigate to any already-reachable step.
  *  `labelOverrides` lets a caller rename a hex without touching the shared

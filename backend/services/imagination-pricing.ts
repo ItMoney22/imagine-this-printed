@@ -154,8 +154,13 @@ export class ImaginationPricingService {
     });
   }
 
-  /** Pass attempts: 1 when a plain-read "already done" guard ran before this: see takeFromWallet. */
-  async deductITC(userId: string, amount: number, reason: string, { attempts }: { attempts?: number } = {}): Promise<void> {
+  /**
+   * Returns the charge's ledger row id, which is what a refund has to name. Null when that row could
+   * not be written: the ITC is still taken.
+   *
+   * Pass attempts: 1 when a plain-read "already done" guard ran before this: see takeFromWallet.
+   */
+  async deductITC(userId: string, amount: number, reason: string, { attempts }: { attempts?: number } = {}): Promise<string | null> {
     // Get current balance
     const { data: wallet, error: walletError } = await supabase
       .from('user_wallets')
@@ -182,15 +187,16 @@ export class ImaginationPricingService {
     // (type, amount, reference, balance_after, metadata) — there is NO
     // `reason`/`status` column, so the previous insert silently failed and
     // every Imagination Station AI spend went unlogged.
-    const { error: ledgerError } = await supabase.from('itc_transactions').insert({
+    const { data: rows, error: ledgerError } = await supabase.from('itc_transactions').insert({
       user_id: userId,
       type: 'debit',
       amount: -amount,
       balance_after: newBalance,
       reference: `imagination_station:${reason}`,
       metadata: { source: 'imagination_station', reason, status: 'completed' }
-    });
+    }).select('id');
     if (ledgerError) console.error('[imagination-pricing] deduct ledger insert failed:', ledgerError.message);
+    return rows?.[0]?.id ?? null;
   }
 
   async refundITC(userId: string, amount: number, reason: string): Promise<void> {

@@ -1,12 +1,13 @@
-// A paid image job that fails for good gives its ITC back, exactly once (task f6d2643f).
+// A paid image job that fails for good gives its ITC back, exactly once (task f6d2643f), and so does
+// a paid Creator Studio picture (task b913e6d5).
 //
-// The real POST /create, the real POST /:id/variations, the real worker loop and the real admin
-// retry route all run here, behind real auth with really signed tokens. Only Supabase, the image
-// model and the file store are fakes. The fake keeps real rows, so every test reads the wallet the
-// way a customer does: by what is left in it.
+// The real POST /create, the real POST /:id/variations, the real /api/studio steps, the real worker
+// loop and the real admin retry route all run here, behind real auth with really signed tokens. Only
+// Supabase, the image models and the file store are fakes. The fake keeps real rows, so every test
+// reads the wallet the way a customer does: by what is left in it.
 //
-// The fake has NO unique index unless a test turns it on. Live state of
-// itc_transactions_one_refund_per_debit is unknown, so single-refund has to hold without it.
+// The fake has NO unique index unless a test turns it on. itc_transactions_one_refund_per_debit is
+// live on production (checked 2026-12-17), but single-refund has to hold without it.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -22,7 +23,15 @@ process.env.OPENAI_API_KEY = 'test-openai-key'
 delete process.env.PRINT_BRIDGE_TOKEN
 delete process.env.WATCHTOWER_INTERNAL_SECRET
 
-const model = vi.hoisted(() => ({ normalize: vi.fn(), generate: vi.fn(), probe: vi.fn() }))
+const model = vi.hoisted(() => ({
+  normalize: vi.fn(),
+  generate: vi.fn(),
+  probe: vi.fn(),
+  // Creator Studio: the design, the garment photos, the on-person photo.
+  design: vi.fn(),
+  mockup: vi.fn(),
+  person: vi.fn(),
+}))
 
 const db = vi.hoisted(() => {
   type Row = Record<string, any>
@@ -164,7 +173,7 @@ const db = vi.hoisted(() => {
 })
 
 vi.mock('../lib/supabase.js', () => ({ supabase: { from: (table: string) => db.query(table) } }))
-vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({}) }))
+vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({ from: (table: string) => db.query(table) }) }))
 vi.mock('../services/ai-product.js', async (original) => ({
   ...(await original<any>()),
   normalizeProduct: model.normalize,
@@ -176,6 +185,21 @@ vi.mock('../services/replicate.js', async (original) => ({
 vi.mock('../services/image-flow/worker-helpers.js', async (original) => ({
   ...(await original<any>()),
   runImageFlowGenerate: model.generate,
+  runImageFlowMultiGenerate: model.design,
+  runImageFlowMockup: model.mockup,
+}))
+vi.mock('../services/mockup-qa.js', async (original) => ({
+  ...(await original<any>()),
+  verifyWithOneRetry: async (_design: string, url: string) => ({ url, check: { ok: true } }),
+}))
+vi.mock('../services/etsy-model-shots.js', async (original) => ({
+  ...(await original<any>()),
+  shootOneModelShot: model.person,
+  designReferenceForProduct: async () => 'https://gcs.test/design.png',
+}))
+vi.mock('../services/step-flow/casting.js', async (original) => ({
+  ...(await original<any>()),
+  castForDesign: async () => ({ subjectId: 'goth', label: 'goth', audience: 'adult', reason: 'fits', source: 'mrs-imagine' }),
 }))
 vi.mock('../services/google-cloud-storage.js', async (original) => ({
   ...(await original<any>()),
@@ -191,6 +215,9 @@ const CUSTOMER = 'customer-1'
 const START = 120
 const CREATE_COST = 50
 const VARIATION_COST = 25
+// Creator Studio: one picture, and the set of photos that is charged once per build.
+const PICTURE_COST = 15
+const SET_COST = 75
 
 const NORMALIZED = {
   title: 'Red Fox Tee',
@@ -199,6 +226,7 @@ const NORMALIZED = {
   category_name: 'Shirts',
   suggested_price_cents: 2500,
   tags: ['fox'],
+  variants: [],
   image_prompt: 'a red fox in a bow tie',
 }
 
@@ -229,8 +257,10 @@ const signToken = async (subject: string) => {
 beforeAll(async () => {
   const { default: userProducts } = await import('../routes/user-products.js')
   const { default: adminProducts } = await import('../routes/admin/ai-products.js')
+  const { default: studio } = await import('../routes/studio-flow.js')
   app.use('/api/user-products', userProducts)
   app.use('/api/admin/products/ai', adminProducts)
+  app.use('/api/studio', studio)
   server = app.listen(0)
   customerToken = await signToken(CUSTOMER)
   adminToken = await signToken('admin-1')
@@ -246,7 +276,11 @@ beforeEach(() => {
   vi.setSystemTime(clock)
   db.state.tables = {
     user_wallets: [{ id: 'wallet-1', user_id: CUSTOMER, itc_balance: START }],
-    user_profiles: [{ id: 'admin-1', role: 'admin' }],
+    user_profiles: [
+      { id: 'admin-1', role: 'admin' },
+      { id: CUSTOMER, role: 'customer', metadata: { creator: { agreed_at: '2026-10-01T00:00:00Z' } } },
+    ],
+    imagination_pricing: [{ feature_key: 'generate', current_cost: PICTURE_COST }],
   }
   db.state.ids = 0
   db.state.intercept = null
@@ -257,6 +291,7 @@ beforeEach(() => {
   model.generate.mockRejectedValue(new Error('the model fell over'))
   model.probe.mockReset()
   model.probe.mockResolvedValue({ outcome: 'ok', detail: 'test call accepted' })
+  for (const render of [model.design, model.mockup, model.person]) render.mockReset()
   vi.spyOn(console, 'log').mockImplementation(() => {})
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -282,15 +317,16 @@ const logged = () =>
     .map((call: unknown[]) => call.map((part) => (typeof part === 'string' ? part : JSON.stringify(part))).join(' '))
     .join(' | ')
 
-const post = async (path: string, token: string, body: unknown = {}) => {
+const call = async (method: string, path: string, token: string, body?: unknown) => {
   const { port } = server.address() as AddressInfo
   const res = await fetch(`http://127.0.0.1:${port}${path}`, {
-    method: 'POST',
+    method,
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-    body: JSON.stringify(body),
+    body: body === undefined ? undefined : JSON.stringify(body),
   })
   return { status: res.status, body: (await res.json()) as Record<string, any> }
 }
+const post = (path: string, token: string, body: unknown = {}) => call('POST', path, token, body)
 
 const createDesign = async () => {
   const { status, body } = await post('/api/user-products/create', customerToken, { prompt: 'a red fox in a bow tie' })
@@ -995,5 +1031,556 @@ describe('a refund that cannot finish', () => {
     await processQueuedJobs()
 
     expect(balance()).toBe(START)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Creator Studio (task b913e6d5). A step charges, answers 200, and the picture fails afterwards in
+// this same process. The worker tick is what pays it back.
+// ---------------------------------------------------------------------------
+
+const BUILD = 'build-1'
+const BOOM = new Error('the model fell over')
+
+const studioJobs = () => (db.state.tables.ai_jobs ?? []).filter((job) => job.input?.stepKey || job.type === 'replicate_image_v2')
+const jobFor = (key: string) => studioJobs().filter((job) => job.input?.stepKey === key).at(-1)!
+const studioCharges = () => ledger().filter((row) => row.type === 'debit')
+const build = () => db.state.tables.products.find((row) => row.id === BUILD)!
+const shotsOf = () => build().metadata.step_flow.shots
+const step = (path: string, body: unknown = {}) => post(`/api/studio/${BUILD}/step/${path}`, customerToken, body)
+
+// The garment photos render through one function, so a test names the cards it wants to fail.
+const photos = ({ fail = [] as string[] } = {}) => {
+  const failing = (key: string) => fail.includes(key) || fail.includes('all')
+  model.mockup.mockImplementation(async ({ template, shirtColor }: Record<string, string>) => {
+    const key = shirtColor !== 'black' ? `color:${shirtColor}` : template === 'hanger' ? 'hanger' : 'product'
+    if (failing(key)) throw BOOM
+    return RENDERED
+  })
+  model.person.mockImplementation(async () => {
+    if (failing('model')) throw BOOM
+    return { url: 'https://gcs.test/person.png', check: { ok: true }, modelId: 'test/person' }
+  })
+}
+
+// Renders are fire-and-forget, so wait for every studio job to reach an end.
+const rendered = async () => {
+  for (let i = 0; i < 400; i++) {
+    const open = studioJobs().filter((job) => job.status === 'running' || job.status === 'queued')
+    if (studioJobs().length > 0 && open.length === 0) return
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  throw new Error(`still rendering: ${JSON.stringify(studioJobs().map((job) => [job.input.stepKey, job.status]))}`)
+}
+
+// What the studio page does every 3 seconds. It is also what turns a failed photo's card to failed.
+const look = (productId = BUILD) => call('GET', `/api/studio/${productId}/step`, customerToken)
+
+const tick = async () => {
+  await rendered()
+  await processQueuedJobs()
+}
+
+const seedBuild = (over: { extras?: string[]; billing?: unknown; shots?: Record<string, unknown> } = {}) => {
+  db.state.tables.products = [
+    {
+      id: BUILD,
+      name: 'Red Fox Tee',
+      slug: 'red-fox-tee',
+      status: 'draft',
+      category: 'shirts',
+      created_by_user_id: CUSTOMER,
+      metadata: {
+        step_flow: {
+          version: 1,
+          idea: 'a red fox',
+          brief: { title: 'Red Fox' },
+          garment: 'tshirt',
+          colors: { primary: 'black', extras: over.extras ?? [] },
+          shots: over.shots ?? {},
+          approvals: { design: 'yes', garments: 'yes' },
+        },
+        ...(over.billing ? { studio_billing: over.billing } : {}),
+      },
+    },
+  ]
+  db.state.tables.product_assets = [
+    { id: 'source-1', product_id: BUILD, kind: 'source', asset_role: 'design', url: 'https://gcs.test/design.png' },
+    { id: 'nobg-1', product_id: BUILD, kind: 'nobg', asset_role: 'nobg_front', url: 'https://gcs.test/nobg.png' },
+  ]
+}
+
+const addColor = (color: string) => {
+  build().metadata.step_flow.colors.extras = [color]
+}
+
+const refundFor = (charge: Record<string, any>) =>
+  refundRows().filter((row) => row.metadata.refunded_transaction_id === charge.id)
+
+const DESIGN_REQUEST = {
+  prompt: 'a red fox',
+  forceSingleModel: true,
+  modelId: 'test/model',
+  stepFlow: { idea: 'a red fox', brief: { title: 'Red Fox', designPrompt: 'a red fox', background: 'white' } },
+}
+
+const STEPS: Array<[string, { reference: string; cost: number; fire: () => Promise<{ status: number }> }]> = [
+  [
+    'generate',
+    {
+      reference: 'studio_flow_generate',
+      cost: PICTURE_COST,
+      fire: () => post('/api/studio/step/create', customerToken, DESIGN_REQUEST),
+    },
+  ],
+  ['shots', { reference: 'studio_flow_shots', cost: SET_COST, fire: () => step('shots') }],
+  ['model shot', { reference: 'studio_flow_model_shot', cost: PICTURE_COST, fire: () => step('shots/model') }],
+  ['redo', { reference: 'studio_flow_redo_shot', cost: PICTURE_COST, fire: () => step('shots/hanger/redo') }],
+]
+
+describe.each(STEPS)('Creator Studio %s: the picture fails after the step answered', (_name, { reference, cost, fire }) => {
+  beforeEach(() => {
+    seedBuild()
+    photos({ fail: ['all'] })
+    model.design.mockRejectedValue(BOOM)
+  })
+
+  const charged = async () => {
+    const { status } = await fire()
+    expect(status).toBe(200)
+    expect(balance()).toBe(START - cost)
+    expect(studioCharges()).toHaveLength(1)
+    return studioCharges()[0]
+  }
+
+  it('leaves the wallet where it started, with one refund row naming the charge', async () => {
+    const charge = await charged()
+    expect(charge).toMatchObject({ amount: -cost, reference: `imagination_station:${reference}` })
+
+    await tick()
+
+    expect(studioJobs().every((job) => job.status === 'failed')).toBe(true)
+    expect(balance()).toBe(START)
+    expect(refundRows()).toHaveLength(1)
+    expect(refundRows()[0]).toMatchObject({
+      user_id: CUSTOMER,
+      type: 'refund',
+      amount: cost,
+      balance_after: START,
+      reference: `imagination_station_refund:${reference}_failed`,
+    })
+    expect(refundRows()[0].metadata.refunded_transaction_id).toBe(charge.id)
+    expect(ledger().reduce((sum, row) => sum + row.amount, 0)).toBe(0)
+  })
+
+  it('pays once when the tick runs again and again', async () => {
+    await charged()
+
+    await tick()
+    await processQueuedJobs()
+    later(20)
+    await processQueuedJobs()
+
+    expect(balance()).toBe(START)
+    expect(refundRows()).toHaveLength(1)
+  })
+
+  it.each([
+    ['missing', false],
+    ['live', true],
+  ])('pays once when ticks race (index %s)', async (_index, live) => {
+    db.state.uniqueIndexLive = live
+    await charged()
+    await rendered()
+
+    await Promise.all([settle(), settle(), settle()])
+    await settle()
+
+    expect(balance()).toBe(START)
+    expect(refundRows()).toHaveLength(1)
+  })
+
+  it('keeps a spend made while the picture was rendering', async () => {
+    let spent = false
+    const spendThenFail = async () => {
+      if (!spent) db.state.tables.user_wallets[0].itc_balance -= 7
+      spent = true
+      throw BOOM
+    }
+    for (const render of [model.design, model.mockup, model.person]) render.mockImplementation(spendThenFail)
+    // The render can spend before the step has even answered, so no balance is read in between.
+    expect((await fire()).status).toBe(200)
+
+    await tick()
+
+    expect(spent).toBe(true)
+    expect(balance()).toBe(START - 7)
+    expect(refundRows()).toHaveLength(1)
+    expect(refundRows()[0]).toMatchObject({ amount: cost, balance_after: START - 7 })
+  })
+
+  it('keeps the charge when the picture lands', async () => {
+    photos()
+    model.design.mockResolvedValue([{ status: 'succeeded', url: RENDERED.url, modelId: 'test/model', modelLabel: 'test' }])
+    await charged()
+
+    await tick()
+
+    expect(studioJobs().every((job) => job.status === 'succeeded')).toBe(true)
+    expect(balance()).toBe(START - cost)
+    expect(refundRows()).toHaveLength(0)
+  })
+
+  it('tells the studio page the ITC came back', async () => {
+    await charged()
+    await tick()
+    const productId = studioJobs()[0].product_id
+
+    const { body } = await look(productId)
+
+    const failed = body.jobs.filter((job: any) => job.status === 'failed')
+    expect(failed.length).toBeGreaterThan(0)
+    for (const job of failed) expect(job.input.itc_charge_settled.outcome).toBe('refunded')
+  })
+})
+
+describe('Creator Studio photo set: one 75 ITC charge, several pictures', () => {
+  it.each([
+    ['one of three fails', [], ['model'], 25],
+    ['two of three fail', [], ['product', 'model'], 50],
+    ['one of four fails', ['white'], ['color:white'], 19],
+  ])('%s: pays the failed share in one row', async (_name, extras, fail, owed) => {
+    seedBuild({ extras })
+    photos({ fail })
+    expect((await step('shots')).status).toBe(200)
+
+    await tick()
+
+    expect(balance()).toBe(START - SET_COST + owed)
+    expect(refundRows()).toHaveLength(1)
+    expect(refundRows()[0].amount).toBe(owed)
+    expect(refundFor(studioCharges()[0])).toHaveLength(1)
+  })
+
+  it('holds the whole charge while one picture is still rendering', async () => {
+    seedBuild()
+    photos({ fail: ['product', 'hanger'] })
+    let finish!: () => void
+    model.person.mockImplementation(
+      () => new Promise((resolve) => (finish = () => resolve({ url: 'https://gcs.test/person.png', check: { ok: true } })))
+    )
+    await step('shots')
+    await vi.waitFor(() => expect(jobFor('hanger').status).toBe('failed'))
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+
+    await processQueuedJobs()
+    expect(refundRows()).toHaveLength(0)
+
+    finish()
+    await tick()
+    expect(balance()).toBe(START - SET_COST + 50)
+    expect(refundRows()).toHaveLength(1)
+  })
+
+  it('keeps the photo cards when it records that the set is paid for', async () => {
+    seedBuild()
+    photos()
+    await step('shots')
+    await rendered()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+
+    expect(build().metadata.studio_billing.shots).toBeTruthy()
+    expect(Object.keys(shotsOf()).sort()).toEqual(['details', 'hanger', 'model', 'product'])
+  })
+})
+
+// The set is charged once per build, so shooting a failed picture again through it used to be free.
+// Paid back AND free would be both, so a failed paid picture is a new buy, at what a redo costs.
+describe('Creator Studio: never a refund and a free picture', () => {
+  const RESHOOT = 3 * PICTURE_COST
+
+  const failSet = async () => {
+    photos({ fail: ['all'] })
+    expect((await step('shots')).status).toBe(200)
+    await rendered()
+    await vi.waitFor(() => expect(build().metadata.studio_billing?.shots).toBeTruthy())
+    await look()
+  }
+
+  it('charges to shoot a refunded set again, and the new pictures are kept', async () => {
+    seedBuild()
+    await failSet()
+    await processQueuedJobs()
+    expect(balance()).toBe(START)
+
+    photos()
+    expect((await step('shots')).status).toBe(200)
+    await tick()
+
+    expect(studioJobs().filter((job) => job.status === 'succeeded')).toHaveLength(3)
+    expect(balance()).toBe(START - RESHOOT)
+    expect(refundRows()).toHaveLength(1)
+  })
+
+  it('is the same when it is shot again before the refund lands', async () => {
+    seedBuild()
+    await failSet()
+    expect(balance()).toBe(START - SET_COST)
+
+    photos()
+    expect((await step('shots')).status).toBe(200)
+    await tick()
+
+    expect(studioJobs().filter((job) => job.status === 'succeeded')).toHaveLength(3)
+    expect(balance()).toBe(START - RESHOOT)
+    expect(refundRows()).toHaveLength(1)
+    expect(refundFor(studioCharges()[0])).toHaveLength(1)
+  })
+
+  it('pays the second charge back too when the pictures fail again', async () => {
+    seedBuild()
+    await failSet()
+    await processQueuedJobs()
+
+    expect((await step('shots')).status).toBe(200)
+    await tick()
+
+    expect(balance()).toBe(START)
+    expect(studioCharges()).toHaveLength(2)
+    for (const charge of studioCharges()) expect(refundFor(charge)).toHaveLength(1)
+  })
+
+  it('charges only for the picture that failed, not for the ones that landed', async () => {
+    seedBuild()
+    photos({ fail: ['hanger'] })
+    await step('shots')
+    await tick()
+    expect(balance()).toBe(START - SET_COST + 25)
+    await look()
+
+    photos()
+    expect((await step('shots')).status).toBe(200)
+    await tick()
+    await look()
+
+    expect(studioCharges().map((row) => row.amount)).toEqual([-SET_COST, -PICTURE_COST])
+    expect(jobFor('hanger').status).toBe('succeeded')
+    expect(shotsOf().hanger.status).toBe('done')
+    expect(refundRows()).toHaveLength(1)
+  })
+
+  it('keeps a color added later free while the set it belongs to is paid for', async () => {
+    seedBuild()
+    photos()
+    await step('shots')
+    await tick()
+    addColor('white')
+    photos({ fail: ['color:white'] })
+
+    expect((await step('shots', { keys: ['color:white'] })).status).toBe(200)
+    await tick()
+
+    expect(jobFor('color:white').status).toBe('failed')
+    expect(balance()).toBe(START - SET_COST)
+    expect(refundRows()).toHaveLength(0)
+  })
+
+  it('charges for a color added after the whole set was paid back', async () => {
+    seedBuild()
+    await failSet()
+    await processQueuedJobs()
+    expect(balance()).toBe(START)
+    addColor('white')
+    photos()
+
+    expect((await step('shots', { keys: ['color:white'] })).status).toBe(200)
+    await tick()
+
+    expect(jobFor('color:white').status).toBe('succeeded')
+    expect(balance()).toBe(START - PICTURE_COST)
+  })
+
+  it('never charges more than a whole set to shoot one again', async () => {
+    db.state.tables.user_wallets[0].itc_balance = 500
+    seedBuild({ extras: ['white', 'red', 'navy', 'royal-blue'] })
+    await failSet()
+    await processQueuedJobs()
+    expect(balance()).toBe(500)
+
+    photos()
+    expect((await step('shots')).status).toBe(200)
+
+    expect(studioCharges().at(-1)!.amount).toBe(-SET_COST)
+  })
+
+  it('does not start a picture again while it is still rendering', async () => {
+    seedBuild()
+    photos()
+    let fail!: () => void
+    model.person.mockImplementation(() => new Promise((_resolve, reject) => (fail = () => reject(BOOM))))
+    await step('shots')
+    await vi.waitFor(() => expect(build().metadata.studio_billing?.shots).toBeTruthy())
+    await vi.waitFor(() => expect(fail).toBeTypeOf('function'))
+
+    const again = await step('shots', { keys: ['model'] })
+    expect(again.status).toBe(200)
+    expect(again.body.jobs).toEqual([])
+
+    fail()
+    await tick()
+    expect(studioJobs().filter((job) => job.input.stepKey === 'model')).toHaveLength(1)
+    expect(balance()).toBe(START - SET_COST + 25)
+  })
+
+  it('leaves a build paid for before this shipped as it was: free to shoot again, no refund', async () => {
+    seedBuild({ billing: { shots: '2026-11-22T04:31:15Z' }, shots: { product: { status: 'failed', approved: false, jobId: 'old-job' } } })
+    db.state.tables.ai_jobs = [
+      { id: 'old-job', product_id: BUILD, type: 'replicate_mockup_v2', status: 'failed', created_at: '2026-11-22T04:31:15Z', input: { stepKey: 'product' } },
+    ]
+    photos()
+
+    expect((await step('shots', { keys: ['product'] })).status).toBe(200)
+    await tick()
+
+    expect(balance()).toBe(START)
+    expect(ledger()).toHaveLength(0)
+  })
+
+  it('does not queue what it cannot charge for', async () => {
+    seedBuild()
+    await failSet()
+    await processQueuedJobs()
+    db.state.tables.user_wallets[0].itc_balance = PICTURE_COST
+    const before = studioJobs().length
+
+    expect((await step('shots')).status).toBe(402)
+
+    expect(studioJobs()).toHaveLength(before)
+    expect(balance()).toBe(PICTURE_COST)
+  })
+})
+
+describe('Creator Studio: a paid step that bought nothing', () => {
+  it('gives the charge back by name when the step answers an error', async () => {
+    seedBuild()
+    photos()
+    failOn('ai_jobs', 'insert')
+
+    expect((await step('shots')).status).toBe(500)
+    await vi.waitFor(() => expect(refundRows()).toHaveLength(1))
+
+    expect(balance()).toBe(START)
+    expect(refundFor(studioCharges()[0])).toHaveLength(1)
+  })
+
+  it('does not pay again for a picture that failed before the step gave up', async () => {
+    seedBuild()
+    photos({ fail: ['all'] })
+    let inserts = 0
+    db.state.intercept = (c) => (c.table === 'ai_jobs' && c.op === 'insert' && ++inserts === 2 ? { message: 'the database said no' } : undefined)
+
+    expect((await step('shots')).status).toBe(500)
+    await vi.waitFor(() => expect(balance()).toBe(START))
+    await tick()
+    later(20)
+    await processQueuedJobs()
+
+    expect(balance()).toBe(START)
+    expect(refundRows()).toHaveLength(1)
+  })
+
+  it('gives the charge back when the design job never got a row', async () => {
+    failOn('ai_jobs', 'insert')
+
+    const { status } = await STEPS[0][1].fire()
+
+    expect(status).toBe(500)
+    await vi.waitFor(() => expect(balance()).toBe(START))
+    expect(refundRows()).toHaveLength(1)
+  })
+
+  it('charges nothing when there is nothing left to shoot', async () => {
+    const done = { status: 'done', approved: true, assetId: 'a', url: 'https://gcs.test/a.png' }
+    seedBuild({ shots: { product: done, hanger: done, model: done, details: done } })
+    photos()
+
+    expect((await step('shots')).body.jobs).toEqual([])
+
+    expect(balance()).toBe(START)
+    expect(ledger()).toHaveLength(0)
+    expect(build().metadata.studio_billing).toBeUndefined()
+  })
+
+  it('pays before a discarded draft takes its jobs with it', async () => {
+    model.design.mockRejectedValue(BOOM)
+    await STEPS[0][1].fire()
+    await rendered()
+    const productId = studioJobs()[0].product_id
+
+    const { status } = await call('DELETE', `/api/studio/${productId}/step/draft`, customerToken)
+
+    expect(status).toBe(200)
+    expect(studioJobs()).toHaveLength(0)
+    expect(balance()).toBe(START)
+    expect(refundRows()).toHaveLength(1)
+  })
+
+  it('keeps the draft when that refund could not be paid', async () => {
+    model.design.mockRejectedValue(BOOM)
+    await STEPS[0][1].fire()
+    await rendered()
+    const productId = studioJobs()[0].product_id
+    failOn('user_wallets', 'select')
+
+    expect((await call('DELETE', `/api/studio/${productId}/step/draft`, customerToken)).status).toBe(500)
+    db.state.intercept = null
+    await processQueuedJobs()
+
+    expect(balance()).toBe(START)
+    expect(refundRows()).toHaveLength(1)
+  })
+})
+
+describe('Creator Studio: the shop itself is never charged or refunded', () => {
+  const asAdmin = (path: string, body: unknown = {}) => post(`/api/admin/products/ai/${BUILD}/step/${path}`, adminToken, body)
+
+  it('pays nothing when a picture the shop started fails', async () => {
+    seedBuild()
+    photos({ fail: ['all'] })
+
+    expect((await asAdmin('shots')).status).toBe(200)
+    await tick()
+    expect((await asAdmin('shots/hanger/redo')).status).toBe(200)
+    await tick()
+
+    expect(ledger()).toHaveLength(0)
+    expect(balance()).toBe(START)
+    for (const job of studioJobs()) expect(job.input.itc_charge_id).toBeUndefined()
+  })
+
+  it("pays nothing when the shop's new take of a customer's paid design fails", async () => {
+    model.design.mockResolvedValue([{ status: 'succeeded', url: RENDERED.url, modelId: 'test/model', modelLabel: 'test' }])
+    await post('/api/studio/step/create', customerToken, DESIGN_REQUEST)
+    await tick()
+    const productId = studioJobs()[0].product_id
+    model.design.mockRejectedValue(BOOM)
+
+    expect((await post(`/api/admin/products/ai/${productId}/regenerate-images`, adminToken)).status).toBe(200)
+    await tick()
+
+    expect(studioJobs().map((job) => job.status).sort()).toEqual(['failed', 'succeeded'])
+    expect(balance()).toBe(START - PICTURE_COST)
+    expect(refundRows()).toHaveLength(0)
+  })
+
+  it('takes no charge id from the request body', async () => {
+    seedBuild({ billing: { shots: '2026-11-22T04:31:15Z' } })
+    photos({ fail: ['all'] })
+
+    await step('shots', { itcChargeId: 'debit-of-someone-else', itc_charge_id: 'debit-of-someone-else' })
+    await tick()
+
+    for (const job of studioJobs()) expect(job.input.itc_charge_id).toBeUndefined()
+    expect(refundRows()).toHaveLength(0)
   })
 })

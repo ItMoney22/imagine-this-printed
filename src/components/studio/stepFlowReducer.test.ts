@@ -9,6 +9,7 @@ import {
   getShots,
   hasNonTerminalWork,
   initialStepFlowState,
+  itcMoves,
   isSensitivePromptError,
   mergeShots,
   softenDesignPrompt,
@@ -788,6 +789,26 @@ describe('areMockupsResolved / hasNonTerminalWork', () => {
   it('hasNonTerminalWork is true while a job is queued or running', () => {
     expect(hasNonTerminalWork(stateWith({ jobs: [job({ id: 'j1', status: 'running' })] }))).toBe(true)
     expect(hasNonTerminalWork(stateWith({ jobs: [job({ id: 'j1', status: 'succeeded' })] }))).toBe(false)
+  })
+
+  it('hasNonTerminalWork keeps polling for a refund that has not landed, but not for good', () => {
+    const failed = (minutesAgo: number, input: Record<string, unknown>) =>
+      stateWith({
+        jobs: [job({ id: 'j1', status: 'failed', input, updated_at: new Date(Date.now() - minutesAgo * 60_000).toISOString() })],
+      })
+    expect(hasNonTerminalWork(failed(0, { itc_charge_id: 'c1' }))).toBe(true)
+    expect(hasNonTerminalWork(failed(11, { itc_charge_id: 'c1' }))).toBe(false)
+    expect(hasNonTerminalWork(failed(0, { itc_charge_id: 'c1', itc_charge_settled: { outcome: 'refunded' } }))).toBe(false)
+    expect(hasNonTerminalWork(failed(0, {}))).toBe(false)
+  })
+
+  it('itcMoves changes when a build spends ITC and when some comes back, and not otherwise', () => {
+    const paid = job({ id: 'j1', status: 'running', input: { itc_charge_id: 'c1' } })
+    const spent = itcMoves([paid])
+    expect(itcMoves([job({ id: 'j0' })])).toBe('')
+    expect(spent).not.toBe('')
+    expect(itcMoves([job({ id: 'j0' }), { ...paid, status: 'failed' }])).toBe(spent)
+    expect(itcMoves([{ ...paid, input: { ...paid.input, itc_charge_settled: { outcome: 'refunded' } } }])).not.toBe(spent)
   })
 
   it('hasNonTerminalWork is true while any shot is queued or running, even with no matching job row', () => {
