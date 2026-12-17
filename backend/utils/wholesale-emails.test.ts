@@ -18,6 +18,10 @@ describe('wholesaleApprovedEmail', () => {
     for (const body of [html, text]) expect(body).not.toMatch(/credit|\$0|30 days|full payment/i)
   })
 
+  it('says which products keep their regular price', () => {
+    for (const body of [wholesaleApprovedEmail(approved).html, wholesaleApprovedEmail(approved).text]) expect(body).toMatch(/Blank tees and creators(&#39;|') own shirts keep their regular price\./)
+  })
+
   it('reads well with no first name', () => {
     expect(wholesaleApprovedEmail({ ...approved, firstName: null }).text).toMatch(/^Hi,\n/)
   })

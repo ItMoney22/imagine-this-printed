@@ -81,6 +81,7 @@ import { blankUnitPriceDollars, blankPricingOf, isBlankGarmentMeta, type BlankPr
 import { isYouthSize, plusSizeUpchargeCents, YOUTH_SIZE_DISCOUNT_CENTS } from '../shared/catalog-capability.js'
 import { offerThemeOf, matchesOfferTheme } from '../shared/seasonal-offer.js'
 import { QR_STAND, isQrStandLineId } from '../shared/qr-stand.js'
+import { WHOLESALE_TIER_DISCOUNT_RATES, takesWholesaleTier, wholesaleDiscountCentsOf } from '../shared/wholesale.js'
 import { checkCustomerCouponRules, supabaseCustomerOrderLookups, type CustomerOrderLookups } from './coupon-customer-rules.js'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -139,20 +140,8 @@ const PRINT_3D_BASE_PRICE_DOLLARS = 25
 const PRINT_3D_PAINT_KIT_DOLLARS = 15
 const PRINT_3D_COLOR4_PREMIUM_MULTIPLIER = 1.3
 
-// Mirrors the discountPercentage values in
-// src/utils/wholesale-pricing.ts WholesalePricingCalculator's tiers.
-// Duplicated across the frontend/backend build boundary like the constants
-// above — this is the flat "off retail" rate applied to REAL cart items,
-// which don't carry the per-product wholesalePricing arrays that class's
-// calculateProductPricing() expects (those exist only on the mocked
-// WholesaleProduct catalog on the wholesale portal, not on src/types
-// Product). Only this flat rate is reusable for real catalog products.
-export const WHOLESALE_TIER_DISCOUNT_RATES: Record<string, number> = {
-  bronze: 0.15,
-  silver: 0.25,
-  gold: 0.35,
-  platinum: 0.45
-}
+// The tier rates live in backend/shared/wholesale.ts, which the portal reads too.
+export { WHOLESALE_TIER_DISCOUNT_RATES }
 
 // Shipping constants — mirrors src/utils/shipping-calculator.ts.
 export const FREE_SHIPPING_THRESHOLD_CENTS = 5000 // $50
@@ -339,6 +328,13 @@ export interface PricingDependencies {
    * still pending". Never resolves from a client-supplied tier/role.
    */
   fetchWholesaleTier: (userId: string) => Promise<'bronze' | 'silver' | 'gold' | 'platinum' | null>
+  /**
+   * The subset of catalog ids a wholesale tier does not come off (blank tees and
+   * creators' own apparel, shared/wholesale.ts takesWholesaleTier), read from the
+   * DB row. Only asked for an approved buyer. Optional so injected-deps
+   * callers/tests keep compiling.
+   */
+  fetchNoWholesaleTierIds?: (ids: string[]) => Promise<Set<string>>
   /**
    * Resolves the AUTHORITATIVE base price (in DOLLARS) for imagination-sheet-*
    * and 3d-print-* cart items, keyed by the item's full cart id (e.g.
@@ -1013,6 +1009,13 @@ const defaultDependencies: PricingDependencies = {
     return (tier in WHOLESALE_TIER_DISCOUNT_RATES ? tier : 'bronze') as 'bronze' | 'silver' | 'gold' | 'platinum'
   },
 
+  async fetchNoWholesaleTierIds(ids: string[]) {
+    const { data, error } = await supabase.from('products').select('id, metadata').in('id', ids)
+    // Never guess: a failed read would sell blanks for less than they cost.
+    if (error) throw new Error(`Failed to load wholesale exclusions: ${error.message}`)
+    return new Set((data || []).filter(row => !takesWholesaleTier(row.metadata)).map(row => String(row.id)))
+  },
+
   async fetchCustomItemPrices(items: PricingCartItem[]) {
     const map = new Map<string, number>()
     const sheetIds: string[] = []
@@ -1152,7 +1155,17 @@ export async function calculateOrderPricing(
   if (input.userId) {
     wholesaleTier = await deps.fetchWholesaleTier(input.userId)
     if (wholesaleTier) {
-      wholesaleDiscountCents = Math.round(subtotalCents * (WHOLESALE_TIER_DISCOUNT_RATES[wholesaleTier] ?? 0))
+      const keepPriceIds =
+        catalogIds.length > 0 && deps.fetchNoWholesaleTierIds ? await deps.fetchNoWholesaleTierIds(catalogIds) : new Set<string>()
+      // These lines are never in the pooled 2-for-$25, so they price the same on their own.
+      const keepPriceCents = computeSubtotalCents(
+        input.items.filter(i => keepPriceIds.has(String(i.productId ?? ''))),
+        productPriceMap, customItemPriceMap, blankPricingMap, metalProductIds
+      ).subtotalCents
+      wholesaleDiscountCents = wholesaleDiscountCentsOf(
+        subtotalCents - keepPriceCents,
+        WHOLESALE_TIER_DISCOUNT_RATES[wholesaleTier] ?? 0
+      )
     }
   }
 

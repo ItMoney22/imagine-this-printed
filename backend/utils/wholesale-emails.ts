@@ -92,6 +92,8 @@ export function wholesaleApprovedEmail(input: WholesaleApprovedInput): Wholesale
   const welcome = `is approved for wholesale at Imagine This Printed.`
   const how =
     `Sign in with this email address and your ${percent} comes off your cart at checkout.` +
+    // Same exception the checkout makes (backend/shared/wholesale.ts takesWholesaleTier).
+    ` Blank tees and creators' own shirts keep their regular price.` +
     // Nothing at checkout reads the credit limit yet, so don't let them find that out with a full cart.
     (input.creditLimit > 0 ? ' Online checkout still takes full payment when you order.' : '')
 

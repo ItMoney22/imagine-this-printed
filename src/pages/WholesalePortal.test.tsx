@@ -11,6 +11,7 @@ const auth = vi.hoisted(() => ({ user: { id: 'u1' } }))
 vi.mock('../context/SupabaseAuthContext', () => ({ useAuth: () => auth }))
 vi.mock('../context/CartContext', () => ({ useCart: () => ({ addToCart: vi.fn() }) }))
 vi.mock('../components/GuestGate', () => ({ useGuestGate: () => ({ startAccount: vi.fn() }) }))
+vi.mock('../components/WholesaleProducts', () => ({ default: (p: { tier: string; discountRate: number }) => <p>products for {p.tier} at {p.discountRate}</p> }))
 vi.mock('../lib/api', () => ({
   default: { post: vi.fn() },
   apiFetch: vi.fn().mockResolvedValue({
@@ -31,16 +32,14 @@ afterEach(() => cleanup())
 describe('WholesalePortal invented data', () => {
   it('has no hard-coded vendor names or stock photo hosts', () => {
     expect(source).not.toMatch(/Premium Apparel|Quality Prints|All Vendors|images\.unsplash\.com/i)
+    // Nor the one shirt the Products tab sold until 2026-12-17 (task 7bb63cbd).
+    expect(source).not.toMatch(/Premium Cotton|Bulk Pack|Add to Quote|retailPrice|leadTime/i)
   })
 
-  it('an approved account sees the product filters without a vendor filter, and no stock photo', async () => {
-    const { container } = render(<MemoryRouter><WholesalePortal /></MemoryRouter>)
-    fireEvent.click(await screen.findByRole('button', { name: /Products/ }))
-    expect(await screen.findByText('Filter Products')).toBeTruthy()
-    expect(container.querySelectorAll('select')).toHaveLength(2)
-    expect(screen.queryByText('All Vendors')).toBeNull()
-    expect(screen.getByText('Premium Cotton T-Shirt - Bulk Pack')).toBeTruthy()
-    expect(container.querySelector('img')).toBeNull()
+  it('the Products tab gets the tier and the rate the server answered with', async () => {
+    render(<MemoryRouter><WholesalePortal /></MemoryRouter>)
+    fireEvent.click(await screen.findByRole('button', { name: /^Products/ }))
+    expect(await screen.findByText('products for bronze at 0.15')).toBeTruthy()
   })
 })
 

@@ -1,5 +1,37 @@
 # TASK_NOTES
 
+## Current request (2026-12-17) — the wholesale Products tab sold one made-up shirt (task 7bb63cbd, dr-dill)
+
+An approved buyer's Products tab showed one shirt typed into the page, with made-up prices, stock and lead time, and five
+controls that did nothing. It now lists the published products at the buyer's own tier, each opening its product page.
+
+Built on 3843b89f (task 5f977c5a, SHIP 61320f32), which is the approve path the card asked for first.
+
+Decisions:
+- 25% is right for silver. The typed-in shirt's 30% was never charged by anything. The rates now live once, in
+  `backend/shared/wholesale.ts`; the checkout, the portal and the tier list read them.
+- The tab prices from the rate the server sent with the account, rounded like the checkout. A "2 for $25" shirt shows
+  the deal's price, because that is what checkout charges for one or two.
+- Blank tees and creators' own apparel get no tier, in the checkout as well as on the tab. Blanks sell at cost plus 15%
+  (David 2026-10-07), so every tier sold them under cost. A creator is paid from the full price, so silver on Walk By
+  Faith would have paid Darrell $14.24 out of $18.74. 0 buyers today, so nobody's price changes.
+- Add to Quote is gone: there is no quote flow, and the product page's cart takes the order. No minimum order, stock or
+  lead time is shown, because nothing real is behind them.
+- Category, sort and search stay and work, styled like the shop's own catalog page.
+
+### File shortlist (approved scope — 2026-12-17 wholesale Products tab)
+- `backend/shared/wholesale.ts` + `.test.ts` (new), `backend/services/order-pricing.ts` + `.test.ts`
+- `src/components/WholesaleProducts.tsx` + `.test.tsx` (new), `src/lib/wholesale-price.ts` (new)
+- `src/pages/WholesalePortal.tsx` + `.test.tsx`, `src/utils/wholesale-pricing.ts` (rates only)
+- `backend/utils/wholesale-emails.ts` + `.test.ts` (one sentence), `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-17 (dr-dill): built, with 16 new tests across the checkout price, the shared rates, the tab and the email.
+  283 files / 3,914 tests green, 20 deliberate breaks caught.
+- 2026-12-17 (dr-dill): walked on a local copy with the 45 live products at 390 and 1400, 119 checks: apply, approve as
+  silver, every control, Neon Koi into the cart, checkout takes $6.25 off $25.00. All 45 prices (and 16 "2 for" prices)
+  match what the server charges at all four tiers. Walk and screenshots: `E:/memory/watchtower/assets/7bb63cbd/`.
+
 ## Current request (2026-12-17) — nobody could become a wholesale buyer (task 5f977c5a, dane-marsh)
 
 The Apply form saved an application and promised an answer, but no code ever approved or declined one. This adds the

@@ -6,20 +6,19 @@ import { useCart } from '../context/CartContext'
 import { useGuestGate } from '../components/GuestGate'
 import api, { apiFetch } from '../lib/api'
 import { wholesalePricingCalculator } from '../utils/wholesale-pricing'
-import type { WholesaleProduct } from '../types'
+import WholesaleProducts from '../components/WholesaleProducts'
 
 // Logged out: what wholesale is and how to apply, readable by anyone. Applying
 // and the portal itself need an account (task 8c67fe67).
 const WholesalePublic: React.FC = () => {
   const { startAccount } = useGuestGate()
-  // Same tier table the server charges from (backend/services/order-pricing.ts
-  // WHOLESALE_TIER_DISCOUNT_RATES mirrors it).
+  // Same tier table the server charges from (backend/shared/wholesale.ts).
   const tiers = wholesalePricingCalculator.getAllTiers()
   const lowest = Math.round(Math.min(...tiers.map(t => t.discountPercentage)) * 100)
   const highest = Math.round(Math.max(...tiers.map(t => t.discountPercentage)) * 100)
 
   const perks = [
-    { icon: BadgePercent, title: `${lowest}% to ${highest}% off`, body: 'Approved accounts pay wholesale prices on the catalog, set by your account tier.' },
+    { icon: BadgePercent, title: `${lowest}% to ${highest}% off`, body: "Approved accounts pay wholesale prices on the catalog, set by your account tier. Blank tees and creators' own shirts keep their regular price." },
     { icon: Repeat, title: 'Quick reorder', body: 'Repeat your last order into the cart in one tap.' },
     { icon: ClipboardList, title: 'Orders in one place', body: 'Your wholesale orders and totals live on your portal.' },
   ]
@@ -316,7 +315,7 @@ const WholesalePortal: React.FC = () => {
       )}
 
       {selectedTab === 'products' && wholesaleAccount && (
-        <WholesaleProducts account={wholesaleAccount} />
+        <WholesaleProducts tier={wholesaleAccount.tier} discountRate={wholesaleAccount.discountRate} />
       )}
 
       {selectedTab === 'orders' && wholesaleAccount && (
@@ -517,139 +516,6 @@ const WholesaleDashboard: React.FC<{ account: RealWholesaleAccount; onTabChange:
             Browse Vendors
           </button>
         </div>
-      </div>
-    </div>
-  )
-}
-
-// Products Component
-const WholesaleProducts: React.FC<{ account: RealWholesaleAccount }> = ({ account }) => {
-  const [products] = useState<WholesaleProduct[]>([
-    {
-      id: 'wp_1',
-      name: 'Premium Cotton T-Shirt - Bulk Pack',
-      description: 'High-quality 100% cotton t-shirts, perfect for custom printing',
-      retailPrice: 24.99,
-      wholesalePricing: [
-        { tier: 'bronze', price: 18.74, minimumQuantity: 12 },
-        { tier: 'silver', price: 17.49, minimumQuantity: 24 },
-        { tier: 'gold', price: 16.24, minimumQuantity: 48 },
-        { tier: 'platinum', price: 14.99, minimumQuantity: 96 }
-      ],
-      images: [],
-      category: 'shirts',
-      inStock: true,
-      minimumOrderQuantity: 12,
-      leadTime: 3,
-      specifications: [
-        { name: 'Material', value: '100% Cotton', type: 'material' },
-        { name: 'Weight', value: '180 GSM', type: 'measurement' },
-        { name: 'Sizes Available', value: 'XS-5XL', type: 'text' }
-      ],
-      bulkDiscounts: [
-        { minimumQuantity: 100, discountPercentage: 5, description: '5% off orders of 100+' },
-        { minimumQuantity: 250, discountPercentage: 10, description: '10% off orders of 250+' }
-      ],
-      customizationOptions: [
-        {
-          id: 'size',
-          name: 'Size',
-          type: 'size',
-          options: ['XS', 'S', 'M', 'L', 'XL', '2XL', '3XL'],
-          required: true
-        },
-        {
-          id: 'color',
-          name: 'Color',
-          type: 'color',
-          options: ['White', 'Black', 'Navy', 'Red', 'Royal Blue'],
-          required: true
-        }
-      ],
-      createdAt: '2025-01-01T00:00:00Z'
-    }
-  ])
-
-  const getMyPrice = (product: WholesaleProduct): number => {
-    const pricing = product.wholesalePricing.find((p: any) => p.tier === account.tier)
-    return pricing?.price || product.retailPrice
-  }
-
-  return (
-    <div className="space-y-6">
-      {/* Filters */}
-      <div className="bg-card rounded-lg shadow p-6">
-        <h3 className="text-lg font-medium text-text mb-4">Filter Products</h3>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <select className="form-select">
-            <option>All Categories</option>
-            <option>T-Shirts</option>
-            <option>Hoodies</option>
-            <option>DTF Transfers</option>
-            <option>Tumblers</option>
-          </select>
-          <select className="form-select">
-            <option>Sort by Price</option>
-            <option>Sort by Name</option>
-            <option>Sort by Lead Time</option>
-          </select>
-          <input
-            type="text"
-            placeholder="Search products..."
-            className="form-input"
-          />
-        </div>
-      </div>
-
-      {/* Products Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {products.map((product) => (
-          <div key={product.id} className="bg-card rounded-lg shadow overflow-hidden">
-            {product.images[0] && (
-              <img
-                src={product.images[0]}
-                alt={product.name}
-                className="w-full h-48 object-cover"
-              />
-            )}
-            <div className="p-6">
-              <h3 className="text-lg font-medium text-text mb-2">{product.name}</h3>
-              <p className="text-muted text-sm mb-4 line-clamp-2">{product.description}</p>
-              
-              <div className="flex items-center justify-between mb-4">
-                <div>
-                  <p className="text-sm text-muted line-through">${product.retailPrice}</p>
-                  <p className="text-xl font-bold text-green-600">${getMyPrice(product)}</p>
-                  <p className="text-xs text-muted">Your {account.tier} price</p>
-                </div>
-                <div className="text-right">
-                  <p className="text-sm text-muted">MOQ</p>
-                  <p className="font-medium">{product.minimumOrderQuantity}</p>
-                </div>
-              </div>
-
-              <div className="space-y-2 mb-4">
-                <div className="flex justify-between text-sm">
-                  <span className="text-muted">Lead Time:</span>
-                  <span>{product.leadTime} days</span>
-                </div>
-                <div className="flex justify-between text-sm">
-                  <span className="text-muted">Stock:</span>
-                  <span className="text-green-600">In Stock</span>
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <button className="btn-primary w-full text-sm">
-                  View Details
-                </button>
-                <button className="btn-secondary w-full text-sm">
-                  Add to Quote
-                </button>
-              </div>
-            </div>
-          </div>
-        ))}
       </div>
     </div>
   )
