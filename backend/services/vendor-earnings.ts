@@ -13,7 +13,9 @@
 import { supabase } from '../lib/supabase.js'
 import { ITC_TO_USD_RATE } from '../config/itc-pricing.js'
 import { isVendorShare } from '../shared/vendor-share.js'
+import { vendorGivesBackCents } from '../lib/vendor-store-refund.js'
 import { getCashableItc } from './itc-earned.js'
+import { refundedCentsFromMetadata } from './order-refunds.js'
 import type { StoreReferralCut } from './store-referral.js'
 
 /** Sales that earn nothing. */
@@ -78,7 +80,7 @@ async function readOne(query: any): Promise<any> {
   return data
 }
 
-/** A refunded or disputed order earns nothing. A partial refund takes back no share, so that order still counts. */
+/** A refunded or disputed order earns nothing. A partly refunded one still counts; only a store sale gives part back (storeSales). */
 function settle(order: any, status: SaleStatus, earningsCents: number): Pick<VendorSale, 'status' | 'earningsCents'> {
   if (order?.payment_status === 'refunded' || order?.payment_status === 'disputed') return { status: order.payment_status, earningsCents: 0 }
   return { status, earningsCents }
@@ -90,8 +92,10 @@ async function storeSales(stores: any[]): Promise<Row[]> {
     supabase.from('orders').select(ORDER_COLUMNS).in('source', stores.map(s => `store:${s.slug}`)).in('payment_status', EVER_PAID).order('id'))
   return orders.map(o => {
     const split = o.metadata?.vendor_store?.split || {}
-    const saleCents = (split.subtotalCents || 0) - (split.discountCents || 0)
-    const share = split.vendorShareCents || 0
+    // A partial refund took its part of the share back out of their Stripe account, and the same part off the sale.
+    const refunded = o.payment_status === 'partially_refunded' ? refundedCentsFromMetadata(o.metadata) : 0
+    const share = (split.vendorShareCents || 0) - vendorGivesBackCents(split, refunded)
+    const saleCents = Math.round(((split.subtotalCents || 0) - (split.discountCents || 0)) * (1 - refunded / (split.totalCents || 1)))
     const lines = (o.metadata?.items || []).map((i: any) => ({ id: i.id ?? null, name: i.name, quantity: Number(i.quantity) || 1, saleCents: cents(i.price) * (Number(i.quantity) || 1) }))
     return {
       id: `store:${o.id}`, orderId: o.id, orderNumber: o.order_number, date: saleDate(o), lane: 'store', items: describeLines(lines), lines,

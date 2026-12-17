@@ -1,5 +1,26 @@
 # TASK_NOTES
 
+## Current request (2026-12-17) — A refunded store order takes the vendor's share back (task 3b8636bd, dr-dill)
+
+The admin refund paid the buyer $57.80 and left the vendor their $45.00, so ITP covered both. Built on ec08de2a, because
+Vendor Payouts' rule for a partial refund lives there. The refund itself is its own commit and applies to main alone.
+
+Decisions:
+- Both `reverse_transfer` and `refund_application_fee`, for orders with metadata.vendor_store only. Stripe sends the vendor the
+  WHOLE charge and takes ITP's fee back out of it, so `reverse_transfer` alone would pull $57.80 from a vendor who kept $45.00.
+- A partial refund is Stripe's own proportion on both sides: $10.00 of $57.80 is $7.79 from the vendor, $2.21 from ITP.
+- A vendor whose balance is too low: Stripe carries it as their debt (Express: ITP is liable after 180 days). If Stripe refuses
+  instead, nothing is refunded and the admin is told; ITP never covers the vendor's share without a person choosing it.
+- Stripe repeats a refusal for 24 hours under one idempotency key, so a store order counts refusals and puts the count in the key.
+
+### File shortlist (approved scope — 2026-12-17 store refund)
+- `backend/routes/stripe.ts` (the admin refund route), `backend/lib/vendor-store-refund.ts` (new), `backend/services/order-refunds.ts`
+- `backend/services/vendor-earnings.ts`, `src/pages/VendorPayouts.tsx` (one sentence), `TASK_NOTES.md`
+- `backend/routes/stripe.store-refund.test.ts` (new), `backend/routes/vendor-payouts.test.ts`
+
+### Work log (append-only)
+- 2026-12-17 (dr-dill): built; 16 deliberate breaks, all caught. Stripe's real test mode has NOT been run: ITP has no test key.
+
 ## Current request (2026-12-17) — The vendor dashboard shows only the vendor's own numbers (task f4f07053, dr-dill)
 
 The Analytics tab told every vendor 47 products sold, up 23%, and $67.89 from 23 sales of each product. Built on 54c55e35, which

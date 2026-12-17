@@ -137,6 +137,16 @@ describe('a sale in her own store', () => {
     expect((await get()).body.summary).toMatchObject({ earningsCents: 4000, stripeCents: 4000 })
   })
 
+  it('takes a partial refund’s part off the sale and off her share, because Stripe took it back out', async () => {
+    // Half of the $52.80 came back: $20.00 of her $40.00 and half of everything else.
+    const half = storeOrder('a', { payment_status: 'partially_refunded' })
+    half.metadata.refunds = [{ amount_cents: 2000 }, { amount_cents: 640 }]
+    tables.orders = [half]
+    const { body } = await get()
+    expect(body.sales[0]).toMatchObject({ saleCents: 2250, keptCents: 250, earningsCents: 2000, status: 'stripe' })
+    expect(body.summary).toMatchObject({ salesCount: 1, salesCents: 2250, keptCents: 250, earningsCents: 2000, stripeCents: 2000 })
+  })
+
   it('leaves out a checkout nobody paid for', async () => {
     tables.orders = [storeOrder('a', { payment_status: 'pending' })]
     expect((await get()).body.sales).toEqual([])

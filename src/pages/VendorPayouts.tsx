@@ -281,7 +281,7 @@ const VendorPayouts: React.FC = () => {
             <Card title="How you get paid">
               <ul className="space-y-3 text-muted">
                 {stores.map(store => (
-                  <li key={store.slug}><span className="font-medium text-text">{store.name}:</span> your share of each sale goes to your Stripe account when the buyer pays.</li>
+                  <li key={store.slug}><span className="font-medium text-text">{store.name}:</span> your share of each sale goes to your Stripe account when the buyer pays. If the order is refunded, it comes back out.</li>
                 ))}
                 <li><span className="font-medium text-text">Products you designed:</span> your earnings go into your Wallet when one sells.</li>
                 <li><span className="font-medium text-text">Products you submitted:</span> {VENDOR_SHARE_PERCENT}% of your price goes into your Wallet when one sells. If the order is refunded, it comes back out.</li>
