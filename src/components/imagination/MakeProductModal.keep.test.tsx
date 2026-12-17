@@ -64,3 +64,43 @@ describe('submitting a design with a mockup', () => {
     expect(api.submitDesign).toHaveBeenCalledWith(expect.objectContaining({ mockup_url: TEMP }))
   }, 10_000)
 })
+
+// Task 107955e1: a failed mockup whose refund failed too had nothing to press.
+describe('a mockup that failed', () => {
+  const failed = (refunded?: boolean) =>
+    api.getMockupStatus.mockResolvedValue({ data: { ok: true, status: 'failed', errorMessage: null, refunded } })
+  const button = () => screen.findByRole('button', { name: 'Get my 25 ITC back' })
+
+  it('and was not refunded offers the ITC back, and paying it updates the balance', async () => {
+    failed(false)
+    api.discardMockup.mockResolvedValue({ data: { ok: true, refundAmount: 25, newBalance: 100 } })
+    await renderMockup()
+
+    expect(screen.queryByText(/you were refunded/)).toBeNull()
+    fireEvent.click(await button())
+
+    await screen.findByText(/25 ITC is back in your wallet/)
+    expect(api.discardMockup).toHaveBeenCalledWith('g1')
+    expect(onBalanceUpdate).toHaveBeenLastCalledWith(100)
+    expect(screen.queryByRole('button', { name: 'Get my 25 ITC back' })).toBeNull()
+  }, 10_000)
+
+  it('keeps the button when the refund fails again', async () => {
+    failed(false)
+    api.discardMockup.mockRejectedValue(new Error('Could not refund this mockup, please try again'))
+    await renderMockup()
+    fireEvent.click(await button())
+
+    await screen.findByText(/please try again/)
+    expect(await button()).toBeTruthy()
+  }, 10_000)
+
+  // undefined: the site can go live before the API does.
+  it.each([true, undefined])('and was refunded (%s) says so, with nothing to press', async (refunded) => {
+    failed(refunded)
+    await renderMockup()
+
+    await screen.findByText(/you were refunded/)
+    expect(screen.queryByRole('button', { name: 'Get my 25 ITC back' })).toBeNull()
+  }, 10_000)
+})

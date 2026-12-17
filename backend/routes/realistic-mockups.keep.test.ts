@@ -30,6 +30,7 @@ const db = vi.hoisted(() => {
     ids: 0,
     // Runs before each call lands. Return an error to fail the call, or change rows to race it.
     intercept: null as null | ((call: Call) => unknown),
+    onStep: async () => {},
   }
   // A read hands back a copy, as PostgREST does: an aliased row would update itself.
   const clone = <T,>(value: T): T => (value === undefined ? value : JSON.parse(JSON.stringify(value)))
@@ -44,6 +45,7 @@ const db = vi.hoisted(() => {
     const keep = (test: (row: Row) => boolean) => (filters.push(test), chain)
 
     const run = async () => {
+      await state.onStep()
       const failure = await state.intercept?.({ table, op, payload })
       if (failure) return { data: null, error: failure }
       if (op === 'insert') {
@@ -88,18 +90,23 @@ const db = vi.hoisted(() => {
 })
 
 vi.mock('../lib/supabase.js', () => ({ supabase: { from: (table: string) => db.query(table) } }))
+db.state.onStep = async () => onStep?.()
 
 // The bucket: what is in it, by path. Only these three calls leave the process.
 const bucket = new Map<string, string>()
 let beforeCopy: null | (() => void) = null
+// Runs before every call to the database or the bucket, so a test can land another press anywhere.
+let onStep: null | (() => Promise<void>) = null
 const gone = (path: string) => Object.assign(new Error(`No such object: ${BUCKET}/${path}`), { code: 404 })
 vi.spyOn(File.prototype, 'copy').mockImplementation(async function (this: File, to: any) {
+  await onStep?.()
   beforeCopy?.()
   if (!bucket.has(this.name)) throw gone(this.name)
   bucket.set(to.name, bucket.get(this.name)!)
   return [to] as any
 } as any)
 vi.spyOn(File.prototype, 'delete').mockImplementation(async function (this: File) {
+  await onStep?.()
   if (!bucket.delete(this.name)) throw gone(this.name)
   return [{}] as any
 } as any)
@@ -133,6 +140,9 @@ const call = async (method: string, action: string) => {
   return { status: res.status, body: (await res.json()) as Record<string, any> }
 }
 const keep = () => call('POST', `${ID}/select`)
+const discard = () => call('POST', `${ID}/discard`)
+const wallet = () => rows('user_wallets')[0].itc_balance
+const seedWallet = (itc: number) => rows('user_wallets').push({ id: 'wallet-1', user_id: USER, itc_balance: itc })
 const rows = (table: string) => (db.state.tables[table] ??= [])
 const mockup = () => rows('mockup_generations')[0]
 const seedMockup = (overrides: Record<string, unknown> = {}) => {
@@ -160,6 +170,34 @@ const justBefore = (table: string, op: string, move: () => unknown) => {
   }
 }
 
+type Answer = Awaited<ReturnType<typeof call>>
+/** Lands `other` whole just before step n of `press`, for every step there is, on a fresh mockup each time. */
+const landAtEveryStep = async (press: () => Promise<Answer>, other: () => Promise<Answer>, check: (mine: Answer, theirs: Answer) => void) => {
+  let landings = 0
+  for (let at = 1; ; at++) {
+    db.state.tables = {}
+    bucket.clear()
+    seedWallet(75)
+    seedMockup()
+    let seen = 0
+    let theirs: Answer | null = null
+    let inside = false
+    onStep = async () => {
+      if (inside || ++seen !== at) return
+      inside = true
+      theirs = await other()
+      inside = false
+    }
+    const mine = await press()
+    onStep = null
+    if (!theirs) break
+    landings++
+    check(mine, theirs)
+  }
+  // A walk that stopped early would prove nothing.
+  expect(landings).toBeGreaterThanOrEqual(5)
+}
+
 beforeAll(async () => {
   const { SignJWT } = await jose()
   token = await new SignJWT({})
@@ -179,6 +217,7 @@ beforeEach(() => {
   db.state.tables = {}
   db.state.intercept = null
   beforeCopy = null
+  onStep = null
   bucket.clear()
   vi.spyOn(console, 'error').mockImplementation(() => {})
   vi.spyOn(console, 'log').mockImplementation(() => {})
@@ -221,14 +260,14 @@ describe('keeping a mockup', () => {
     expect(opens(second.body.downloadUrl)).toBe('the picture')
   })
 
-  it('two presses at once keep one picture and one gallery entry', async () => {
-    seedMockup()
-
-    const answers = await Promise.all([keep(), keep()])
-
-    expect(answers.map((answer) => answer.status)).toEqual([200, 200])
-    expect(rows('user_media')).toHaveLength(1)
-    expect(opens(mockup().mockup_url)).toBe('the picture')
+  it('a second press landing at any step of the first keeps one picture and one gallery entry', async () => {
+    await landAtEveryStep(keep, keep, (mine, theirs) => {
+      expect([mine.status, theirs.status]).toEqual([200, 200])
+      expect(mine.body).toEqual(theirs.body)
+      expect(rows('user_media')).toHaveLength(1)
+      expect(opens(mine.body.downloadUrl)).toBe('the picture')
+      expect(opens(mockup().mockup_url)).toBe('the picture')
+    })
   })
 
   it('a copy that fails changes nothing, and the next press keeps it', async () => {
@@ -298,6 +337,111 @@ describe('a discard that lands while the keep is copying', () => {
     expect(status).toBe(400)
     expect(mockup()).toMatchObject({ status: 'discarded', refunded: true })
     expect(rows('user_media')).toHaveLength(0)
+  })
+})
+
+// Task 107955e1: the refund and the picture are one or the other, whatever order the presses land in.
+describe('discarding a mockup', () => {
+  it('that is still rendering is refused: the job would finish and the picture would be free', async () => {
+    seedWallet(75)
+    seedMockup({ status: 'generating', gcs_path: null, mockup_url: null })
+
+    const { status, body } = await discard()
+
+    expect(status).toBe(409)
+    expect(body.error).toMatch(/still being made/)
+    expect(wallet()).toBe(75)
+    expect(mockup()).toMatchObject({ status: 'generating', refunded: false })
+
+    // The job finishes, and the customer still has the choice they paid for.
+    Object.assign(mockup(), { status: 'completed', gcs_path: TEMP, mockup_url: address(TEMP) })
+    expect((await discard()).status).toBe(200)
+    expect(wallet()).toBe(100)
+  })
+
+  it('that was kept after the discard read it pays nothing', async () => {
+    seedWallet(75)
+    seedMockup()
+    // A keep lands after the discard read the row as completed.
+    justBefore('mockup_generations', 'update', () => {
+      Object.assign(mockup(), { status: 'selected', gcs_path: KEPT, mockup_url: address(KEPT) })
+      bucket.set(KEPT, 'the picture')
+    })
+
+    const { status } = await discard()
+
+    expect(status).toBe(400)
+    expect(wallet()).toBe(75)
+    expect(opens(mockup().mockup_url)).toBe('the picture')
+  })
+
+  it.each([
+    ['a keep', 'a discard'],
+    ['a discard', 'a keep'],
+  ])('%s with %s landing at any step of it: the refund or the picture, never both, never neither', async (outer) => {
+    const [press, other] = outer === 'a keep' ? [keep, discard] : [discard, keep]
+    await landAtEveryStep(press, other, () => {
+      const refunded = wallet() === 100
+      const kept = rows('user_media').length === 1
+      expect({ refunded, kept }).toEqual({ refunded, kept: !refunded })
+      expect(mockup()).toMatchObject({ refunded, status: refunded ? 'discarded' : 'selected' })
+      if (kept) expect(opens(rows('user_media')[0].file_url)).toBe('the picture')
+    })
+  })
+})
+
+describe('a render that failed and whose refund failed too', () => {
+  const status = () => call('GET', `${ID}/status`)
+
+  it('tells the screen the ITC is still owed, and discarding it pays once', async () => {
+    seedWallet(75)
+    seedMockup({ status: 'failed', gcs_path: null, mockup_url: null })
+
+    expect((await status()).body).toMatchObject({ status: 'failed', refunded: false })
+
+    const answers = [await discard(), await discard()]
+
+    expect(answers.map((answer) => answer.status)).toEqual([200, 400])
+    expect(wallet()).toBe(100)
+    expect((await status()).body.refunded).toBe(true)
+  })
+})
+
+describe('a design that will not upload, and whose refund fails too', () => {
+  const generate = async () => {
+    const { port } = server.address() as AddressInfo
+    const res = await fetch(`http://127.0.0.1:${port}/api/realistic-mockups/generate`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      // Not a data URL the upload can read, so the upload throws after the charge.
+      body: JSON.stringify({ designImageUrl: 'data:broken', designElements: [], productTemplate: 'shirts', modelDescription: {} }),
+    })
+    return { status: res.status, body: (await res.json()) as Record<string, any> }
+  }
+
+  it('answers with the mockup, so the screen that asks after it can offer the ITC back', async () => {
+    seedWallet(100)
+    // The charge reads the wallet once; the refund is the second read.
+    let reads = 0
+    db.state.intercept = ({ table, op }) => (table === 'user_wallets' && op === 'select' && ++reads === 2 ? { message: 'connection lost' } : null)
+
+    const { status, body } = await generate()
+
+    expect(wallet()).toBe(75)
+    expect(status).toBe(200)
+    expect((await call('GET', `${body.generationId}/status`)).body).toMatchObject({ status: 'failed', refunded: false })
+    expect((await call('POST', `${body.generationId}/discard`)).status).toBe(200)
+    expect(wallet()).toBe(100)
+  })
+
+  it('still answers 500 when the refund landed', async () => {
+    seedWallet(100)
+
+    const { status, body } = await generate()
+
+    expect(status).toBe(500)
+    expect(body.error).toBe('Failed to upload design to storage')
+    expect(wallet()).toBe(100)
   })
 })
 

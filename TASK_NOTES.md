@@ -12,6 +12,9 @@ Decisions:
 - The gallery entry takes the generation's id, so the primary key allows one per mockup and a second press heals a missing one.
 - Make a Product submitted the temp address it was showing. It now sends the kept one. It is the only mounted screen that
   keeps a mockup: DesignStudioModal, home of RealisticMockupGenerator, is mounted nowhere.
+- Keep is one conditional write (completed and not refunded), not a claim first: nothing can be left half kept if the process dies.
+- The recovery button is in Make a Product, not RealisticMockupGenerator, which no page mounts. An upload failure whose refund also failed
+  answers like a started render, so the same screen gets the id and offers the same button.
 - The 3 old rows WERE charged 25 ITC each (wallet_transactions, not itc_transactions), all on one admin account. Nothing paid.
 
 ### File shortlist (approved scope — 2026-12-17 mockup keep)
@@ -23,6 +26,11 @@ Decisions:
 ### Work log (append-only)
 - 2026-12-17 (lucas-blaze): keep fix. 10 of 14 backend tests and the Make a Product test red on 1633e8da, all green after. Real route run
   against the real bucket with a throwaway picture: it opened signed-out at the row, gallery and answer addresses, then deleted.
+- 2026-12-17 (lucas-blaze): merged the ITC credit lock (82d4edc8) in, as the note on 107955e1 asks. One fixture needed earned ITC.
+- 2026-12-17 (lucas-blaze): races. A running render cannot be discarded (409). Keep against discard, and keep against keep, with the other
+  press landed whole at every step: the refund or the picture, never both, never neither. A failed render whose refund failed
+  shows "Get my 25 ITC back" in Make a Product, which is /discard. 26 deliberate breaks, 26 caught.
+  Kit: E:/memory/watchtower/assets/98da8f88/.
 
 ## Current request (2026-12-17) — uploads store the plain photo address (task 8d33af00, iahhm)
 

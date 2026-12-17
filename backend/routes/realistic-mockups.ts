@@ -159,11 +159,18 @@ router.post('/generate', requireAuth, async (req: Request, res: Response): Promi
       console.error('[realistic-mockups] GCS upload error:', uploadError)
 
       // Refund and mark as failed.
-      await refundGeneration(userId, generation.id, { description: 'Auto-refund due to generation failure' })
+      const refund = await refundGeneration(userId, generation.id, { description: 'Auto-refund due to generation failure' })
       await supabase
         .from('mockup_generations')
         .update({ status: 'failed', error_message: 'Failed to upload design' })
         .eq('id', generation.id)
+
+      // The ITC is still owed, and /discard pays it. Answer as if the render had started: the screen
+      // then asks after this mockup, reads failed and not refunded, and offers the ITC back. An error
+      // here would leave it without the id to ask with.
+      if (refund.outcome === 'failed') {
+        return res.json({ ok: true, generationId: generation.id, status: 'failed', cost: GENERATION_COST, newBalance })
+      }
 
       return res.status(500).json({ ok: false, error: 'Failed to upload design to storage' })
     }
@@ -219,6 +226,8 @@ router.get('/:generationId/status', requireAuth, async (req: Request, res: Respo
       // the customer here, inside a 200. null lets the screen's own line tell them they
       // were refunded.
       errorMessage: await scrubEngineText(req, generation.error_message, null),
+      // false on a failed render means its refund failed too: the screen offers it back through /discard.
+      refunded: generation.refunded,
       createdAt: generation.created_at
     })
 
@@ -389,6 +398,11 @@ router.post('/:generationId/discard', requireAuth, async (req: Request, res: Res
 
     if (generation.status === 'selected') {
       return res.status(400).json({ ok: false, error: 'Cannot refund selected mockup' })
+    }
+
+    // The job cannot be called back, so refunding now would hand over the finished picture for free.
+    if (generation.status === 'generating') {
+      return res.status(409).json({ ok: false, error: 'This mockup is still being made. You can discard it once it is ready.' })
     }
 
     // The claim comes first: two discards at once both pass the checks above, and only one may pay.
@@ -712,8 +726,8 @@ type GenerationRefund =
  * back and moves money. The price comes from the row, so it cannot drift from what was charged.
  *
  * IS NOT TRUE, not = false: the table is not in the migrations, so its default cannot be checked here,
- * and a NULL would never match. A refund that could not land lets go, so /discard can pay a completed
- * mockup. A failed render has no Discard button, so for that one addToWallet's log line is the record.
+ * and a NULL would never match. A refund that could not land lets go, so /discard can pay it later: a
+ * completed mockup the customer does not want, or a failed render whose own refund did not land.
  */
 async function refundGeneration(
   userId: string,
