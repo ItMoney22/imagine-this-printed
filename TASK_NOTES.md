@@ -17,9 +17,12 @@ Decisions:
 - `backend/routes/stripe.ts` (the admin refund route), `backend/lib/vendor-store-refund.ts` (new), `backend/services/order-refunds.ts`
 - `backend/services/vendor-earnings.ts`, `src/pages/VendorPayouts.tsx` (one sentence), `TASK_NOTES.md`
 - `backend/routes/stripe.store-refund.test.ts` (new), `backend/routes/vendor-payouts.test.ts`
+- `src/pages/OrderManagement.tsx` (added after the walk: the toast cut the refusal off after a few words, so the refund window shows it whole)
 
 ### Work log (append-only)
 - 2026-12-17 (dr-dill): built; 16 deliberate breaks, all caught. Stripe's real test mode has NOT been run: ITP has no test key.
+- 2026-12-17 (dr-dill): walked admin refunds (partial, full, refused) and Vendor Payouts at 390 and 1400 against a Stripe stand-in, 21 of 21; a
+  normal order's refund request is byte-identical to ec08de2a's. Real Stripe test mode waits on APPROVE 73e323cd.
 
 ## Current request (2026-12-17) — The vendor dashboard shows only the vendor's own numbers (task f4f07053, dr-dill)
 
