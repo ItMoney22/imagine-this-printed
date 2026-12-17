@@ -33,8 +33,10 @@ import { imaginationProducts } from '../services/imagination-products.js'
 import {
   reverseOrderSideEffects,
   recordRefundOnOrder,
+  recordStoreRefundRefusal,
   refundedCentsFromMetadata
 } from '../services/order-refunds.js'
+import { STORE_REFUND_PARAMS, isDefiniteRefusal, isLowBalance, vendorGivesBackCents } from '../lib/vendor-store-refund.js'
 import { sanitizeAttribution, DIRECT_ATTRIBUTION } from '../services/order-attribution.js'
 import { QR_STAND, QR_FIELD, isQrStandLineId, readQrStandFields } from '../shared/qr-stand.js'
 import { verifyResellerRef } from '../services/qr-stand-reseller.js'
@@ -2151,6 +2153,11 @@ router.patch('/orders/:orderId/status', requireAuth, requireRole(['admin', 'mana
 // refund that brings the total to the full order value reverses side effects.
 // Repeated partials that eventually reach the full total DO trigger the
 // reversal on the one that tips it over.
+//
+// VENDOR STORE ORDERS (metadata.vendor_store): the vendor was paid at the sale,
+// so a full or partial refund also takes their share back from their Stripe
+// account and ITP covers only its own (lib/vendor-store-refund.ts). Every other
+// order's refund call is unchanged.
 router.post('/orders/:orderId/refund', requireAuth, requireRole(['admin']), async (req: Request, res: Response): Promise<any> => {
   try {
     const { orderId } = req.params
@@ -2210,6 +2217,11 @@ router.post('/orders/:orderId/refund', requireAuth, requireRole(['admin']), asyn
     const validReasons = ['duplicate', 'fraudulent', 'requested_by_customer']
     const stripeReason = validReasons.includes(reason) ? reason : undefined
 
+    const store = order.metadata?.vendor_store
+    const vendorCents = store
+      ? vendorGivesBackCents(store.split, alreadyRefundedCents + amountCents) - vendorGivesBackCents(store.split, alreadyRefundedCents)
+      : 0
+
     let refund: Stripe.Refund
     try {
       refund = await stripe.refunds.create(
@@ -2219,6 +2231,7 @@ router.post('/orders/:orderId/refund', requireAuth, requireRole(['admin']), asyn
             : { charge: order.charge_id as string }),
           amount: amountCents,
           ...(stripeReason ? { reason: stripeReason as Stripe.RefundCreateParams.Reason } : {}),
+          ...(store ? STORE_REFUND_PARAMS : {}),
           metadata: {
             orderId: order.id,
             orderNumber: order.order_number || '',
@@ -2230,12 +2243,22 @@ router.post('/orders/:orderId/refund', requireAuth, requireRole(['admin']), asyn
           // Keyed on how much had already been refunded, so a double-clicked
           // button returns the SAME refund instead of issuing a second one,
           // while a deliberate follow-up partial (different prior total) is
-          // still allowed through.
-          idempotencyKey: `itp-refund:${order.id}:${alreadyRefundedCents}:${amountCents}`
+          // still allowed through. Stripe repeats a refusal for 24 hours under
+          // the same key, so a store order it refused asks again with a new one.
+          idempotencyKey: `itp-refund:${order.id}:${alreadyRefundedCents}:${amountCents}${store?.refund_refusals ? `:r${store.refund_refusals}` : ''}`
         }
       )
     } catch (stripeError: any) {
       req.log?.error({ err: stripeError, orderId }, '[refund] stripe.refunds.create failed')
+      if (store && isDefiniteRefusal(stripeError)) await recordStoreRefundRefusal(order.id, req.log)
+      if (store && isLowBalance(stripeError)) {
+        // ITP does not cover the store's share on its own: that is the admin's call.
+        return res.status(502).json({
+          error: `Nothing was refunded. The vendor (${store.name}) does not have the $${(vendorCents / 100).toFixed(2)} they owe back in their Stripe balance right now. ` +
+            'Try again after their next sale. To pay the buyer back today, refund it in the Stripe Dashboard without reversing the transfer: ITP then covers the vendor’s share too.',
+          message: stripeError?.raw?.message || stripeError?.message
+        })
+      }
       return res.status(502).json({
         error: 'Stripe refund failed',
         message: stripeError?.raw?.message || stripeError?.message || 'Unknown Stripe error'
@@ -2257,6 +2280,9 @@ router.post('/orders/:orderId/refund', requireAuth, requireRole(['admin']), asyn
     }
 
     const isFullRefund = alreadyRefundedCents + amountCents >= orderTotalCents
+    const storeNote = store
+      ? ` $${(vendorCents / 100).toFixed(2)} of it came out of the vendor’s Stripe account (${store.name}) and ITP covered $${((amountCents - vendorCents) / 100).toFixed(2)}.`
+      : ''
 
     if (!isFullRefund) {
       const { error: partialErr } = await supabase
@@ -2287,7 +2313,7 @@ router.post('/orders/:orderId/refund', requireAuth, requireRole(['admin']), asyn
         partial: true,
         refund: { id: refund.id, amount: amountCents / 100, status: refund.status },
         remainingRefundable: (remainingCents - amountCents) / 100,
-        message: `Refunded $${(amountCents / 100).toFixed(2)}. Partial refunds do not reverse store credit, inventory, or creator margins.`
+        message: `Refunded $${(amountCents / 100).toFixed(2)}. Partial refunds do not reverse store credit, inventory, or creator margins.${storeNote}`
       })
     }
 
@@ -2315,9 +2341,9 @@ router.post('/orders/:orderId/refund', requireAuth, requireRole(['admin']), asyn
       // claimed:false means the charge.refunded webhook beat us to the
       // reversal — the work is done either way.
       reversal: report ?? { alreadyProcessed: true },
-      message: report && !report.ok
+      message: (report && !report.ok
         ? 'Refund issued, but one or more side-effect reversals failed — check the admin notifications.'
-        : `Refunded $${(amountCents / 100).toFixed(2)} and reversed store credit, inventory, and creator margins.`
+        : `Refunded $${(amountCents / 100).toFixed(2)} and reversed store credit, inventory, and creator margins.`) + storeNote
     })
   } catch (error: any) {
     req.log?.error({ err: error }, '[refund] Unhandled error issuing refund')
