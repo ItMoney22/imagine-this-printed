@@ -1650,7 +1650,7 @@ export interface ChatSession {
 
 export interface AdminNotification {
   id: string;
-  type: 'new_ticket' | 'ticket_reply' | 'ticket_escalation' | 'agent_needed';
+  type: 'new_ticket' | 'ticket_reply' | 'ticket_escalation' | 'agent_needed' | 'wholesale_application';
   title: string;
   message?: string;
   ticket_id?: string;

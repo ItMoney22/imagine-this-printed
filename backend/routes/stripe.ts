@@ -661,6 +661,9 @@ router.post('/checkout-payment-intent', optionalAuth, async (req: Request, res: 
     const pricingResponse = {
       subtotal: pricing.productSubtotalCents / 100,
       discount: pricing.discountCents / 100,
+      // The part of `discount` that is the buyer's wholesale tier. The browser can't
+      // work it out, so without this its total never matched and they could not pay.
+      wholesaleDiscount: (pricing.discountCents - pricing.couponDiscountCents) / 100,
       shipping: pricing.shippingCents / 100,
       tax: pricing.taxCents / 100,
       taxRate: pricing.taxRate,

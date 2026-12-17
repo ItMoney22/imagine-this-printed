@@ -48,6 +48,11 @@ export function Footer() {
                   Toy Factory
                 </Link>
               </li>
+              <li>
+                <Link to="/wholesale" className="text-sm text-muted hover:text-secondary transition-colors">
+                  Wholesale
+                </Link>
+              </li>
             </ul>
           </div>
 

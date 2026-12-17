@@ -1,10 +1,10 @@
 import React, { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { BadgePercent, Building2, ClipboardList, Lock, Repeat } from 'lucide-react'
+import { BadgePercent, Building2, ClipboardList, LayoutDashboard, Lock, Package, Pencil, Repeat, Store, UserRound } from 'lucide-react'
 import { useAuth } from '../context/SupabaseAuthContext'
 import { useCart } from '../context/CartContext'
 import { useGuestGate } from '../components/GuestGate'
-import { apiFetch } from '../lib/api'
+import api, { apiFetch } from '../lib/api'
 import { wholesalePricingCalculator } from '../utils/wholesale-pricing'
 import type { WholesaleProduct } from '../types'
 
@@ -237,12 +237,12 @@ const WholesalePortal: React.FC = () => {
 
   const isApproved = portalStatus === 'approved'
   const tabs = [
-    { id: 'dashboard', label: 'Dashboard', icon: '📊', available: isApproved },
-    { id: 'products', label: 'Products', icon: '📦', available: isApproved },
-    { id: 'orders', label: 'Orders', icon: '📋', available: isApproved },
-    { id: 'vendors', label: 'Vendors', icon: '🏢', available: isApproved },
-    { id: 'account', label: 'Account', icon: '⚙️', available: isApproved },
-    { id: 'apply', label: 'Apply', icon: '📝', available: !isApproved }
+    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, available: isApproved },
+    { id: 'products', label: 'Products', icon: Package, available: isApproved },
+    { id: 'orders', label: 'Orders', icon: ClipboardList, available: isApproved },
+    { id: 'vendors', label: 'Vendors', icon: Store, available: isApproved },
+    { id: 'account', label: 'Account', icon: UserRound, available: isApproved },
+    { id: 'apply', label: 'Apply', icon: Pencil, available: !isApproved }
   ].filter(tab => tab.available)
 
   return (
@@ -291,18 +291,19 @@ const WholesalePortal: React.FC = () => {
 
       {/* Tabs */}
       <div className="border-b card-border mb-6">
-        <nav className="-mb-px flex space-x-8">
+        {/* On a phone all five share the row, icon over label; side by side they ran off the screen. */}
+        <nav className="-mb-px flex sm:gap-8">
           {tabs.map((tab) => (
             <button
               key={tab.id}
               onClick={() => setSelectedTab(tab.id as any)}
-              className={`py-2 px-1 border-b-2 font-medium text-sm flex items-center ${
+              className={`py-2 sm:px-1 border-b-2 font-medium text-xs sm:text-sm flex flex-col sm:flex-row items-center gap-1 sm:gap-2 ${tabs.length > 1 ? 'flex-1 sm:flex-none min-w-0' : 'px-3'} ${
                 selectedTab === tab.id
                   ? 'border-purple-500 text-purple-600'
                   : 'border-transparent text-muted hover:text-text hover:card-border'
               }`}
             >
-              <span className="mr-2">{tab.icon}</span>
+              <tab.icon className="w-5 h-5" strokeWidth={1.75} aria-hidden="true" />
               {tab.label}
             </button>
           ))}
@@ -357,7 +358,8 @@ const WholesaleDashboard: React.FC<{ account: RealWholesaleAccount; onTabChange:
     setIsReordering(true)
     setReorderError(null)
     try {
-      const result = await apiFetch('/api/wholesale/reorder', { method: 'POST' })
+      // api.post, not apiFetch: its error is the server's sentence, not "HTTP 404: {...}".
+      const { data: result } = await api.post('/api/wholesale/reorder')
       const items: Array<{ product: any; quantity: number; selectedSize?: string; selectedColor?: string }> = result.items || []
       if (items.length === 0) {
         setReorderError('No previous order items are still available to reorder.')
@@ -429,8 +431,8 @@ const WholesaleDashboard: React.FC<{ account: RealWholesaleAccount; onTabChange:
               </svg>
             </div>
             <div className="ml-4">
-              <p className="text-sm font-medium text-muted">Credit Available</p>
-              <p className="text-2xl font-semibold text-text">${(account.creditLimit - (account.totalSpent * 0.1)).toLocaleString()}</p>
+              <p className="text-sm font-medium text-muted">Credit Limit</p>
+              <p className="text-2xl font-semibold text-text">${account.creditLimit.toLocaleString()}</p>
             </div>
           </div>
         </div>

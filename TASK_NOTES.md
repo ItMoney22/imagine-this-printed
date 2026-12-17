@@ -1,5 +1,32 @@
 # TASK_NOTES
 
+## Current request (2026-12-17) — nobody could become a wholesale buyer (task 5f977c5a, dane-marsh)
+
+The Apply form saved an application and promised an answer, but no code ever approved or declined one. This adds the
+admin's list with Approve and Decline, fixes Quick Reorder's 500, and fixes the portal's tabs at 390 px.
+
+Decisions:
+- The list is its own tab in the admin, `/admin?tab=wholesale` (People > Wholesale). The application email already linked there.
+- Columns on user_profiles, read from the live schema 2026-12-17: role, wholesale_status, wholesale_tier, credit_limit
+  (numeric), payment_terms (integer days). Approve also copies company_name, business_type and tax_id, or the buyer's page
+  greets "Your Company".
+- The server has no default for tier, credit limit or terms: a missing one is a 400. The form starts at $0 credit, due at
+  checkout, and no tier.
+- Only a customer (or wholesale) account can be approved. Approving an admin, vendor or founder would take that role away.
+- Checkout still charges every order in full. Credit limit and terms are only shown, so the form says so.
+
+### File shortlist (approved scope — 2026-12-17 wholesale approve/decline)
+- `backend/routes/wholesale.ts`, `backend/routes/wholesale.account.test.ts`, `backend/routes/wholesale.admin.test.ts` (new),
+  `backend/routes/wholesale.fake-db.ts` (new, the test database both use)
+- `backend/utils/wholesale-emails.ts` + `.test.ts` (new), `backend/utils/email.ts` (two senders)
+- `src/components/AdminWholesaleApplications.tsx` + `.test.tsx` (new), `src/pages/AdminDashboard.tsx` (tab only),
+  `src/components/admin/AdminShell.tsx` + `.test.ts` (nav item), `src/components/AdminNotificationBell.tsx` and
+  `src/types/index.ts` (a wholesale alert opens the tab)
+- `src/pages/WholesalePortal.tsx` + `.test.tsx` (tabs at 390, credit tile, reorder error text)
+- `src/index.css` (.form-input / .form-select, used on 5 pages and never defined), `src/components/Footer.tsx` (link)
+
+### Work log (append-only)
+
 ## Current request (2026-12-16) — I AM may sell its partners a shirt at ITP's own price (task ac55c053, amelia-chan)
 
 David 12/15 (ITW card c2d08c17, option A): partners stay at $12 a shirt, and I AM pays ITP's 3% out of its own pocket.
