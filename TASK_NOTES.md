@@ -22,6 +22,8 @@ Decisions:
   root tsc 0, backend tsc the 6 known TS2742. All 315,952 partner orders I AM's live code can build are taken (315,856 were
   refused); 3,841,776 old-vs-new checks, and only I AM store shirts at exactly ITP's price moved. Built on 068e8dfd, because
   Fly runs 3a55851b and main does not have it yet. NOT live: Nine's Fly ship, then ITW_IAM_SHIRT_PARTNERS=on.
+- 2026-12-17 (zero-nine, SHIP 63b8bff3): LIVE on Fly in the same ship, d0746645. live-door.mjs ends ALL OK, no order placed.
+  ITW_IAM_SHIRT_PARTNERS is still off; it waits on David (APPROVE b89f7146).
 
 ## Current request (2026-12-16) — wholesale account lookup answered 500 to everyone (task 297ffeb5, dane-marsh)
 
@@ -44,6 +46,9 @@ Decisions:
 - 2026-12-16 (dane-marsh): API LIVE on Fly v16 from 3a55851b (image render-parity-3a55851b, rollback render-parity-abad5fc5),
   30 of 30 health checks 200 during the deploy. Live as three throwaway people: 500/500/500 before, not_applied / pending /
   approved after; page walked at 390 and 1400. The page change is NOT live until main ships. Full suite 278 files / 3839 pass.
+- 2026-12-17 (zero-nine, SHIP 1e42cf80): page change LIVE. main d0746645 (job ship-mxr4go3m), Vercel dpl_FB2EUKe2NUQb3K8s48sR165B3akr,
+  Fly API + worker on render-parity-d0746645 (rollback render-parity-3a55851b), 64 of 64 health checks 200. Live walk at 390
+  and 1400: a failed lookup says "We could not load your account", Try again loads it; only not_applied sees the Apply form.
 
 ## Current request (2026-11-07) — paid admin invoices stayed unpaid, missed Collected, alerted nobody (task 1af37caf, zero-earth019)
 
