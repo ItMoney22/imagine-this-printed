@@ -13,19 +13,28 @@ Decisions:
 - The server has no default for tier, credit limit or terms: a missing one is a 400. The form starts at $0 credit, due at
   checkout, and no tier.
 - Only a customer (or wholesale) account can be approved. Approving an admin, vendor or founder would take that role away.
-- Checkout still charges every order in full. Credit limit and terms are only shown, so the form says so.
+- Checkout still charges every order in full. Credit limit and terms are only shown, so the form and the email say so.
+- Scope grew by checkout (2026-12-17): the server takes the tier off and refuses any other total, and the page never knew
+  about the tier, so an approved buyer could not pay by card. Approving people without this would have locked them out.
 
 ### File shortlist (approved scope — 2026-12-17 wholesale approve/decline)
-- `backend/routes/wholesale.ts`, `backend/routes/wholesale.account.test.ts`, `backend/routes/wholesale.admin.test.ts` (new),
-  `backend/routes/wholesale.fake-db.ts` (new, the test database both use)
+- `backend/routes/wholesale.ts`, `backend/routes/wholesale.account.test.ts`
+- `backend/routes/stripe.ts` (one field in the pricing answer), `src/pages/Checkout.tsx`,
+  `src/pages/Checkout.wholesale.test.tsx` (new)
 - `backend/utils/wholesale-emails.ts` + `.test.ts` (new), `backend/utils/email.ts` (two senders)
 - `src/components/AdminWholesaleApplications.tsx` + `.test.tsx` (new), `src/pages/AdminDashboard.tsx` (tab only),
   `src/components/admin/AdminShell.tsx` + `.test.ts` (nav item), `src/components/AdminNotificationBell.tsx` and
   `src/types/index.ts` (a wholesale alert opens the tab)
 - `src/pages/WholesalePortal.tsx` + `.test.tsx` (tabs at 390, credit tile, reorder error text)
-- `src/index.css` (.form-input / .form-select, used on 5 pages and never defined), `src/components/Footer.tsx` (link)
+- `src/index.css` (.form-input / .form-select, used on 6 pages and never defined), `src/components/Footer.tsx` (link)
 
 ### Work log (append-only)
+- 2026-12-17 (dane-marsh): checkout reproduced first: a Silver buyer's $57.00 was refused for $44.50 and sent again. The
+  server now returns `wholesaleDiscount`, and the page takes it off and shows the line.
+- 2026-12-17 (dane-marsh): list, approve, decline, both emails, reorder, tabs, form boxes and footer link built.
+- 2026-12-17 (dane-marsh): walked on a local build at 390 and 1400 with four throwaway people, 87 of 87 checks, all rows
+  removed. Stripe was faked in the local process (the shared .env holds the live key) and the admin existed only there. Kit:
+  E:/memory/watchtower/assets/5f977c5a/walk.mjs. NOT live: needs main + both Fly apps.
 
 ## Current request (2026-12-16) — I AM may sell its partners a shirt at ITP's own price (task ac55c053, amelia-chan)
 

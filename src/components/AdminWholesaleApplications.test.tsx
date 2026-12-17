@@ -35,6 +35,8 @@ describe('AdminWholesaleApplications', () => {
     press('Approve and email them')
     expect(screen.getByRole('alert').textContent).toBe('Pick a tier.')
     expect(api.post).not.toHaveBeenCalled()
+    type('Tier', 'silver')
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('picking a tier never fills in the credit', async () => {

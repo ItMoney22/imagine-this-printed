@@ -90,7 +90,10 @@ export function wholesaleApprovedEmail(input: WholesaleApprovedInput): Wholesale
   }
   const hello = name ? `Hi ${name},` : 'Hi,'
   const welcome = `is approved for wholesale at Imagine This Printed.`
-  const how = `Sign in with this email address and your ${percent} comes off your cart at checkout.`
+  const how =
+    `Sign in with this email address and your ${percent} comes off your cart at checkout.` +
+    // Nothing at checkout reads the credit limit yet, so don't let them find that out with a full cart.
+    (input.creditLimit > 0 ? ' Online checkout still takes full payment when you order.' : '')
 
   const html = layout(
     'You&rsquo;re approved for wholesale',

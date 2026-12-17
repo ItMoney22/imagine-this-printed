@@ -239,7 +239,7 @@ function ApplicationCard({ app, onAnswered }: {
       )}
 
       {open === 'approve' && (
-        <form onSubmit={approve} noValidate className="mt-4 rounded-xl bg-bg p-4">
+        <form onSubmit={approve} onChange={() => setError(null)} noValidate className="mt-4 rounded-xl bg-bg p-4">
           <div className="grid gap-4 sm:grid-cols-3">
             <div>
               <label htmlFor={field('tier')} className="mb-1.5 block text-sm font-medium text-text">Tier</label>
@@ -267,7 +267,7 @@ function ApplicationCard({ app, onAnswered }: {
       )}
 
       {open === 'decline' && (
-        <form onSubmit={decline} noValidate className="mt-4 rounded-xl bg-bg p-4">
+        <form onSubmit={decline} onChange={() => setError(null)} noValidate className="mt-4 rounded-xl bg-bg p-4">
           <label htmlFor={field('reason')} className="mb-1.5 block text-sm font-medium text-text">Why not? They will read this.</label>
           <textarea
             id={field('reason')} rows={3} maxLength={1000} value={reason} onChange={e => setReason(e.target.value)}

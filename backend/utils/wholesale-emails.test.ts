@@ -8,14 +8,14 @@ describe('wholesaleApprovedEmail', () => {
     const { subject, html, text } = wholesaleApprovedEmail(approved)
     expect(subject).toBe("You're approved for wholesale: Corner Store")
     for (const body of [html, text]) {
-      for (const words of ['Hi Rosa', 'Corner Store', 'Silver', '25% off', '$250.00', '15 days', '/wholesale']) expect(body).toContain(words)
+      for (const words of ['Hi Rosa', 'Corner Store', 'Silver', '25% off', '$250.00', '15 days', 'still takes full payment', '/wholesale']) expect(body).toContain(words)
     }
     expect(text).not.toMatch(/[<>]|&\w+;/)
   })
 
   it('leaves credit out when none was given', () => {
     const { html, text } = wholesaleApprovedEmail({ ...approved, creditLimit: 0, paymentTerms: 30 })
-    for (const body of [html, text]) expect(body).not.toMatch(/credit|\$0|30 days/i)
+    for (const body of [html, text]) expect(body).not.toMatch(/credit|\$0|30 days|full payment/i)
   })
 
   it('reads well with no first name', () => {
