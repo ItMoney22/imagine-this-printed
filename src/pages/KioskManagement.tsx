@@ -1,15 +1,17 @@
 import React, { useState, useEffect } from 'react'
 import { useAuth } from '../context/SupabaseAuthContext'
-import { kioskService } from '../utils/kiosk-service'
+import { kioskService, type KioskListing } from '../utils/kiosk-service'
+import { ReadFailed } from '../components/ReportCards'
 import type { Kiosk, KioskSettings, User } from '../types'
 import KioskInterface from './KioskInterface'
 
 const KioskManagement: React.FC = () => {
   const { user } = useAuth()
-  const [kiosks, setKiosks] = useState<Kiosk[]>([])
+  const [kiosks, setKiosks] = useState<KioskListing[]>([])
+  const [loadFailed, setLoadFailed] = useState(false)
   const [selectedTab, setSelectedTab] = useState<'list' | 'create' | 'analytics'>('list')
   const [isLoading, setIsLoading] = useState(true)
-  const [selectedKiosk, setSelectedKiosk] = useState<Kiosk | null>(null)
+  const [selectedKiosk, setSelectedKiosk] = useState<KioskListing | null>(null)
   const [showCreateModal, setShowCreateModal] = useState(false)
 
   const [showSettingsModal, setShowSettingsModal] = useState(false)
@@ -53,10 +55,12 @@ const KioskManagement: React.FC = () => {
   const loadKiosks = async () => {
     try {
       setIsLoading(true)
+      setLoadFailed(false)
       const kioskData = await kioskService.getAllKiosks()
       setKiosks(kioskData)
     } catch (error) {
       console.error('Error loading kiosks:', error)
+      setLoadFailed(true)
     } finally {
       setIsLoading(false)
     }
@@ -182,6 +186,14 @@ PWA Manifest: ${JSON.stringify(pwaManifest, null, 2)}
     )
   }
 
+  if (loadFailed) {
+    return (
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        <ReadFailed message="The kiosks did not load." onRetry={loadKiosks} />
+      </div>
+    )
+  }
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
       <div className="mb-6">
@@ -251,7 +263,7 @@ PWA Manifest: ${JSON.stringify(pwaManifest, null, 2)}
                     </div>
                     <div>
                       <p className="text-muted">Commission</p>
-                      <p className="font-medium">{((kiosk.commissionRate || 0) * 100).toFixed(1)}%</p>
+                      <p className="font-medium">{kiosk.commissionRate === undefined ? 'Not set' : `${(kiosk.commissionRate * 100).toFixed(1)}%`}</p>
                     </div>
                     <div>
                       <p className="text-muted">Total Sales</p>

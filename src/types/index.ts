@@ -738,20 +738,18 @@ export interface VendorPayout {
   }
 }
 
-export interface FounderEarnings {
+/** A founder_invoices row, as GET /api/invoices sends it. founder_id is null on an admin invoice: no founder share. */
+export interface FounderInvoice {
   id: string
-  orderId: string
-  founderId: string
-  saleAmount: number
-  costOfGoods: number
-  stripeFee: number
-  grossProfit: number
-  founderPercentage: number
-  founderEarnings: number
-  status: 'pending' | 'calculated' | 'paid'
-  calculatedAt: string
-  paidAt?: string
-  notes?: string
+  founder_id: string | null
+  client_name: string | null
+  client_email: string
+  subtotal_cents: number
+  founder_earnings_cents: number
+  status: 'draft' | 'sent' | 'paid' | 'overdue' | 'void' | 'uncollectible'
+  sent_at: string | null
+  paid_at: string | null
+  created_at: string
 }
 
 export interface PlatformSettings {
@@ -936,44 +934,22 @@ export interface KioskSession {
   isActive: boolean
 }
 
-export interface KioskAnalytics {
+/** One paid kiosk order, from GET /api/kiosk/report (backend/services/kiosk-report.ts). */
+export interface KioskSale {
+  id: string
+  orderNumber: string
   kioskId: string
-  period: string
-  totalSales: number
-  totalOrders: number
-  averageOrderValue: number
-  paymentMethodBreakdown: {
-    card: { count: number; amount: number }
-    cash: { count: number; amount: number }
-    itcWallet: { count: number; amount: number }
-  }
-  hourlyBreakdown: Array<{
-    hour: number
-    sales: number
-    orders: number
-  }>
-  topProducts: Array<{
-    productId: string
-    productName: string
-    quantity: number
-    revenue: number
-  }>
-  commission: {
-    vendorEarnings: number
-    platformFees: number
-    partnerCommission: number
-  }
+  date: string
+  totalCents: number
+  paymentMethod: string
+  customerName: string | null
+  items: Array<{ productId: string | null; name: string; quantity: number; cents: number }>
+  split: { vendorCents: number; platformCents: number; partnerCents: number }
 }
 
-export interface StripeTerminalPayment {
-  id: string
-  amount: number
-  currency: string
-  status: 'pending' | 'succeeded' | 'failed' | 'canceled'
-  paymentMethodId?: string
-  terminalId?: string
-  receiptUrl?: string
-  metadata?: Record<string, any>
+export interface KioskReport {
+  kiosks: Array<Pick<Kiosk, 'id' | 'name' | 'location' | 'vendorId' | 'isActive' | 'createdAt'>>
+  sales: KioskSale[]
 }
 
 export interface SocialPost {

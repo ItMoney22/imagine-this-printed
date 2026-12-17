@@ -18,7 +18,6 @@ import {
   Package,
   DollarSign,
   Monitor,
-  BarChart3,
   Share2,
   Sparkles,
   TrendingUp,
@@ -300,14 +299,6 @@ export function Header() {
                             <CreditCard className="w-4 h-4 text-purple-500" />
                             Payouts
                           </Link>
-                          <Link
-                            to="/admin/kiosk-analytics"
-                            className="flex items-center gap-3 px-4 py-2.5 text-sm text-text hover:bg-purple-50 transition-colors"
-                            onClick={() => setShowUserMenu(false)}
-                          >
-                            <BarChart3 className="w-4 h-4 text-purple-500" />
-                            Kiosk Analytics
-                          </Link>
                         </div>
                       )}
 
@@ -381,14 +372,6 @@ export function Header() {
                               >
                                 <Monitor className="w-4 h-4 text-purple-500" />
                                 Kiosk Management
-                              </Link>
-                              <Link
-                                to="/admin/kiosk-analytics"
-                                className="flex items-center gap-3 px-4 py-2.5 text-sm text-text hover:bg-purple-50 transition-colors"
-                                onClick={() => setShowUserMenu(false)}
-                              >
-                                <BarChart3 className="w-4 h-4 text-purple-500" />
-                                Kiosk Analytics
                               </Link>
                               <Link
                                 to="/admin/social-content"

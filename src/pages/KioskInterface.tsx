@@ -212,6 +212,11 @@ const KioskInterface: React.FC<KioskInterfaceProps> = ({ previewData }) => {
         return
       }
 
+      // Nothing charges a card or an ITC Wallet here yet. Refuse before the order exists: calling it paid would record a sale
+      // nobody paid for.
+      if (paymentMethod !== 'cash') throw new Error('This kiosk can only take cash right now')
+      if (cashReceived < total) throw new Error('Insufficient cash received')
+
       // Create the real order first — server re-validates prices/vendor
       // from the authenticated session (backend/routes/kiosk.ts), not from
       // anything sent here.
@@ -223,50 +228,8 @@ const KioskInterface: React.FC<KioskInterfaceProps> = ({ previewData }) => {
         customerPhone: customerInfo.phone || undefined
       })
 
-      // Process payment based on method
-      let paymentResult: any
-
-      switch (paymentMethod) {
-        case 'card':
-          paymentResult = await kioskService.processStripeTerminalPayment(
-            total * 100, // Convert to cents
-            'terminal_123', // In real app, get from kiosk settings
-            { orderId: order.id, kioskId: kiosk.id }
-          )
-
-          if (paymentResult.status !== 'succeeded') {
-            throw new Error('Card payment failed')
-          }
-          break
-
-        case 'cash':
-          if (cashReceived < total) {
-            throw new Error('Insufficient cash received')
-          }
-
-          paymentResult = await kioskService.processCashPayment(
-            total,
-            cashReceived,
-            kiosk.id
-          )
-          break
-
-        case 'itc_wallet':
-          paymentResult = await kioskService.processITCWalletPayment(
-            total,
-            customerInfo.email || 'guest@kiosk.local',
-            kiosk.id
-          )
-          break
-
-        default:
-          throw new Error('Invalid payment method')
-      }
-
-      // Complete the order
-      const completedOrder = await kioskService.completeKioskOrder(sessionToken, order.id, {
-        paymentIntentId: paymentResult?.id
-      })
+      await kioskService.processCashPayment(total, cashReceived, kiosk.id)
+      const completedOrder = await kioskService.completeKioskOrder(sessionToken, order.id, {})
 
       setCurrentOrder(completedOrder)
       setCurrentView('receipt')

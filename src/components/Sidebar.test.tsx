@@ -18,6 +18,9 @@ vi.mock('../context/SidebarContext', () => ({
   useSidebar: () => ({ isCollapsed: false, isMobileOpen: false, toggleSidebar: vi.fn(), closeMobile: vi.fn(), siteMenuHidden }),
 }))
 
+import headerSource from './Header.tsx?raw'
+import navbarSource from './Navbar.tsx?raw'
+import sidebarSource from './Sidebar.tsx?raw'
 import { Sidebar } from './Sidebar'
 
 const draw = (path = '/admin') =>
@@ -53,5 +56,23 @@ describe('Sidebar admin section', () => {
     siteMenuHidden = false
     cleanup()
     expect(draw().container.querySelector('aside')).not.toBeNull()
+  })
+})
+
+// There is no kiosk and no kiosk sale, so the page left the menu (task 8f3d1131). Founder Earnings reads real invoices and stayed.
+describe('Sidebar, the pages that used to show made-up numbers', () => {
+  it('keeps Earnings for a founder and drops Kiosk Analytics for a vendor', () => {
+    role = 'founder'
+    draw('/')
+    expect(screen.getAllByText('Earnings')[0].closest('a')!.getAttribute('href')).toBe('/founder/earnings')
+    cleanup()
+    role = 'vendor'
+    draw('/')
+    expect(screen.getAllByText('Payouts').length).toBeGreaterThan(0)
+    expect(screen.queryByText('Kiosk Analytics')).toBeNull()
+  })
+
+  it('links to Kiosk Analytics from no menu at all', () => {
+    for (const source of [sidebarSource, headerSource, navbarSource]) expect(source).not.toContain('kiosk-analytics')
   })
 })

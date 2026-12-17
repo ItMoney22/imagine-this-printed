@@ -2,6 +2,8 @@ import { Router, Request, Response } from 'express'
 import crypto from 'crypto'
 import { supabase } from '../lib/supabase.js'
 import { requireKioskSession, hashKioskToken } from '../middleware/requireKioskSession.js'
+import { requireAuth, requireRole } from '../middleware/supabaseAuth.js'
+import { loadKioskReport } from '../services/kiosk-report.js'
 
 const router = Router()
 
@@ -375,6 +377,17 @@ router.post('/orders/:orderId/complete', requireKioskSession, async (req: Reques
   } catch (err: any) {
     console.error('[kiosk/orders/complete] Unexpected error:', err)
     res.status(500).json({ error: 'Internal server error' })
+  }
+})
+
+// GET /api/kiosk/report - the signed-in person's kiosks and what they sold. This one is for a person, not a terminal, so it
+// takes a normal sign-in. An admin runs the shop and sees every kiosk; everyone else sees their own.
+router.get('/report', requireAuth, requireRole(['admin', 'founder', 'vendor']), async (req: Request, res: Response) => {
+  try {
+    res.json(await loadKioskReport(req.user!.sub, req.user!.role === 'admin'))
+  } catch (err: any) {
+    console.error('[kiosk/report] Failed to load:', err)
+    res.status(500).json({ error: 'Your kiosk sales did not load. Try again.' })
   }
 })
 
