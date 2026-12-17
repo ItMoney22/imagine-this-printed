@@ -117,7 +117,7 @@ router.get('/account', requireAuth, async (req: Request, res: Response): Promise
 
     const { data: profile, error: profileError } = await supabase
       .from('user_profiles')
-      .select('role, company_name, business_type, tax_id, wholesale_status, wholesale_tier, credit_limit, payment_terms, first_name, last_name, email, phone')
+      .select('role, company_name, business_type, tax_id, wholesale_status, wholesale_tier, credit_limit, payment_terms, first_name, last_name, email, shipping_phone')
       .eq('id', userId)
       .single()
 
@@ -181,7 +181,7 @@ router.get('/account', requireAuth, async (req: Request, res: Response): Promise
         averageOrderValue,
         lastOrderDate,
         contactEmail: profile.email,
-        contactPhone: profile.phone || null,
+        contactPhone: profile.shipping_phone || null,
         recentOrders: (orders || []).slice(0, 3).map(o => ({
           id: o.id,
           orderNumber: o.order_number,

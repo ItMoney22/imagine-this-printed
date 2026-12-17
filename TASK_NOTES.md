@@ -38,6 +38,50 @@ Decisions:
   designer's sale inside their own store counted twice). Run read-only on the live database, both real vendors read $0.00.
 - 2026-12-17 (dr-dill): walked on a local build at 390 and 1400 as three throwaway vendors, 115 of 115
   (E:/memory/watchtower/assets/deb5fa17/walk.mjs). Full run 3,870 tests green. NOT live: the page and the API ship together.
+## Current request (2026-12-16) — I AM may sell its partners a shirt at ITP's own price (task ac55c053, amelia-chan)
+
+David 12/15 (ITW card c2d08c17, option A): partners stay at $12 a shirt, and I AM pays ITP's 3% out of its own pocket.
+The prepaid door refused that order twice: the line was under price + 3%, then the payment was under ITP's share.
+
+Decisions:
+- One vendor, named in code: `iamnetwork`, the slug its storefront key maps to in STOREFRONT_CREATOR_KEYS. Not an env
+  list: this is a price David signed for one seller.
+- "Shirt line" = kind `shirt` in a `store` order, sold at EXACTLY ITP's price for that shirt (blank, back print, plus
+  size). Between ITP's price and price + 3% is still refused, as is a cent under.
+- The payment may fall short by the 3% on those lines only, added up over the order from each line's own rounded fee.
+  ITP's share, and the total on ITP's order, do not move.
+
+### File shortlist (approved scope — 2026-12-16 I AM partner shirt)
+- `backend/shared/vendor-order-pricing.ts`, `backend/services/vendor-prepaid-orders.ts`
+- `backend/services/vendor-prepaid-orders.test.ts`, `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-16 (amelia-chan): 4 of 7 new tests red on the old code, 30/30 with the change; full suite 278 files / 3846 pass;
+  root tsc 0, backend tsc the 6 known TS2742. All 315,952 partner orders I AM's live code can build are taken (315,856 were
+  refused); 3,841,776 old-vs-new checks, and only I AM store shirts at exactly ITP's price moved. Built on 068e8dfd, because
+  Fly runs 3a55851b and main does not have it yet. NOT live: Nine's Fly ship, then ITW_IAM_SHIRT_PARTNERS=on.
+
+## Current request (2026-12-16) — wholesale account lookup answered 500 to everyone (task 297ffeb5, dane-marsh)
+
+GET /api/wholesale/account selected user_profiles.phone. The live column is shipping_phone, so Postgres refused the
+query (42703) and WholesalePortal read the failure as "not applied": an approved buyer only ever saw the Apply form.
+
+Decisions:
+- The route test's stand-in database holds the live tables' real column names (read 2026-12-16) and refuses any other.
+- The page has its own 'error' state. Only the server's own `not_applied` shows the Apply form; a failure, or an answer
+  with no account status, shows "We could not load your account" and Try again.
+- POST /reorder has the same kind of fault (order_items.variations does not exist). Out of scope here, filed on the board.
+
+### File shortlist (approved scope — 2026-12-16 wholesale account)
+- `backend/routes/wholesale.ts` (GET /account only), `backend/routes/wholesale.account.test.ts` (new)
+- `src/pages/WholesalePortal.tsx`, `src/pages/WholesalePortal.test.tsx`, `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-16 (dane-marsh): 3 route tests and 3 page tests red on the old code, 9/9 with the fix; root tsc 0, backend tsc
+  the 6 known TS2742.
+- 2026-12-16 (dane-marsh): API LIVE on Fly v16 from 3a55851b (image render-parity-3a55851b, rollback render-parity-abad5fc5),
+  30 of 30 health checks 200 during the deploy. Live as three throwaway people: 500/500/500 before, not_applied / pending /
+  approved after; page walked at 390 and 1400. The page change is NOT live until main ships. Full suite 278 files / 3839 pass.
 
 ## Current request (2026-11-07) — paid admin invoices stayed unpaid, missed Collected, alerted nobody (task 1af37caf, zero-earth019)
 

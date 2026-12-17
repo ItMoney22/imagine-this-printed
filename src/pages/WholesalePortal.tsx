@@ -162,7 +162,7 @@ interface WholesaleApplicationInfo {
   rejection_reason: string | null
 }
 
-type PortalStatus = 'loading' | 'not_applied' | 'pending' | 'rejected' | 'approved'
+type PortalStatus = 'loading' | 'error' | 'not_applied' | 'pending' | 'rejected' | 'approved'
 
 const WholesalePortal: React.FC = () => {
   const { user } = useAuth()
@@ -191,14 +191,17 @@ const WholesalePortal: React.FC = () => {
         setApplication(result.application)
         setPortalStatus(result.status)
         setSelectedTab('apply')
-      } else {
+      } else if (result.status === 'not_applied') {
         setPortalStatus('not_applied')
         setSelectedTab('apply')
+      } else {
+        throw new Error('No account status in the answer')
       }
     } catch (error) {
+      // Never 'not_applied': only the server can say that. An approved buyer was
+      // shown the Apply form whenever this call failed (task 297ffeb5).
       console.error('Error checking wholesale access:', error)
-      setPortalStatus('not_applied')
-      setSelectedTab('apply')
+      setPortalStatus('error')
     }
   }
 
@@ -213,6 +216,20 @@ const WholesalePortal: React.FC = () => {
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         <div className="flex items-center justify-center py-12">
           <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-purple-600"></div>
+        </div>
+      </div>
+    )
+  }
+
+  if (portalStatus === 'error') {
+    return (
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        <h1 className="text-3xl font-bold text-text mb-6">Wholesale Portal</h1>
+        <div role="alert" className="rounded-2xl border border-border bg-card p-6 flex flex-col sm:flex-row sm:items-center gap-4">
+          <p className="flex-1 text-text">We could not load your account. Please try again.</p>
+          <button type="button" onClick={checkWholesaleAccess} className="btn-primary w-full sm:w-auto shrink-0">
+            Try again
+          </button>
         </div>
       </div>
     )

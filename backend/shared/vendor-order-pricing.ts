@@ -23,6 +23,9 @@
 //             STOREFRONT_CREATOR_FEE_PERCENT (3) of the retail line, the same
 //             fee share a Merch Studio creator pays. Never on the stand: $17.95
 //             is already ITP's price.
+//             A store line must sell for at least ITP's price plus this fee, with one
+//             exception: the I AM Network may sell a shirt at exactly ITP's own price
+//             (SHIRT_AT_ITP_PRICE_VENDORS). The fee is still owed; I AM pays it.
 //   shipping  ITP ships, so the shipping the buyer paid is ITP's.
 //
 // Dependency-free apart from the two shared price modules, so tests import it plainly.
@@ -70,6 +73,13 @@ export function vendorPricingRules(): VendorPricingRules {
   }
 }
 
+/**
+ * Vendors that may sell a shirt at exactly ITP's own price, and pay ITP's fee on it themselves. David 2026-12-15
+ * (ITW card c2d08c17, option A): I AM's partners, its paying website clients, buy at $12, which is ITP's price, and
+ * I AM covers the 3%. By name in code, not an env list: it is a price David signed for one seller (task ac55c053).
+ */
+const SHIRT_AT_ITP_PRICE_VENDORS = new Set(['iamnetwork'])
+
 /** What ITP charges for one unit of a line, before any fee. */
 export function itpUnitCents(line: VendorLine, type: VendorOrderType, rules: VendorPricingRules): number {
   if (line.kind === 'qr-stand') return QR_STAND.priceCents
@@ -104,6 +114,11 @@ export interface VendorOrderPricing {
   shippingCents: number
   /** Everything ITP is owed: lines + fee + shipping. */
   itpShareCents: number
+  /**
+   * How far under that share the buyer's payment may fall, the vendor owing the rest: the fee on the shirts sold at
+   * ITP's own price (SHIRT_AT_ITP_PRICE_VENDORS), 0 on every other order.
+   */
+  vendorOwesCents: number
 }
 
 export class VendorPricingError extends Error {}
@@ -112,16 +127,22 @@ export function priceVendorOrder(
   lines: VendorLine[],
   type: VendorOrderType,
   shippingCents: number,
-  rules: VendorPricingRules = vendorPricingRules()
+  rules: VendorPricingRules = vendorPricingRules(),
+  /** The storefront key's vendor slug (middleware/requireStorefrontSecret.ts), never something the order says. */
+  vendor = ''
 ): VendorOrderPricing {
   if (!lines.length) throw new VendorPricingError('no lines')
+  let vendorOwesCents = 0
   const priced = lines.map((line) => {
     const q = Math.max(1, Math.floor(line.quantity))
     const unitCents = itpUnitCents(line, type, rules)
     if (type === 'store' && line.kind !== 'qr-stand') {
       const retail = Number(line.retailCents)
       if (!Number.isInteger(retail) || retail <= 0) throw new VendorPricingError('a store line needs its retail price')
-      if (retail * q < unitCents * q + itpFeeCents(line, type, rules)) {
+      const feeCents = itpFeeCents(line, type, rules)
+      if (line.kind === 'shirt' && retail === unitCents && SHIRT_AT_ITP_PRICE_VENDORS.has(vendor)) {
+        vendorOwesCents += feeCents
+      } else if (retail * q < unitCents * q + feeCents) {
         throw new VendorPricingError('retail price below ITP cost')
       }
     }
@@ -130,5 +151,5 @@ export function priceVendorOrder(
   const itemsCents = priced.reduce((s, l) => s + l.lineCents, 0)
   const feeCents = priced.reduce((s, l) => s + l.feeCents, 0)
   const ship = Math.max(0, Math.round(shippingCents) || 0)
-  return { lines: priced, itemsCents, feeCents, shippingCents: ship, itpShareCents: itemsCents + feeCents + ship }
+  return { lines: priced, itemsCents, feeCents, shippingCents: ship, itpShareCents: itemsCents + feeCents + ship, vendorOwesCents }
 }
