@@ -77,6 +77,8 @@ const Wallet: React.FC = () => {
       // Clean URL
       window.history.replaceState({}, '', '/wallet')
     }
+    // A link straight to Cash Out (the vendor payouts page)
+    if (params.get('tab') === 'cashout') setSelectedTab('cashout')
     // Handle Connect onboarding return
     if (params.get('connect') === 'success') {
       setSelectedTab('cashout')

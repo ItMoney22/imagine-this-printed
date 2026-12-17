@@ -1,5 +1,44 @@
 # TASK_NOTES
 
+## Current request (2026-12-17) — Vendor Payouts shows real money or zero, never a fixed list (task deb5fa17, dr-dill)
+
+/vendor/payouts read a fixed list: a brand new vendor saw $439.87 earned and $219.27 "available". Request Payout wrote a
+console line, waited a second and said it worked.
+
+Where a vendor's money really is (live, read-only, 12/17: 2 vendors, 0 vendor sales, vendor_payouts and payout_requests empty):
+- Their own store (vendor_storefronts): Stripe sends their share to their Stripe account at the sale. Nothing to request.
+- Creator products (user_product_royalties): credited to their Wallet; cashed out on Wallet > Cash Out (Stripe Connect,
+  itc_cashout_requests), which is what the admin Cash Out tab lists.
+- The store's referral link (orders.metadata.store_referral.cut): sent to the store's Stripe account.
+- Catalogue products (products.vendor_id): nothing pays these today, and vendor_payouts has no writer.
+
+Decisions:
+- Request Payout is gone. The button opens Wallet > Cash Out, the one lane that moves money and that admins can see. NOT
+  payout_requests: no admin screen reads that table, so a request there would sit unseen.
+- "Available for withdrawal" = getCashableItc (earned, less reversed, less already cashed out), the number the cash-out checks.
+- A catalogue sale counts at 25%, the rate the vendor dashboard already states, and reads "Not paid yet" until a
+  vendor_payouts row says paid. The old page's 7% + 3.5% matched nothing.
+- Refunded and disputed sales are listed and count for nothing. A partial refund reverses no share, so it still counts. A
+  cancelled order stays 'paid' until it is refunded: a catalogue sale on it counts for nothing (here and on the dashboard),
+  the other lanes go by the money that moved.
+- A read that fails is an error with Try again, never zeros.
+
+### File shortlist (approved scope — 2026-12-17 vendor payouts)
+- `backend/services/vendor-earnings.ts` (new), `backend/routes/vendor-analytics.ts` (+ `vendor-payouts.test.ts`, new):
+  GET /api/vendor/payouts. Same file, one word: /analytics selected order_items.total, a column that does not exist live.
+- `src/pages/VendorPayouts.tsx` (+ test, new), `src/utils/vendor-payouts.ts` (+ test, new), `src/types/index.ts`
+- `src/pages/Wallet.tsx`: /wallet?tab=cashout opens the Cash Out tab, so the button lands on it
+- `backend/services/store-reminders.ts`: one word, `export` on payoutsReady, so the page asks Stripe the way the store's own
+  reminders do instead of a fourth copy of that check
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-17 (dr-dill): scope filed after reading the three cash-out lanes and the live rows.
+- 2026-12-17 (dr-dill): server read + page built. 36 tests; 17 deliberate breaks, every one caught (one needed a new test: a
+  designer's sale inside their own store counted twice). Run read-only on the live database, both real vendors read $0.00.
+- 2026-12-17 (dr-dill): walked on a local build at 390 and 1400 as three throwaway vendors, 115 of 115
+  (E:/memory/watchtower/assets/deb5fa17/walk.mjs). Full run 3,870 tests green. NOT live: the page and the API ship together.
+
 ## Current request (2026-11-07) — paid admin invoices stayed unpaid, missed Collected, alerted nobody (task 1af37caf, zero-earth019)
 
 David 11/7: "we got a invoice paid from someone on ITP i got no indication ... its not even counted on money collected."
