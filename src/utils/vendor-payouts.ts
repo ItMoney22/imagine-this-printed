@@ -10,11 +10,9 @@ export const formatCents = (cents: number): string =>
 export const SALE_STATUS_LABEL: Record<VendorSaleStatus, string> = {
   stripe: 'Sent to your Stripe',
   wallet: 'In your Wallet',
-  paid: 'Paid',
   not_paid: 'Not paid yet',
   refunded: 'Refunded',
   disputed: 'Disputed',
-  cancelled: 'Cancelled',
 }
 
 export interface MonthEarnings {

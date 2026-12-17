@@ -6,6 +6,7 @@ import { apiFetch } from '../lib/api'
 import type { ITCTransaction, ConnectAccountStatus, CashoutCalculation, ITCCashoutRequest, ITC_CASHOUT_CONSTANTS } from '../types'
 import { type ITCPackage, ITC_PACKAGES, ITC_TO_USD_RATE } from '../utils/stripe-itc'
 import PaymentForm from '../components/PaymentForm'
+import { isVendorShare } from '../../backend/shared/vendor-share'
 
 const stripePromise = loadStripe(import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY!)
 
@@ -129,7 +130,8 @@ const Wallet: React.FC = () => {
     type: t.type,
     amount: t.amount,
     usdValue: t.metadata?.usd_value || Math.abs(t.amount) * itcToUSD,
-    reason: t.reference || t.type || 'ITC Transaction',
+    // A vendor's share names the sale. Every other row shows its reference, as before.
+    reason: (isVendorShare(t) && t.metadata.description) || t.reference || t.type || 'ITC Transaction',
     createdAt: t.created_at,
     metadata: t.metadata
   }))

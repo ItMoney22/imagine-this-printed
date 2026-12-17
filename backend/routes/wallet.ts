@@ -21,6 +21,7 @@ import {
 } from '../services/stripe-connect.js'
 import { ITC_TO_USD_RATE } from '../config/itc-pricing.js'
 import { checkCashable } from '../services/itc-earned.js'
+import { payVendorShareForOrder } from '../services/vendor-share.js'
 import { validateCouponForOrder, recordCouponUsage } from './coupons.js'
 import { sanitizeAttribution, DIRECT_ATTRIBUTION } from '../services/order-attribution.js'
 import { isStoreReferralCode } from '../services/store-referral.js'
@@ -1354,6 +1355,9 @@ router.post('/process-full-itc-payment', requireAuth, async (req: Request, res: 
     } catch (rewardsError: any) {
       console.error('[wallet/process-full-itc-payment] Rewards/referral/coupon post-processing error:', rewardsError)
     }
+
+    // Pay the vendor of anything on this order they submitted, as a card order does (services/order-payment.ts).
+    await payVendorShareForOrder(order.id, req.log)
 
     console.log('[wallet/process-full-itc-payment] ✅ Order created:', {
       orderId: order.id,

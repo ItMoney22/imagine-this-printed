@@ -93,7 +93,7 @@ describe('a vendor with no sales', () => {
     const { status, body } = await get()
     expect(status).toBe(200)
     expect(body.summary).toEqual({
-      salesCount: 0, salesCents: 0, keptCents: 0, referralCents: 0, earningsCents: 0, stripeCents: 0, walletCents: 0, paidCents: 0, notPaidCents: 0,
+      salesCount: 0, salesCents: 0, keptCents: 0, referralCents: 0, earningsCents: 0, stripeCents: 0, walletCents: 0, notPaidCents: 0,
     })
     expect(body.sales).toEqual([])
     expect(body.cashouts).toEqual([])
@@ -108,8 +108,6 @@ describe('a vendor with no sales', () => {
     tables.vendor_storefronts = [{ ...STORE, owner_user_id: 'vendor-2' }]
     tables.orders = [storeOrder('a'), order('b'), order('c')]
     tables.user_product_royalties = [{ id: 'r1', user_id: 'vendor-2', product_id: 'p1', order_id: 'b', amount_cents: 900, status: 'credited', metadata: {} }]
-    tables.products = [{ id: 'p2', name: 'Theirs', vendor_id: 'vendor-2' }]
-    tables.order_items = [{ id: 'i1', order_id: 'c', product_id: 'p2', product_name: 'Theirs', quantity: 1, subtotal: 40 }]
     tables.itc_cashout_requests = [{ id: 'x', user_id: 'vendor-2', net_amount_usd: 50, status: 'paid', created_at: '2026-12-01T00:00:00Z' }]
     const { body } = await get()
     expect(body.sales).toEqual([])
@@ -159,11 +157,9 @@ describe('a sale in her own store', () => {
     expect(body.summary.earningsCents).toBe(1203 * 4000)
   })
 
-  it('counts the sale once when the item is also her own design or her own catalogue product', async () => {
+  it('counts the sale once when the item is also her own design', async () => {
     tables.orders = [storeOrder('a')]
-    tables.products = [{ id: 'p1', name: 'Grinch Tee', vendor_id: 'vendor-1' }]
-    tables.order_items = [{ id: 'i1', order_id: 'a', product_id: 'p1', product_name: 'Grinch Tee', quantity: 2, subtotal: 50 }]
-    expect((await get()).body.sales.map((s: any) => s.id)).toEqual(['store:a'])
+    tables.products = [{ id: 'p1', name: 'Grinch Tee' }]
     // The designer's credit on it is real extra money; the sale itself is already on the store's row.
     tables.user_product_royalties = [{ id: 'r1', user_id: 'vendor-1', product_id: 'p1', order_id: 'a', amount_cents: 750, status: 'credited', metadata: { quantity: 2, sale_price_cents: 5000 } }]
     const { body } = await get()
@@ -231,58 +227,59 @@ describe('a sale of a product she designed', () => {
   })
 })
 
-describe('a sale of a catalogue product she submitted', () => {
+describe('a sale of a product she submitted', () => {
   beforeEach(() => {
-    tables.products = [{ id: 'p1', name: 'Koi Print', vendor_id: 'vendor-1' }]
+    tables.products = [{ id: 'p1', name: 'Koi Tee', vendor_id: 'vendor-1' }]
     tables.orders = [order('a')]
     tables.order_items = [
-      { id: 'i1', order_id: 'a', product_id: 'p1', product_name: 'Koi Print', quantity: 2, subtotal: '39.98' },
+      { id: 'i1', order_id: 'a', product_id: 'p1', product_name: 'Koi Tee', quantity: 1, subtotal: '25.00' },
       { id: 'i2', order_id: 'a', product_id: 'not-hers', product_name: 'Blank Tee', quantity: 1, subtotal: 12 },
     ]
+    // What services/vendor-share.ts writes when the order is paid.
+    tables.user_product_royalties = [{
+      id: 'r1', user_id: 'vendor-1', product_id: 'p1', order_id: 'a', amount_cents: 625, status: 'credited', created_at: '2026-12-02T10:00:01Z',
+      metadata: { model: 'vendor_share', percent: 25, order_number: 'ITP-a', quantity: 1, sale_price_cents: 2500 },
+    }]
+    tables.itc_transactions = [{ user_id: 'vendor-1', type: 'earned', amount: 625 }]
+    tables.user_wallets = [{ user_id: 'vendor-1', itc_balance: 1125 }]
   })
 
-  it('counts her lines only, at 25%, and says it has not been paid', async () => {
+  it('reads $6.25 of a $25.00 shirt, in her Wallet, and the same on the dashboard', async () => {
     const { body } = await get()
     expect(body.sales).toEqual([{
-      id: 'catalog:a', orderNumber: 'ITP-a', date: '2026-12-02T10:00:00Z', lane: 'catalog', items: '2 x Koi Print',
-      saleCents: 3998, keptCents: 2998, earningsCents: 1000, status: 'not_paid',
+      id: 'catalog:r1', orderNumber: 'ITP-a', date: '2026-12-02T10:00:00Z', lane: 'catalog', items: 'Koi Tee',
+      saleCents: 2500, keptCents: 1875, earningsCents: 625, status: 'wallet',
     }])
-    expect(body.summary).toMatchObject({ earningsCents: 1000, notPaidCents: 1000 })
-    expect(body.wallet.availableCents).toBe(0)
+    expect(body.summary).toMatchObject({ salesCount: 1, earningsCents: 625, walletCents: 625, notPaidCents: 0 })
+    expect(body.wallet.availableCents).toBe(625)
+    expect((await get('/analytics')).body).toEqual({ totalSales: 25, thisMonth: expect.any(Number), earned: 6.25, orderCount: 1, commissionRate: 25 })
   })
 
-  it('counts a cancelled order for nothing even while it still says paid, on both vendor pages', async () => {
-    tables.orders = [order('a', { status: 'cancelled' })]
-    const { body } = await get()
-    expect(body.sales[0]).toMatchObject({ orderNumber: 'ITP-a', earningsCents: 0, status: 'cancelled' })
-    expect(body.summary).toMatchObject({ salesCount: 0, salesCents: 0, earningsCents: 0, notPaidCents: 0 })
-    expect((await get('/analytics')).body).toMatchObject({ totalSales: 0, pendingPayout: 0, orderCount: 0 })
+  it('counts for nothing once it is refunded, on both pages', async () => {
+    tables.orders[0].payment_status = 'refunded'
+    tables.user_product_royalties[0].status = 'reversed'
+    expect((await get()).body.summary).toMatchObject({ salesCount: 0, earningsCents: 0, walletCents: 0 })
+    expect((await get()).body.sales[0]).toMatchObject({ earningsCents: 0, status: 'refunded' })
+    expect((await get('/analytics')).body).toMatchObject({ totalSales: 0, earned: 0, orderCount: 0 })
   })
 
-  it('takes the amount and the status from a vendor_payouts row once there is one', async () => {
-    tables.vendor_payouts = [{ id: 'v1', vendor_id: 'vendor-1', order_id: 'a', payout_amount: 9.5, status: 'paid' }]
-    const { body } = await get()
-    expect(body.sales[0]).toMatchObject({ earningsCents: 950, keptCents: 3048, status: 'paid' })
-    expect(body.summary).toMatchObject({ paidCents: 950, notPaidCents: 0 })
+  it('says not paid yet only while the Wallet credit has not landed, and the dashboard does not count it as earned', async () => {
+    tables.user_product_royalties[0].status = 'pending'
+    expect((await get()).body.sales[0]).toMatchObject({ earningsCents: 625, status: 'not_paid' })
+    expect((await get('/analytics')).body.earned).toBe(0)
   })
 
-  it('is not counted twice when she is paid for the same line as its designer', async () => {
-    tables.user_product_royalties = [{ id: 'r1', user_id: 'vendor-1', product_id: 'p1', order_id: 'a', amount_cents: 600, status: 'credited', metadata: { quantity: 2, sale_price_cents: 3998 } }]
-    const { body } = await get()
-    expect(body.sales.map((s: any) => s.id)).toEqual(['creator:r1'])
-    expect(body.summary).toMatchObject({ salesCents: 3998, earningsCents: 600 })
-  })
-
-  it('shows on the vendor dashboard too, whose sales card failed on a column that does not exist', async () => {
-    const { status, body } = await get('/analytics')
-    expect(status).toBe(200)
-    expect(body).toMatchObject({ totalSales: 39.98, orderCount: 1, commissionRate: 25 })
+  it('keeps what she designed out of the dashboard figure for what she submitted', async () => {
+    tables.user_product_royalties.push({ id: 'r2', user_id: 'vendor-1', product_id: 'p9', order_id: 'a', amount_cents: 300, status: 'credited', created_at: '2026-12-02T10:00:02Z', metadata: { model: 'royalty_15' } })
+    expect((await get('/analytics')).body.earned).toBe(6.25)
+    expect((await get()).body.sales.map((x: any) => x.lane).sort()).toEqual(['catalog', 'creator'])
   })
 })
 
 describe('when the database does not answer', () => {
   it.each(['vendor_storefronts', 'user_product_royalties', 'products', 'user_wallets', 'itc_transactions', 'itc_cashout_requests', 'payout_requests', 'stripe_connect_accounts'])(
     'says so instead of showing zeros (%s)', async (table) => {
+      tables.user_product_royalties = [{ id: 'r1', user_id: 'vendor-1', product_id: 'p1', order_id: 'a', amount_cents: 625, status: 'credited', metadata: {} }]
       broken = table
       const { status, body } = await get()
       expect(status).toBe(500)

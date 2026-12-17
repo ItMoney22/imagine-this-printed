@@ -3,7 +3,8 @@ import { supabase } from '../lib/supabase.js'
 import { requireAuth } from '../middleware/supabaseAuth.js'
 import { requireVendorOrAdmin } from '../middleware/requireVendorOrAdmin.js'
 import { ITC_TO_USD_RATE } from '../config/itc-pricing.js'
-import { loadVendorEarnings, VENDOR_CATALOG_SHARE_PERCENT } from '../services/vendor-earnings.js'
+import { loadVendorEarnings } from '../services/vendor-earnings.js'
+import { isVendorShare, VENDOR_SHARE_PERCENT } from '../shared/vendor-share.js'
 import { payoutsReady } from '../services/store-reminders.js'
 import { MINIMUM_CASHOUT_ITC } from '../services/stripe-connect.js'
 
@@ -26,9 +27,9 @@ router.get('/analytics', requireAuth, requireVendorOrAdmin, async (req: Request,
     if (pErr) return res.status(500).json({ error: pErr.message })
 
     const productIds = (products || []).map((p: any) => p.id)
-    const commissionRate = VENDOR_CATALOG_SHARE_PERCENT
+    const commissionRate = VENDOR_SHARE_PERCENT
     if (productIds.length === 0) {
-      return res.json({ totalSales: 0, thisMonth: 0, pendingPayout: 0, orderCount: 0, commissionRate })
+      return res.json({ totalSales: 0, thisMonth: 0, earned: 0, orderCount: 0, commissionRate })
     }
 
     const { data: items, error: iErr } = await supabase
@@ -65,12 +66,19 @@ router.get('/analytics', requireAuth, requireVendorOrAdmin, async (req: Request,
       countedOrders.add(it.order_id)
     }
 
+    // What was really paid into their Wallet for these products (services/vendor-share.ts), not a percent of the sales.
+    const { data: shares, error: sErr } = await supabase
+      .from('user_product_royalties')
+      .select('amount_cents, metadata')
+      .eq('user_id', vendorId)
+      .eq('status', 'credited')
+    if (sErr) return res.status(500).json({ error: sErr.message })
+    const earnedCents = (shares || []).filter(isVendorShare).reduce((sum: number, r: any) => sum + (Number(r.amount_cents) || 0), 0)
+
     return res.json({
       totalSales: Math.round(totalSales * 100) / 100,
       thisMonth: Math.round(thisMonth * 100) / 100,
-      // Estimated earnings owed at the vendor commission rate. A true payout
-      // ledger (minus already-paid Stripe Connect transfers) is a follow-up.
-      pendingPayout: Math.round(totalSales * commissionRate) / 100,
+      earned: earnedCents / 100,
       orderCount: countedOrders.size,
       commissionRate,
     })

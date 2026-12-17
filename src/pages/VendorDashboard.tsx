@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react'
+import { Link } from 'react-router-dom'
 import { useAuth } from '../context/SupabaseAuthContext'
 import { supabase } from '../lib/supabase'
 import { API_BASE } from '../lib/api'
@@ -6,6 +7,7 @@ import type { VendorProduct, Product } from '../types'
 import { CreatorAnalytics } from '../components/CreatorAnalytics'
 import { useToast } from '../hooks/useToast'
 import { STOREFRONT_CATEGORIES } from '../lib/product-kind'
+import { VENDOR_SHARE_PERCENT } from '../../backend/shared/vendor-share'
 
 const VendorDashboard: React.FC = () => {
   const { user } = useAuth()
@@ -51,8 +53,7 @@ const VendorDashboard: React.FC = () => {
   const [analytics, setAnalytics] = useState({
     totalSales: 0,
     thisMonth: 0,
-    pendingPayout: 0,
-    commissionRate: 25 // 25% vendor commission on sales
+    earned: 0
   })
 
   // Real numbers from paid orders containing this vendor's products —
@@ -72,8 +73,7 @@ const VendorDashboard: React.FC = () => {
         setAnalytics({
           totalSales: data.totalSales ?? 0,
           thisMonth: data.thisMonth ?? 0,
-          pendingPayout: data.pendingPayout ?? 0,
-          commissionRate: data.commissionRate ?? 25,
+          earned: data.earned ?? 0,
         })
       } catch (error) {
         console.error('Error loading vendor analytics:', error)
@@ -106,7 +106,7 @@ const VendorDashboard: React.FC = () => {
         // keeps it equal to status='active' AND is_active). status alone said
         // "approved" for a row an admin had deactivated.
         approved: p.approved === true,
-        commissionRate: 25,
+        commissionRate: VENDOR_SHARE_PERCENT,
         createdAt: p.created_at,
         productType: p.product_type || 'physical',
         fileUrl: p.file_url
@@ -482,7 +482,7 @@ const VendorDashboard: React.FC = () => {
               </svg>
             </div>
             <div className="ml-4">
-              <p className="text-sm font-medium text-muted">Total Earnings</p>
+              <p className="text-sm font-medium text-muted">Total Sales</p>
               <p className="text-2xl font-semibold text-text">${analytics.totalSales.toFixed(2)}</p>
             </div>
           </div>
@@ -510,8 +510,8 @@ const VendorDashboard: React.FC = () => {
               </svg>
             </div>
             <div className="ml-4">
-              <p className="text-sm font-medium text-muted">Pending Payout</p>
-              <p className="text-2xl font-semibold text-text">${analytics.pendingPayout.toFixed(2)}</p>
+              <p className="text-sm font-medium text-muted">You Earned</p>
+              <p className="text-2xl font-semibold text-text">${analytics.earned.toFixed(2)}</p>
             </div>
           </div>
         </div>
@@ -524,8 +524,8 @@ const VendorDashboard: React.FC = () => {
               </svg>
             </div>
             <div className="ml-4">
-              <p className="text-sm font-medium text-muted">Commission Rate</p>
-              <p className="text-2xl font-semibold text-text">{analytics.commissionRate}%</p>
+              <p className="text-sm font-medium text-muted">You Earn Per Sale</p>
+              <p className="text-2xl font-semibold text-text">{VENDOR_SHARE_PERCENT}%</p>
             </div>
           </div>
         </div>
@@ -609,7 +609,7 @@ const VendorDashboard: React.FC = () => {
 
                     <div className="flex items-center justify-between text-xs text-muted mb-3">
                       <span>Type: {product.productType || 'physical'}</span>
-                      <span>Comm: {product.commissionRate}%</span>
+                      <span>You earn: {product.commissionRate}%</span>
                     </div>
 
                     <div className="flex space-x-2">
@@ -681,7 +681,8 @@ const VendorDashboard: React.FC = () => {
       {/* Submit Product Tab */}
       {selectedTab === 'submit' && (
         <div className="bg-card rounded-lg shadow p-6">
-          <h3 className="text-lg font-medium text-text mb-6">Submit New Product</h3>
+          <h3 className="text-lg font-medium text-text mb-2">Submit New Product</h3>
+          <p className="text-muted mb-6">You earn {VENDOR_SHARE_PERCENT}% of your price each time one sells. It goes into your Wallet.</p>
 
           <form onSubmit={handleSubmitProduct} className="space-y-6">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -912,53 +913,12 @@ const VendorDashboard: React.FC = () => {
       {/* Payouts Tab */}
       {selectedTab === 'payouts' && (
         <div className="bg-card rounded-lg shadow p-6">
-          <h3 className="text-lg font-medium text-text mb-6">Payout Management</h3>
-
-          <div className="mb-6 p-4 bg-yellow-50 border border-yellow-200 rounded-md">
-            <div className="flex">
-              <svg className="w-5 h-5 text-yellow-600 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L4.082 15.5c-.77.833.192 2.5 1.732 2.5z" />
-              </svg>
-              <div>
-                <h4 className="text-sm font-medium text-yellow-900">Stripe Account Required</h4>
-                <p className="text-sm text-yellow-700">Connect your Stripe account to receive automatic payouts.</p>
-              </div>
-            </div>
-          </div>
-
-          <div className="space-y-4">
-            <div className="border card-border rounded-lg p-4">
-              <div className="flex justify-between items-center mb-2">
-                <h4 className="font-semibold text-text">Pending Payout</h4>
-                <span className="text-2xl font-bold text-green-600">${analytics.pendingPayout.toFixed(2)}</span>
-              </div>
-              <p className="text-sm text-muted mb-4">Available for payout on next billing cycle</p>
-              <button className="bg-purple-600 hover:bg-purple-700 text-white px-4 py-2 rounded shadow-md transition-colors">
-                Request Payout
-              </button>
-            </div>
-
-            <div className="border card-border rounded-lg p-4">
-              <h4 className="font-semibold text-text mb-4">Payout History</h4>
-              <div className="space-y-3">
-                {[
-                  { date: '2025-01-01', amount: 145.67, status: 'Completed' },
-                  { date: '2024-12-01', amount: 234.12, status: 'Completed' },
-                  { date: '2024-11-01', amount: 178.93, status: 'Completed' }
-                ].map((payout, index) => (
-                  <div key={index} className="flex justify-between items-center p-3 bg-bg/30 rounded border card-border">
-                    <div>
-                      <p className="font-medium text-text">${payout.amount.toFixed(2)}</p>
-                      <p className="text-sm text-muted">{payout.date}</p>
-                    </div>
-                    <span className="px-2 py-1 text-xs font-semibold rounded-full bg-green-100 text-green-800">
-                      {payout.status}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
+          <h3 className="text-lg font-medium text-text mb-2">Payouts</h3>
+          <p className="text-muted mb-6 max-w-prose">
+            When a product you submitted sells, {VENDOR_SHARE_PERCENT}% of your price goes into your Wallet. If the order is refunded, it comes back out.
+            Every sale and what you earned from it is on your payouts page.
+          </p>
+          <Link to="/vendor/payouts" className="btn-primary">See my payouts</Link>
         </div>
       )}
 

@@ -1196,11 +1196,13 @@ router.post('/manage/:slug/offer', requireAuth, requireStoreManager, async (req:
   }
   const { data: p } = await supabase
     .from('products')
-    .select('id, name, description, price, images, sizes, colors, status, is_active, is_user_generated')
+    .select('id, name, description, price, images, sizes, colors, status, is_active, is_user_generated, vendor_id')
     .eq('id', productId)
     .maybeSingle()
   if (!p || p.status !== 'active' || p.is_active === false) return res.status(400).json({ error: 'Product is not live on ITP' })
   if (p.is_user_generated) return res.status(400).json({ error: "A creator's product can't be resold" })
+  // A store order pays the store, so the vendor who submitted it would get nothing (services/vendor-share.ts).
+  if (p.vendor_id && p.vendor_id !== store.owner_user_id) return res.status(400).json({ error: "Another vendor's product can't be resold" })
   const retail = Math.round(Number(p.price) * 100)
   const { data, error } = await supabase
     .from('vendor_store_items')

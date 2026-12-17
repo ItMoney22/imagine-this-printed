@@ -9,6 +9,7 @@ import { buildProductGallery } from '../lib/product-gallery'
 import { productKindOf } from '../lib/product-kind'
 import { STUDIO_SIZE_KEYS } from '../../backend/shared/metal-art'
 import { BUNDLE_DEAL } from '../../backend/shared/promos'
+import { VENDOR_SHARE_PERCENT } from '../../backend/shared/vendor-share'
 import type { User, VendorProduct, ThreeDModel, SystemMetrics, AuditLog, Product, TshirtPrintLocation } from '../types'
 import { LEGACY_TABS } from '../components/admin/AdminShell'
 import { ArrowRight, ShoppingCart, Package } from 'lucide-react'
@@ -1978,7 +1979,7 @@ const AdminDashboard: React.FC = () => {
         // products.approved is DB-derived (status='active' AND is_active) and
         // pinned by sync_products_approved() — never infer it from status alone.
         approved: p.approved === true,
-        commissionRate: 25,
+        commissionRate: VENDOR_SHARE_PERCENT,
         createdAt: p.created_at,
         productType: p.product_type || 'physical',
         digitalPrice: Number(p.digital_price) || 0,

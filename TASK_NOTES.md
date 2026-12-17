@@ -1,5 +1,38 @@
 # TASK_NOTES
 
+## Current request (2026-12-17) — A product a vendor submitted pays them, and one rate says so (task 0368f0db, dr-dill)
+
+Nothing paid a vendor for a product they submitted (products.vendor_id). The dashboard said 25%, the old payouts page took
+10.5% off, and the new one read "Not paid yet" for good.
+
+Decisions:
+- The rate is 25% of the vendor's listed price (option A on the card, picked by the agent; David can change it).
+  `backend/shared/vendor-share.ts` is the only place it is written: a $25.00 shirt pays $6.25.
+- Paid the way a designer already is: a user_product_royalties row (unique per order and product) plus a Wallet credit of
+  type 'earned', so it can be cashed out, and the refund path that reverses designers reverses this too.
+- Priced from the product row and capped at what the order really charged, never from order_items.unit_price: that column is
+  the browser's own copy of the price.
+- Not paid: an order in a vendor's own store (Stripe already split it), a product that is also somebody's design (the
+  designer lane owns it), an unpaid order. A store can no longer list a product another vendor submitted: it would sell there
+  and pay that vendor nothing.
+- Anything that goes wrong leaves the order paid and puts a "Vendor share needs a look" row in admin notifications.
+- A partial refund takes nothing back and a cancelled order keeps the share until it is refunded, the same as designers.
+
+### File shortlist (approved scope — 2026-12-17 vendor share)
+- new `backend/shared/vendor-share.ts`, `backend/services/vendor-share.ts` (+ test), `src/pages/VendorDashboard.test.tsx`
+- `backend/services/order-payment.ts` (card orders), `backend/routes/wallet.ts` (all-ITC orders): one call each (+ test)
+- `backend/services/vendor-earnings.ts`, `backend/routes/vendor-analytics.ts` (+ test): read the credits, not a guess
+- `backend/routes/vendor-store.ts` (+ test): the offer guard
+- `backend/routes/user-products.ts`, `backend/routes/admin/user-product-approvals.ts`: a vendor share is not a design earning
+- `src/pages/VendorDashboard.tsx`, `src/pages/VendorPayouts.tsx` (+ test), `src/pages/Wallet.tsx`, `src/pages/AdminDashboard.tsx`,
+  `src/utils/vendor-payouts.ts`, `src/types/index.ts`, `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-17 (dr-dill): built. Full run 283 files / 3,909 tests green, 17 deliberate breaks all caught (one needed a new test).
+- 2026-12-17 (dr-dill): walked on a local build with the database in memory, 90 of 90
+  (E:/memory/watchtower/assets/0368f0db/walk.mjs): real checkout, signed Stripe webhook, Wallet 500 -> 1,125 ITC; refund back
+  to 500; each sent twice and counted once. 390 and 1400. NOT live: page and API ship together.
+
 ## Current request (2026-12-17) — Vendor Payouts shows real money or zero, never a fixed list (task deb5fa17, dr-dill)
 
 /vendor/payouts read a fixed list: a brand new vendor saw $439.87 earned and $219.27 "available". Request Payout wrote a

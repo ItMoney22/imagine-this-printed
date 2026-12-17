@@ -6,6 +6,7 @@ import { useToast } from '../hooks/useToast'
 import { vendorStoreApi } from '../lib/vendor-store'
 import { SALE_STATUS_LABEL, chartTop, earningsByMonth, formatCents, loadVendorPayouts } from '../utils/vendor-payouts'
 import type { VendorPayoutsData, VendorSale, VendorSaleStatus } from '../types'
+import { VENDOR_SHARE_PERCENT } from '../../backend/shared/vendor-share'
 
 // Every number here comes from GET /api/vendor/payouts (backend/services/vendor-earnings.ts), the vendor's own rows.
 // It was a fixed list until 2026-12-17, so a read that fails shows an error, never a number.
@@ -20,11 +21,9 @@ const TABS = [
 const STATUS_STYLE: Record<VendorSaleStatus, string> = {
   stripe: 'bg-green-100 text-green-800',
   wallet: 'bg-green-100 text-green-800',
-  paid: 'bg-green-100 text-green-800',
   not_paid: 'bg-yellow-100 text-yellow-800',
   refunded: 'bg-gray-100 text-gray-700',
   disputed: 'bg-gray-100 text-gray-700',
-  cancelled: 'bg-gray-100 text-gray-700',
 }
 
 const SMALL_BUTTON = 'inline-flex min-h-11 shrink-0 items-center rounded-md border border-border px-4 text-sm font-medium text-text hover:border-primary hover:text-primary disabled:opacity-50'
@@ -284,10 +283,9 @@ const VendorPayouts: React.FC = () => {
                 {stores.map(store => (
                   <li key={store.slug}><span className="font-medium text-text">{store.name}:</span> your share of each sale goes to your Stripe account when the buyer pays.</li>
                 ))}
-                <li><span className="font-medium text-text">Products you designed:</span> your earnings go into your Wallet when one sells. Cash out from {minimum}.</li>
-                {sales.some(sale => sale.lane === 'catalog') && (
-                  <li><span className="font-medium text-text">Products you submitted:</span> each sale is listed under Payouts as Not paid yet until we pay you.</li>
-                )}
+                <li><span className="font-medium text-text">Products you designed:</span> your earnings go into your Wallet when one sells.</li>
+                <li><span className="font-medium text-text">Products you submitted:</span> {VENDOR_SHARE_PERCENT}% of your price goes into your Wallet when one sells. If the order is refunded, it comes back out.</li>
+                <li>Cash out from your Wallet once you have {minimum} in earnings.</li>
               </ul>
             </Card>
           </div>

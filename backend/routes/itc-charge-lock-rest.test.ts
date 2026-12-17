@@ -740,6 +740,30 @@ describe('itc-to-credit: both balances move in one statement', () => {
   })
 })
 
+describe('process-full-itc-payment: a vendor’s submitted product', () => {
+  const SHIRT = '11111111-1111-4111-8111-111111111111'
+  const buy = () =>
+    post('/api/wallet/process-full-itc-payment', {
+      items: [{ id: 'line-1', product: { id: SHIRT, name: 'Koi Tee', price: 25, images: [] }, quantity: 1 }],
+      itcAmount: 2500,
+      usdEquivalent: '25.00',
+      shipping: { email: 'buyer@example.com' },
+    })
+  const vendorBalance = () => rows('user_wallets').find((row) => row.user_id === 'vendor-1')!.itc_balance
+
+  it.each([
+    ['puts 25% of its price in the vendor’s Wallet', 2500, 200, 625],
+    ['pays the vendor nothing when the buyer could not pay', 2499, 400, 0],
+  ])('%s', async (_what, start, status, paid) => {
+    seed(start)
+    rows('user_wallets').push({ user_id: 'vendor-1', itc_balance: 0 })
+    db.state.tables.products = [{ id: SHIRT, name: 'Koi Tee', price: 25, vendor_id: 'vendor-1' }]
+
+    expect((await buy()).status).toBe(status)
+    expect(vendorBalance()).toBe(paid)
+  })
+})
+
 describe('process-full-itc-payment: a refusal leaves no paid order behind', () => {
   const pay = () =>
     post('/api/wallet/process-full-itc-payment', {

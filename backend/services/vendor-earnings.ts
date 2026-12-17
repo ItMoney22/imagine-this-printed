@@ -8,29 +8,24 @@
 //             sale (routes/vendor-store.ts), so there is nothing to withdraw.
 //   referral  a sale through the store's link (services/store-referral.ts). Also sent to their Stripe account.
 //   creator   a product they designed (services/creator-margins.ts). Credited to their Wallet, cashed out there.
-//   catalog   a product they submitted (products.vendor_id). Nothing on the site pays these yet. vendor_payouts is
-//             the table for it and has no writer, so the sale reads "not paid" until a row there says otherwise.
+//   catalog   a product they submitted (services/vendor-share.ts). The same: 25% of their price, into their Wallet.
 // ---------------------------------------------------------------------------
 import { supabase } from '../lib/supabase.js'
 import { ITC_TO_USD_RATE } from '../config/itc-pricing.js'
+import { isVendorShare } from '../shared/vendor-share.js'
 import { getCashableItc } from './itc-earned.js'
 import type { StoreReferralCut } from './store-referral.js'
 
 /** Sales that earn nothing. */
-const NOT_COUNTED: SaleStatus[] = ['refunded', 'disputed', 'cancelled']
-
-/** A vendor's share of a catalogue product, the rate the vendor dashboard states. */
-export const VENDOR_CATALOG_SHARE_PERCENT = 25
+const NOT_COUNTED: SaleStatus[] = ['refunded', 'disputed']
 
 export type SaleLane = 'store' | 'referral' | 'creator' | 'catalog'
 export type SaleStatus =
   | 'stripe'    // sent to their Stripe account
   | 'wallet'    // credited to their Wallet
-  | 'paid'      // a vendor_payouts row says paid
   | 'not_paid'  // owed, not paid yet
   | 'refunded'
   | 'disputed'
-  | 'cancelled'
 
 export interface VendorSale {
   id: string
@@ -123,7 +118,8 @@ async function referralCuts(stores: any[]): Promise<Row[]> {
   return rows
 }
 
-async function creatorSales(userId: string, ownStoreOrders: Set<string>): Promise<{ rows: Row[]; paidLines: Set<string> }> {
+/** Products they designed and products they submitted: both are paid into the Wallet and recorded in one table. */
+async function walletSales(userId: string, ownStoreOrders: Set<string>): Promise<Row[]> {
   const royalties = await readAll(() =>
     supabase.from('user_product_royalties').select('id, product_id, order_id, amount_cents, status, created_at, metadata').eq('user_id', userId).order('id'))
   const [orders, products] = await Promise.all([
@@ -132,44 +128,19 @@ async function creatorSales(userId: string, ownStoreOrders: Set<string>): Promis
   ])
   const orderById = new Map(orders.map(o => [o.id, o]))
   const nameById = new Map(products.map(p => [p.id, p.name]))
-  const rows = royalties.map((r): Row => {
+  return royalties.map((r): Row => {
+    const lane = isVendorShare(r) ? 'catalog' : 'creator'
     const order = orderById.get(r.order_id)
     const reversed = r.status === 'reversed' || r.metadata?.reversal_status === 'reversed'
     const share = Number(r.amount_cents) || 0
     // Sold in their own store as well: the store's row already carries the sale, this is the extra they earned on it.
     const saleCents = ownStoreOrders.has(r.order_id) ? null : Number(r.metadata?.sale_price_cents) || share
-    const lines = [{ name: nameById.get(r.product_id) || 'Your design', quantity: Number(r.metadata?.quantity) || 1, saleCents: saleCents ?? 0 }]
+    const lines = [{ name: nameById.get(r.product_id) || (lane === 'catalog' ? 'Your product' : 'Your design'), quantity: Number(r.metadata?.quantity) || 1, saleCents: saleCents ?? 0 }]
     return {
-      id: `creator:${r.id}`, orderId: r.order_id || r.id, orderNumber: order?.order_number || r.metadata?.order_number || '', date: order ? saleDate(order) : r.created_at,
-      lane: 'creator', items: describeLines(lines), lines: saleCents === null ? [] : lines,
+      id: `${lane}:${r.id}`, orderId: r.order_id || r.id, orderNumber: order?.order_number || r.metadata?.order_number || '', date: order ? saleDate(order) : r.created_at,
+      lane, items: describeLines(lines), lines: saleCents === null ? [] : lines,
       saleCents, keptCents: saleCents === null ? null : saleCents - share,
       ...(reversed ? { status: 'refunded' as const, earningsCents: 0 } : settle(order, r.status === 'credited' ? 'wallet' : 'not_paid', share)),
-    }
-  })
-  return { rows, paidLines: new Set(royalties.map(r => `${r.order_id}:${r.product_id}`)) }
-}
-
-async function catalogSales(userId: string, ownStoreOrders: Set<string>, paidLines: Set<string>): Promise<Row[]> {
-  const products = await readAll(() => supabase.from('products').select('id').eq('vendor_id', userId).order('id'))
-  const items = (await readByIds(products.map(p => p.id), ids =>
-    supabase.from('order_items').select('id, order_id, product_id, product_name, quantity, subtotal').in('product_id', ids).order('id')))
-    .filter(i => !ownStoreOrders.has(i.order_id) && !paidLines.has(`${i.order_id}:${i.product_id}`))
-  if (!items.length) return []
-  const [orders, payouts] = await Promise.all([
-    readByIds(unique(items.map(i => i.order_id)), ids => supabase.from('orders').select(ORDER_COLUMNS).in('id', ids).in('payment_status', EVER_PAID).order('id')),
-    readAll(() => supabase.from('vendor_payouts').select('id, order_id, payout_amount, status').eq('vendor_id', userId).order('id')),
-  ])
-  return orders.map((o): Row => {
-    const lines = items.filter(i => i.order_id === o.id).map(i => ({ name: i.product_name, quantity: Number(i.quantity) || 1, saleCents: cents(i.subtotal) }))
-    const saleCents = lines.reduce((sum, l) => sum + l.saleCents, 0)
-    const paid = payouts.filter(p => p.order_id === o.id)
-    const share = paid.length ? paid.reduce((sum, p) => sum + cents(p.payout_amount), 0) : Math.round((saleCents * VENDOR_CATALOG_SHARE_PERCENT) / 100)
-    // Cancelling an order leaves it 'paid' until it is refunded. The other lanes go by the money that moved; here nothing has, so nothing is owed.
-    const cancelled = o.status === 'cancelled' && !paid.length
-    return {
-      id: `catalog:${o.id}`, orderId: o.id, orderNumber: o.order_number, date: saleDate(o), lane: 'catalog', items: describeLines(lines), lines,
-      saleCents, keptCents: saleCents - share,
-      ...(cancelled ? { status: 'cancelled' as const, earningsCents: 0 } : settle(o, paid.length && paid.every(p => p.status === 'paid') ? 'paid' : 'not_paid', share)),
     }
   })
 }
@@ -192,7 +163,6 @@ function summarize(rows: Row[]) {
       earningsCents: sum(counted, r => r.earningsCents),
       stripeCents: earned('stripe'),
       walletCents: earned('wallet'),
-      paidCents: earned('paid'),
       notPaidCents: earned('not_paid'),
     },
     topProducts: [...byName.values()].sort((a, b) => b.salesCents - a.salesCents).slice(0, 5),
@@ -205,15 +175,15 @@ export async function loadVendorEarnings(userId: string) {
     supabase.from('vendor_storefronts').select('id, slug, name, status, fee_percent, stripe_account_id').eq('owner_user_id', userId).order('id'))
   const own = await storeSales(stores)
   const ownOrders = new Set(own.map(r => r.orderId))
-  const [referral, creator, wallet, connect, cashouts, requests] = await Promise.all([
+  const [referral, inWallet, wallet, connect, cashouts, requests] = await Promise.all([
     referralCuts(stores),
-    creatorSales(userId, ownOrders),
+    walletSales(userId, ownOrders),
     readOne(supabase.from('user_wallets').select('itc_balance').eq('user_id', userId)),
     readOne(supabase.from('stripe_connect_accounts').select('payouts_enabled').eq('user_id', userId)),
     readAll(() => supabase.from('itc_cashout_requests').select('id, net_amount_usd, status, created_at').eq('user_id', userId).order('id')),
     readAll(() => supabase.from('payout_requests').select('id, amount_usd, status, created_at').eq('user_id', userId).order('id')),
   ])
-  const rows = [...own, ...referral, ...creator.rows, ...(await catalogSales(userId, ownOrders, creator.paidLines))]
+  const rows = [...own, ...referral, ...inWallet]
   // The number the cash-out itself checks: earned, less what was reversed, less what was already cashed out.
   const cashable = await getCashableItc(userId, Number(wallet?.itc_balance) || 0)
 

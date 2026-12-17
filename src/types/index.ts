@@ -719,7 +719,7 @@ export interface Conversation {
 }
 
 /** Where a vendor's money from one sale is (backend/services/vendor-earnings.ts). */
-export type VendorSaleStatus = 'stripe' | 'wallet' | 'paid' | 'not_paid' | 'refunded' | 'disputed' | 'cancelled'
+export type VendorSaleStatus = 'stripe' | 'wallet' | 'not_paid' | 'refunded' | 'disputed'
 
 export interface VendorSale {
   id: string
@@ -744,7 +744,6 @@ export interface VendorPayoutsData {
     earningsCents: number
     stripeCents: number
     walletCents: number
-    paidCents: number
     notPaidCents: number
   }
   wallet: { availableCents: number; minimumCents: number; cashoutReady: boolean }

@@ -17,7 +17,7 @@ vi.mock('../hooks/useToast', () => ({ useToast: () => ({ error: vi.fn() }) }))
 vi.mock('../lib/api', () => ({ apiFetch, API_BASE: '' }))
 
 const empty: VendorPayoutsData = {
-  summary: { salesCount: 0, salesCents: 0, keptCents: 0, referralCents: 0, earningsCents: 0, stripeCents: 0, walletCents: 0, paidCents: 0, notPaidCents: 0 },
+  summary: { salesCount: 0, salesCents: 0, keptCents: 0, referralCents: 0, earningsCents: 0, stripeCents: 0, walletCents: 0, notPaidCents: 0 },
   wallet: { availableCents: 0, minimumCents: 5000, cashoutReady: false },
   stores: [], sales: [], topProducts: [], cashouts: [],
 }
@@ -66,6 +66,13 @@ describe('a vendor with no sales', () => {
     expect(amounts()).toEqual([])
   })
 
+  it('is told what each kind of product pays, and that nothing waits on us', async () => {
+    const { container } = await open(empty)
+    expect(container.textContent).toContain('Products you submitted: 25% of your price goes into your Wallet when one sells. If the order is refunded, it comes back out.')
+    expect(container.textContent).not.toMatch(/until we pay you|89\.5/)
+    expect(container.textContent!.match(/\d+(\.\d+)?%/g)).toEqual(['25%'])
+  })
+
   it('has no payout button to press, only the way to the Wallet', async () => {
     await open(empty)
     expect(screen.queryByRole('button', { name: /request|payout$/i })).toBeNull()
@@ -91,6 +98,13 @@ describe('a vendor with a sale', () => {
     const month = new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
     expect(screen.getByRole('button', { name: `${month}: $60.00` })).toBeTruthy()
     expect(screen.getByText('Song Tee').closest('li')!.textContent).toBe('Song Tee$90.003 sold')
+  })
+
+  it('sees a submitted product’s 25% as money in the Wallet', async () => {
+    await open({ ...empty, summary: { ...empty.summary, salesCount: 1, salesCents: 2500, keptCents: 1875, earningsCents: 625, walletCents: 625 }, sales: [{ ...oneSale.sales[0], id: 'catalog:r1', lane: 'catalog', items: 'Koi Tee', saleCents: 2500, keptCents: 1875, earningsCents: 625 }] })
+    expect([figure('Total Earnings'), figure('Not paid yet')]).toEqual(['$6.25', '$0.00'])
+    tab('Payouts')
+    expect(screen.getByText('Koi Tee').closest('tr')!.textContent).toMatch(/\$25\.00.*\$18\.75.*\$6\.25.*In your Wallet/)
   })
 
   it('only filters by a status that a sale has', async () => {

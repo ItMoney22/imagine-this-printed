@@ -36,6 +36,7 @@ function builder(table: string) {
     select: () => b,
     insert: (p: any) => { op = 'insert'; payload = p; writes.push({ table, op, payload: p }); return b },
     update: (p: any) => { op = 'update'; payload = p; writes.push({ table, op, payload: p }); return b },
+    upsert: (p: any) => { op = 'insert'; payload = p; writes.push({ table, op, payload: p }); return b },
     eq: (col: string, val: any) => { filters.push([col, val]); return b },
     in: (col: string, vals: any[]) => { filters.push([col, vals]); return b },
     is: () => b,
@@ -268,6 +269,22 @@ describe('vendor store checkout', () => {
     expect((await buy([{ itemId: 'candle', quantity: 1 }])).status).toBe(400)
     expect(sessions).toHaveLength(0)
   })
+})
+
+// A store order pays the store, so a product another vendor submitted would sell there and pay that vendor nothing (task 0368f0db).
+it.each([
+  ['refuses a product another vendor submitted', 'somebody-else', 400],
+  ['takes a product she submitted herself', 'crystal-user', 200],
+  ['takes ITP’s own product', null, 200],
+])('offer %s', async (_what, vendor_id, status) => {
+  role = 'admin'
+  tables.vendor_storefronts = [store({ owner_user_id: 'crystal-user' })]
+  tables.products = [{ id: CANDLE, name: 'Candle', price: 26, status: 'active', is_active: true, vendor_id }]
+  const res = await fetch(`${base}/api/vendor-store/manage/crystal/offer`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ productId: CANDLE, itpCostCents: 1400 }),
+  })
+  expect(res.status).toBe(status)
+  expect(writes.some(w => w.table === 'vendor_store_items')).toBe(status === 200)
 })
 
 // Her own link (task 1a699ba8): the manager page gets the link, and only an ITP admin sets her cut.
