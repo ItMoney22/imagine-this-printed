@@ -207,11 +207,15 @@ export async function copyFile(
 
 /**
  * Move file (copy + delete)
+ *
+ * Onto itself, the copy changes nothing and the delete takes the only file there is. That is how
+ * every kept mockup was lost (task 98da8f88), so it refuses.
  */
 export async function moveFile(
   sourcePath: string,
   destPath: string
 ): Promise<void> {
+  if (sourcePath === destPath) throw new Error(`refusing to move a file onto itself: ${sourcePath}`)
   await copyFile(sourcePath, destPath)
   await deleteFile(sourcePath)
 }

@@ -230,87 +230,133 @@ router.get('/:generationId/status', requireAuth, async (req: Request, res: Respo
   }
 })
 
+/** Where a kept mockup lives. A path that is not in temp has nothing to keep, so it throws. */
+function keptMockupPath(tempPath: string): string {
+  if (!tempPath?.startsWith('temp/')) throw new Error(`not a temp mockup: ${tempPath}`)
+  return tempPath.replace('temp/', 'mockups/')
+}
+
+/**
+ * Answer a press on Keep for a row that is already kept, adding its gallery entry if it has none.
+ * Both a second press and a press whose gallery entry failed to save land here, so the entry takes
+ * the generation's own id: the primary key lets only one in.
+ */
+async function answerKept(res: Response, generation: any): Promise<any> {
+  const answer = (mediaId: string) =>
+    res.json({
+      ok: true,
+      mediaId,
+      downloadUrl: generation.mockup_url,
+      message: 'Mockup accepted and saved to your profile'
+    })
+
+  const { data: entry, error: entryError } = await supabase
+    .from('user_media')
+    .select('id')
+    .eq('source_generation_id', generation.id)
+    .limit(1)
+    .maybeSingle()
+  if (entry) return answer(entry.id)
+
+  const { error: mediaError } = entryError ? { error: entryError } : await supabase
+    .from('user_media')
+    .insert({
+      id: generation.id,
+      user_id: generation.user_id,
+      media_type: 'mockup',
+      file_url: generation.mockup_url,
+      gcs_path: generation.gcs_path,
+      source_generation_id: generation.id,
+      metadata: {
+        productTemplate: generation.product_template,
+        modelDescription: generation.model_description
+      }
+    })
+
+  // 23505: another press added it first.
+  if (mediaError && mediaError.code !== '23505') {
+    console.error('[realistic-mockups] Media creation error:', mediaError)
+    return res.status(500).json({ ok: false, error: 'Failed to create media record' })
+  }
+  return answer(generation.id)
+}
+
 /**
  * POST /api/realistic-mockups/:generationId/select
  * Accept mockup and move from temp to permanent storage
+ *
+ * Copy first, then the row, and only then does the temp file go: wherever this stops, the address in
+ * the row still opens.
  */
 router.post('/:generationId/select', requireAuth, async (req: Request, res: Response): Promise<any> => {
   try {
     const userId = req.user?.sub
     const { generationId } = req.params
 
-    // Get generation
-    const { data: generation, error: genError } = await supabase
+    const readGeneration = () => supabase
       .from('mockup_generations')
       .select('*')
       .eq('id', generationId)
       .eq('user_id', userId)
       .single()
 
+    const { data: generation, error: genError } = await readGeneration()
+
     if (genError || !generation) {
       return res.status(404).json({ ok: false, error: 'Generation not found' })
     }
 
-    if (generation.status !== 'completed') {
+    if (generation.status === 'selected') return await answerKept(res, generation)
+
+    if (generation.status !== 'completed' || generation.refunded) {
       return res.status(400).json({ ok: false, error: 'Mockup not ready for selection' })
     }
 
-    console.log(`[realistic-mockups] Moving mockup from temp to permanent storage: ${generation.gcs_path}`)
-
-    // Move file from temp to permanent mockups folder
     const tempPath = generation.gcs_path
-    const permanentPath = tempPath.replace('/temp/', '/mockups/')
-
+    let keptPath: string
     try {
-      await gcsStorage.moveFile(tempPath, permanentPath)
-      console.log(`[realistic-mockups] File moved successfully to: ${permanentPath}`)
-    } catch (moveError: any) {
-      console.error('[realistic-mockups] Failed to move file:', moveError)
+      keptPath = keptMockupPath(tempPath)
+      await gcsStorage.copyFile(tempPath, keptPath)
+    } catch (copyError: any) {
+      // Another press may have kept it already and taken the temp file away.
+      const { data: now } = await readGeneration()
+      if (now?.status === 'selected') return await answerKept(res, now)
+      console.error('[realistic-mockups] Failed to copy mockup:', copyError)
       return res.status(500).json({ ok: false, error: 'Failed to move mockup to permanent storage' })
     }
 
-    // Update generation record with new path
-    await supabase
+    // A discard can land while the file is copying. One conditional write settles it: either this row
+    // is still the customer's to keep, or it was refunded and stays that way.
+    const { data: kept, error: keepError } = await supabase
       .from('mockup_generations')
       .update({
         status: 'selected',
-        gcs_path: permanentPath,
-        mockup_url: generation.mockup_url.replace('/temp/', '/mockups/')
+        gcs_path: keptPath,
+        mockup_url: gcsStorage.getPublicUrl(keptPath)
       })
       .eq('id', generationId)
-
-    // Create user_media record
-    const { data: media, error: mediaError } = await supabase
-      .from('user_media')
-      .insert({
-        user_id: userId,
-        media_type: 'mockup',
-        file_url: generation.mockup_url.replace('/temp/', '/mockups/'),
-        gcs_path: permanentPath,
-        source_generation_id: generationId,
-        metadata: {
-          productTemplate: generation.product_template,
-          modelDescription: generation.model_description
-        }
-      })
+      .eq('status', 'completed')
+      .not('refunded', 'is', true)
       .select()
-      .single()
 
-    if (mediaError || !media) {
-      console.error('[realistic-mockups] Media creation error:', mediaError)
-      return res.status(500).json({ ok: false, error: 'Failed to create media record' })
+    if (keepError) {
+      // It may have landed, so both files stay.
+      console.error('[realistic-mockups] Failed to record kept mockup:', keepError.message)
+      return res.status(500).json({ ok: false, error: 'Failed to save mockup, please try again' })
     }
 
-    // Return public mockup URL for download
-    const downloadUrl = generation.mockup_url.replace('/temp/', '/mockups/')
+    if (!kept?.length) {
+      const { data: now } = await readGeneration()
+      if (now?.status === 'selected') return await answerKept(res, now)
+      // The copy stays behind on purpose: deleting it could take the picture from a press that kept it.
+      return res.status(400).json({ ok: false, error: 'Mockup not ready for selection' })
+    }
 
-    return res.json({
-      ok: true,
-      mediaId: media.id,
-      downloadUrl,
-      message: 'Mockup accepted and saved to your profile'
+    await gcsStorage.deleteFile(tempPath).catch((deleteError: any) => {
+      console.error('[realistic-mockups] Kept mockup left its temp file behind:', tempPath, deleteError?.message)
     })
 
+    return await answerKept(res, kept[0])
   } catch (error: any) {
     console.error('[realistic-mockups] Select error:', error)
     return res.status(500).json({ ok: false, error: error.message })

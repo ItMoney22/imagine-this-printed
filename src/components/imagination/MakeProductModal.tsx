@@ -134,16 +134,21 @@ const MakeProductModal: React.FC<MakeProductModalProps> = ({ isOpen, onClose, de
     setSubmitting(true);
     setError(null);
     try {
+      let keptUrl = mockupUrl;
       if (generationId) {
-        // Promote the mockup out of temp storage (best-effort; non-blocking).
-        try { await imaginationApi.selectMockup(generationId); } catch { /* ignore */ }
+        // Promote the mockup out of temp storage (best-effort; non-blocking). That moves the file, so
+        // the address on screen stops opening: carry the one it moved to.
+        try {
+          const { data } = await imaginationApi.selectMockup(generationId);
+          if (data?.downloadUrl) { keptUrl = data.downloadUrl; setMockupUrl(data.downloadUrl); }
+        } catch { /* ignore */ }
       }
       await imaginationApi.submitDesign({
         preview_url: designUrl,
         design_concept: `Custom ${template} design`,
         product_template: template,
         category: template,
-        mockup_url: mockupUrl || undefined,
+        mockup_url: keptUrl || undefined,
         model_description: { garmentColor, gender },
         source: 'make_a_product',
       });

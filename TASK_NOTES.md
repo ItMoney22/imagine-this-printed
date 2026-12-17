@@ -1,5 +1,29 @@
 # TASK_NOTES
 
+## Current request (2026-12-17) — keeping a realistic mockup deleted it (task 98da8f88, lucas-blaze), and the discard/keep races (task 107955e1)
+
+The file sits at temp/designs/<name>; replace('/temp/', '/mockups/') never matched, so moveFile copied the picture
+onto itself and deleted it. 3 of 3 kept on live are gone.
+
+Decisions:
+- Kept path is mockups/designs/<name>, what the stored addresses were already written as.
+- Copy, then one conditional row write, then the temp file goes. moveFile is no longer called here: copy + delete in one
+  step would leave the row naming a deleted file if the row write failed. It still refuses source = destination.
+- The gallery entry takes the generation's id, so the primary key allows one per mockup and a second press heals a missing one.
+- Make a Product submitted the temp address it was showing. It now sends the kept one. It is the only mounted screen that
+  keeps a mockup: DesignStudioModal, home of RealisticMockupGenerator, is mounted nowhere.
+- The 3 old rows WERE charged 25 ITC each (wallet_transactions, not itc_transactions), all on one admin account. Nothing paid.
+
+### File shortlist (approved scope — 2026-12-17 mockup keep)
+- `backend/routes/realistic-mockups.ts`, `backend/services/gcs-storage.ts` (moveFile only)
+- `backend/routes/realistic-mockups.keep.test.ts` (new)
+- `src/components/imagination/MakeProductModal.tsx` (+ keep test, new)
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-17 (lucas-blaze): keep fix. 10 of 14 backend tests and the Make a Product test red on 1633e8da, all green after. Real route run
+  against the real bucket with a throwaway picture: it opened signed-out at the row, gallery and answer addresses, then deleted.
+
 ## Current request (2026-12-17) — uploads store the plain photo address (task 8d33af00, iahhm)
 
 The four upload helpers returned a one-year signed link, and callers store what they get. Deleting one storage key on
