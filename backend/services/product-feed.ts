@@ -83,6 +83,8 @@ export interface FeedItem {
   color: string | null
   gender: 'unisex' | null
   ageGroup: 'adult' | 'kids' | null
+  /** The title and description were written by AI (metadata.ai_generated). */
+  aiText: boolean
 }
 
 const xmlEscape = (s: string) =>
@@ -113,7 +115,21 @@ export function colorLabel(value: string | null | undefined): string | null {
   return v.charAt(0).toUpperCase() + v.slice(1)
 }
 
-/** Gallery images in product-page order, minus any un-watermarked print file (card 83a2ab40). */
+/** A picture of the product itself: a garment or wall mockup, or one of David's real photos. */
+const PRODUCT_SHOT = /\/mockups\/|\/merch-studio\/[^?]*\/mockup|\/real-photos\//i
+/** The design on its own: raw art (the print source) or its watermarked copy. */
+const BARE_ART = /\/graphics\/[^/]+\/(original|watermarked)\/|\/(design-library|ai-products|ai-generated|print-ready)\//i
+/** The "details" card: a size chart and copy set beside the shirt. */
+const TEXT_CARD = /-details-\d+\.\w+$/i
+
+/**
+ * Gallery images in product-page order, minus any un-watermarked print file
+ * (card 83a2ab40). Almost no live row fills metadata.assets, so a shirt's raw
+ * design is only recognisable by its folder: apparel and metal show product
+ * shots, falling back to whatever else was uploaded, never the bare art.
+ * Google also refuses watermarks and text laid over a picture. Transfers and
+ * 3D prints keep the page's own pictures: there the art IS the product.
+ */
 export function feedImages(row: FeedProductRow, siteUrl: string): string[] {
   const assets = getProductAssets(row) as Record<string, unknown>
   const printFiles = new Set(
@@ -127,7 +143,10 @@ export function feedImages(row: FeedProductRow, siteUrl: string): string[] {
     const abs = /^https?:\/\//i.test(u) ? u : `${siteUrl}/${u.replace(/^\//, '')}`
     if (!out.includes(abs)) out.push(abs)
   }
-  return out
+  if (!['tee', 'hoodie', 'metal'].includes(listingKindOf(row))) return out
+  const clean = out.filter((u) => !TEXT_CARD.test(u) && !BARE_ART.test(u))
+  const shots = clean.filter((u) => PRODUCT_SHOT.test(u))
+  return shots.length > 0 ? shots : clean
 }
 
 /** One cart line's unit price in cents, priced by checkout's own line function. */
@@ -159,7 +178,7 @@ export function feedExclusionReason(row: FeedProductRow): string | null {
 const compactId = (productId: string) => productId.replace(/-/g, '')
 const idPart = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]+/g, '')
 
-/** The feed items one product row becomes: one per size (and per colour) for apparel and metal, else one. */
+/** The feed items one product row becomes: one per size for apparel and metal, else one. */
 export function feedItemsFor(row: FeedProductRow, siteUrl: string): FeedItem[] {
   if (feedExclusionReason(row)) return []
   const images = feedImages(row, siteUrl)
@@ -173,7 +192,8 @@ export function feedItemsFor(row: FeedProductRow, siteUrl: string): FeedItem[] {
     link: `${siteUrl}/product/${encodeURIComponent(String(row.slug || row.id))}`,
     imageLink: images[0],
     additionalImageLinks: images.slice(1, 1 + ADDITIONAL_IMAGES_MAX),
-    productType: PRODUCT_TYPE_LABELS[category] || category
+    productType: PRODUCT_TYPE_LABELS[category] || category,
+    aiText: row.metadata?.ai_generated === true
   }
 
   // Each size variant links to the page opened on that size (?size=, read by
@@ -187,31 +207,26 @@ export function feedItemsFor(row: FeedProductRow, siteUrl: string): FeedItem[] {
   }
 
   if (kind === 'tee' || kind === 'hoodie') {
-    // Google: variants that differ by colour must be separate items, so a
-    // listing offering Black and White is one item per size per colour.
-    // A listing with no colour picker is the one garment colour it was made on.
-    const offered = colorChoicesFor(row).map(colorLabel).filter((c): c is string => !!c)
-    const colors: (string | null)[] = offered.length > 0
-      ? Array.from(new Set(offered))
-      : [colorLabel(row.metadata?.shirt_color)]
+    // Google wants the picture to show the variant's colour, and a listing is
+    // shot on ONE garment, so it is listed in that colour only; the page still
+    // sells the others. Rows with no shirt_color were shot on their first colour.
+    const color = colorLabel(row.metadata?.shirt_color) ??
+      colorChoicesFor(row).map(colorLabel).find((c) => !!c) ?? null
     const items: FeedItem[] = []
     for (const size of sizeChoicesFor(row)) {
       const priceCents = feedUnitPriceCents(row, size)
       if (priceCents === null || priceCents <= 0) continue
-      for (const color of colors) {
-        const suffix = colors.length > 1 && color ? `-${idPart(color)}` : ''
-        items.push({
-          ...base,
-          link: sizedLink(size),
-          id: `${compactId(row.id)}-${idPart(size)}${suffix}`.slice(0, ID_MAX),
-          itemGroupId: row.id,
-          priceCents,
-          size,
-          color,
-          gender: 'unisex',
-          ageGroup: isYouthSize(size) ? 'kids' : 'adult'
-        })
-      }
+      items.push({
+        ...base,
+        link: sizedLink(size),
+        id: `${compactId(row.id)}-${idPart(size)}`.slice(0, ID_MAX),
+        itemGroupId: row.id,
+        priceCents,
+        size,
+        color,
+        gender: 'unisex',
+        ageGroup: isYouthSize(size) ? 'kids' : 'adult'
+      })
     }
     return items
   }
@@ -250,11 +265,19 @@ export function feedItemsFor(row: FeedProductRow, siteUrl: string): FeedItem[] {
 const tag = (name: string, value: string | null | undefined) =>
   value === null || value === undefined || value === '' ? '' : `<${name}>${xmlEscape(value)}</${name}>`
 
+/** Google's declaration that a text attribute was written by AI. */
+const aiTextTag = (name: string, content: string) =>
+  `<${name}>${tag('g:digital_source_type', 'trained_algorithmic_media')}${tag('g:content', content)}</${name}>`
+
 export function feedItemXml(item: FeedItem): string {
   const parts = [
     tag('g:id', item.id),
     tag('title', item.title),
     tag('description', item.description),
+    // In addition to the plain fields, which Pinterest and ChatGPT require.
+    ...(item.aiText
+      ? [aiTextTag('g:structured_title', item.title), aiTextTag('g:structured_description', item.description)]
+      : []),
     tag('link', item.link),
     tag('g:image_link', item.imageLink),
     ...item.additionalImageLinks.map((u) => tag('g:additional_image_link', u)),

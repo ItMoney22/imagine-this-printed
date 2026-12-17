@@ -6694,3 +6694,27 @@ an esbuild bundle of them (api/_seo can't import TS). No/invalid ?size= = the ex
   prod rejects the full bot column list (no products.in_stock), so `sizes` added to the minimal list too. tsc clean,
   vitest 209 files / 2781 pass (+ new SEO tests). Evidence: E:/memory/watchtower/assets/f9c2762b-itp-jsonld-size/.
 
+## Current request (2026-12-17) — the product feed is ready to register with Google (task 1df2f0be, rico-fernandez)
+
+The feed shipped 11/4 (e5f3997e) but could not be registered: 340 of its 529 items named a price their own page
+contradicted. The fixes for that (22b547ca bf815551, f9c2762b 1141a56e) were closed as done and never reached main.
+Both are cherry-picked here onto d0746645.
+
+Decisions (Google's product data spec, read 2026-12-17):
+- One item per SIZE, in the colour the pictures show. The 10/31 build listed every colour with one picture, so a White
+  item showed a black shirt. The page still sells every colour.
+- Apparel and metal show product shots and real photos only. Nearly every live row has no metadata.assets, so the raw
+  design in images[0] passed the print-file filter. Bare art, watermarked art and the size-chart card stay out.
+- Links name www: production's FRONTEND_URL is the bare domain, which answers 307. The sitemap has the same redirect
+  and is NOT changed here.
+- AI-written copy (metadata.ai_generated) is declared with g:structured_title / g:structured_description, next to the
+  plain fields Pinterest and ChatGPT need.
+
+### File shortlist (approved scope — 2026-12-17 feed)
+- `backend/services/product-feed.ts`, `backend/routes/seo.ts` (feed route only), `backend/routes/seo.products-feed.test.ts`
+- The files of bf815551 and 1141a56e, unchanged, and `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-17 (rico-fernandez): 6 feed tests red first, 11/11 with the change, 8 deliberate breaks caught; suite 279 files /
+  3865 pass; root tsc 0, backend tsc the 6 known TS2742. Live rows: 375 items from the same 38 products, 0 missing fields,
+  0 dead pictures, 0 of 375 prices off the page (was 340 of 529). Walked at 1400 and 390. NOT live: needs Nine's ship.

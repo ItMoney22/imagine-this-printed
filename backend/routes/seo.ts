@@ -84,6 +84,12 @@ router.get('/sitemap.xml', async (_req: Request, res: Response) => {
 // gate (src/lib/product-visibility.ts) — i.e. what an anon shopper can open.
 // The rules for which rows/sizes/prices/images go in live in
 // services/product-feed.ts.
+//
+// Production's FRONTEND_URL is the bare domain, which redirects to www. Google
+// wants links on the verified host with no redirect, so the feed names www,
+// the host every product page's canonical link names.
+const FEED_SITE_URL = SITE_URL.replace(/^https:\/\/imaginethisprinted\.com$/, 'https://www.imaginethisprinted.com')
+
 router.get('/products.xml', async (_req: Request, res: Response) => {
   try {
     const { data: products, error } = await supabase
@@ -95,7 +101,7 @@ router.get('/products.xml', async (_req: Request, res: Response) => {
       .limit(5000)
     if (error) throw error
 
-    const { xml } = buildProductFeedXml(products || [], SITE_URL)
+    const { xml } = buildProductFeedXml(products || [], FEED_SITE_URL)
     res
       .set('Content-Type', 'application/xml; charset=utf-8')
       .set('Cache-Control', 'public, max-age=3600')
