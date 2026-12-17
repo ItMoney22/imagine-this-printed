@@ -749,7 +749,8 @@ export interface VendorPayoutsData {
   wallet: { availableCents: number; minimumCents: number; cashoutReady: boolean }
   stores: Array<{ slug: string; name: string; status: string; feePercent: number; hasAccount: boolean; payoutsReady: boolean }>
   sales: VendorSale[]
-  topProducts: Array<{ name: string; quantity: number; salesCents: number }>
+  /** Every product that sold, best first. id is null for a store item with no products row. */
+  topProducts: Array<{ id: string | null; name: string; quantity: number; salesCents: number }>
   cashouts: Array<{ id: string; date: string; amountCents: number; status: string }>
 }
 

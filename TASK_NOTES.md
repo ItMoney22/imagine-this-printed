@@ -1,5 +1,32 @@
 # TASK_NOTES
 
+## Current request (2026-12-17) — The vendor dashboard shows only the vendor's own numbers (task f4f07053, dr-dill)
+
+The Analytics tab told every vendor 47 products sold, up 23%, and $67.89 from 23 sales of each product. Built on 54c55e35, which
+already made the Payouts tab a link to /vendor/payouts.
+
+Decisions:
+- The whole page reads GET /api/vendor/payouts, the top cards too. They read /api/vendor/analytics, which counts submitted
+  products only: a vendor with their own store would have seen $0.00 above real sales.
+- /api/vendor/analytics stays for now: the live page calls it until the new one is out.
+- A product with no sales is listed at $0.00 and 0 sold, under what did sell. "+23%" became last month's real figure.
+- topProducts is every product that sold, told apart by product id, not the top five by name: the dashboard adds them up and
+  puts each beside its product. The payouts page still shows five.
+- A read that fails says so with Try again; it used to show $0.00.
+- Phone: the six tabs ran off the screen, so Analytics and Payouts were cut off. They are two rows of three now.
+- The Analytics button on each product did nothing. It opens the tab.
+- `src/utils/vendor-analytics.ts` deleted: nothing imported it, and it made its events up.
+
+### File shortlist (approved scope — 2026-12-17 vendor dashboard)
+- `src/pages/VendorDashboard.tsx` (+ test), `src/utils/vendor-payouts.ts` (+ test), `src/types/index.ts`
+- `backend/services/vendor-earnings.ts` (+ `backend/routes/vendor-payouts.test.ts`), `src/pages/VendorPayouts.tsx` (+ test): topProducts only
+- `src/utils/vendor-analytics.ts` (deleted), `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-17 (dr-dill): built. Full run 283 files / 3,924 tests green, 20 deliberate breaks all caught (one needed a sharper test).
+- 2026-12-17 (dr-dill): walked on a local build with the database in memory, 131 of 131
+  (E:/memory/watchtower/assets/f4f07053/walk.mjs): no sales, one sale, own store, failed read, refund. 390 and 1400. NOT live.
+
 ## Current request (2026-12-17) — A product a vendor submitted pays them, and one rate says so (task 0368f0db, dr-dill)
 
 Nothing paid a vendor for a product they submitted (products.vendor_id). The dashboard said 25%, the old payouts page took

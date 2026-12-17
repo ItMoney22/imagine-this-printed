@@ -26,7 +26,7 @@ const oneSale: VendorPayoutsData = {
   summary: { ...empty.summary, salesCount: 1, salesCents: 9000, keptCents: 3000, earningsCents: 6000, walletCents: 6000 },
   wallet: { availableCents: 6000, minimumCents: 5000, cashoutReady: true },
   sales: [{ id: 'creator:r1', orderNumber: 'ITP-REAL1', date: new Date().toISOString(), lane: 'creator', items: '3 x Song Tee', saleCents: 9000, keptCents: 3000, earningsCents: 6000, status: 'wallet' }],
-  topProducts: [{ name: 'Song Tee', quantity: 3, salesCents: 9000 }],
+  topProducts: [{ id: 'p1', name: 'Song Tee', quantity: 3, salesCents: 9000 }],
   cashouts: [{ id: 'c1', date: '2026-12-05T12:00:00Z', amountCents: 4575, status: 'paid' }],
 }
 
@@ -98,6 +98,12 @@ describe('a vendor with a sale', () => {
     const month = new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
     expect(screen.getByRole('button', { name: `${month}: $60.00` })).toBeTruthy()
     expect(screen.getByText('Song Tee').closest('li')!.textContent).toBe('Song Tee$90.003 sold')
+  })
+
+  it('sees the five best of the products that sold', async () => {
+    await open({ ...oneSale, topProducts: Array.from({ length: 7 }, (_, i) => ({ id: `p${i}`, name: `Tee ${i}`, quantity: 1, salesCents: 9000 - i })) })
+    tab('Analytics')
+    expect(screen.getAllByText(/^Tee \d$/).map(x => x.textContent)).toEqual(['Tee 0', 'Tee 1', 'Tee 2', 'Tee 3', 'Tee 4'])
   })
 
   it('sees a submitted product’s 25% as money in the Wallet', async () => {

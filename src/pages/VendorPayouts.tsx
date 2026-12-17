@@ -374,8 +374,8 @@ const VendorPayouts: React.FC = () => {
           <Card title="Your top products">
             {topProducts.length === 0 ? <p className="text-muted">No product sales yet.</p> : (
               <ul className="divide-y divide-border">
-                {topProducts.map(product => (
-                  <li key={product.name} className="flex justify-between gap-4 py-3 text-sm">
+                {topProducts.slice(0, 5).map(product => (
+                  <li key={product.id ?? product.name} className="flex justify-between gap-4 py-3 text-sm">
                     <span className="text-text">{product.name}</span>
                     <span className="shrink-0 text-right">
                       <span className="font-medium text-text tabular-nums">{formatCents(product.salesCents)}</span>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { chartTop, earningsByMonth, formatCents } from './vendor-payouts'
+import { chartTop, earningsByMonth, formatCents, salesByMonth } from './vendor-payouts'
 import type { VendorSale } from '../types'
 
 const NOW = new Date(2026, 11, 17)
@@ -24,6 +24,24 @@ describe('earningsByMonth', () => {
     const old = earningsByMonth([sale('2024-04-10T12:00:00', 999)], NOW)
     expect(old).toHaveLength(12)
     expect(old.every(m => m.cents === 0)).toBe(true)
+  })
+})
+
+describe('salesByMonth', () => {
+  const sold = (date: string, saleCents: number | null, status: VendorSale['status'] = 'wallet') => ({ ...sale(date, 1), saleCents, status })
+
+  it('is zero and zero when nothing sold', () => {
+    expect(salesByMonth([], NOW)).toEqual({ thisMonthCents: 0, lastMonthCents: 0 })
+  })
+
+  it('adds what buyers paid, this month apart from last, across a new year', () => {
+    const sales = [sold('2026-01-01T00:00:00', 2500), sold('2026-01-31T23:59:00', 1000), sold('2025-12-31T23:59:00', 700), sold('2025-11-30T12:00:00', 9999), sold('2025-01-15T12:00:00', 9999)]
+    expect(salesByMonth(sales, new Date(2026, 0, 31))).toEqual({ thisMonthCents: 3500, lastMonthCents: 700 })
+  })
+
+  it('leaves out refunded and disputed sales, and a referral, whose sale was not theirs', () => {
+    const sales = [sold('2026-12-02T12:00:00', 2500), sold('2026-12-03T12:00:00', 800, 'refunded'), sold('2026-12-04T12:00:00', 900, 'disputed'), sold('2026-12-05T12:00:00', null, 'stripe')]
+    expect(salesByMonth(sales, NOW)).toEqual({ thisMonthCents: 2500, lastMonthCents: 0 })
   })
 })
 

@@ -41,7 +41,8 @@ export interface VendorSale {
   status: SaleStatus
 }
 
-type Line = { name: string; quantity: number; saleCents: number }
+/** id is the products row; null for something a store sells that has none (her own item, a QR stand). */
+type Line = { id: string | null; name: string; quantity: number; saleCents: number }
 type Row = VendorSale & { orderId: string; lines: Line[] }
 
 const EVER_PAID = ['paid', 'partially_refunded', 'refunded', 'disputed']
@@ -91,7 +92,7 @@ async function storeSales(stores: any[]): Promise<Row[]> {
     const split = o.metadata?.vendor_store?.split || {}
     const saleCents = (split.subtotalCents || 0) - (split.discountCents || 0)
     const share = split.vendorShareCents || 0
-    const lines = (o.metadata?.items || []).map((i: any) => ({ name: i.name, quantity: Number(i.quantity) || 1, saleCents: cents(i.price) * (Number(i.quantity) || 1) }))
+    const lines = (o.metadata?.items || []).map((i: any) => ({ id: i.id ?? null, name: i.name, quantity: Number(i.quantity) || 1, saleCents: cents(i.price) * (Number(i.quantity) || 1) }))
     return {
       id: `store:${o.id}`, orderId: o.id, orderNumber: o.order_number, date: saleDate(o), lane: 'store', items: describeLines(lines), lines,
       saleCents, keptCents: saleCents - share, ...settle(o, 'stripe', share),
@@ -135,7 +136,7 @@ async function walletSales(userId: string, ownStoreOrders: Set<string>): Promise
     const share = Number(r.amount_cents) || 0
     // Sold in their own store as well: the store's row already carries the sale, this is the extra they earned on it.
     const saleCents = ownStoreOrders.has(r.order_id) ? null : Number(r.metadata?.sale_price_cents) || share
-    const lines = [{ name: nameById.get(r.product_id) || (lane === 'catalog' ? 'Your product' : 'Your design'), quantity: Number(r.metadata?.quantity) || 1, saleCents: saleCents ?? 0 }]
+    const lines = [{ id: r.product_id ?? null, name: nameById.get(r.product_id) || (lane === 'catalog' ? 'Your product' : 'Your design'), quantity: Number(r.metadata?.quantity) || 1, saleCents: saleCents ?? 0 }]
     return {
       id: `${lane}:${r.id}`, orderId: r.order_id || r.id, orderNumber: order?.order_number || r.metadata?.order_number || '', date: order ? saleDate(order) : r.created_at,
       lane, items: describeLines(lines), lines: saleCents === null ? [] : lines,
@@ -149,10 +150,12 @@ function summarize(rows: Row[]) {
   const counted = rows.filter(r => !NOT_COUNTED.includes(r.status))
   const sum = (list: Row[], of: (r: Row) => number | null) => list.reduce((n, r) => n + (of(r) || 0), 0)
   const earned = (status: SaleStatus) => sum(counted.filter(r => r.status === status), r => r.earningsCents)
-  const byName = new Map<string, { name: string; quantity: number; salesCents: number }>()
+  // By product, not by name: two of a vendor's products can share a name.
+  const byProduct = new Map<string, { id: string | null; name: string; quantity: number; salesCents: number }>()
   for (const line of counted.flatMap(r => r.lines)) {
-    const p = byName.get(line.name) || { name: line.name, quantity: 0, salesCents: 0 }
-    byName.set(line.name, { ...p, quantity: p.quantity + line.quantity, salesCents: p.salesCents + line.saleCents })
+    const key = line.id ?? `name:${line.name}`
+    const p = byProduct.get(key) || { id: line.id, name: line.name, quantity: 0, salesCents: 0 }
+    byProduct.set(key, { ...p, quantity: p.quantity + line.quantity, salesCents: p.salesCents + line.saleCents })
   }
   return {
     summary: {
@@ -165,7 +168,8 @@ function summarize(rows: Row[]) {
       walletCents: earned('wallet'),
       notPaidCents: earned('not_paid'),
     },
-    topProducts: [...byName.values()].sort((a, b) => b.salesCents - a.salesCents).slice(0, 5),
+    // Every product that sold, best first: the dashboard adds them up, so a short list would undercount.
+    topProducts: [...byProduct.values()].sort((a, b) => b.salesCents - a.salesCents),
   }
 }
 

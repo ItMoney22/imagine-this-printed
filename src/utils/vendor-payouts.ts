@@ -25,15 +25,24 @@ export interface MonthEarnings {
 const MIN_MONTHS = 6
 const MAX_MONTHS = 12
 
+const monthIndex = (d: Date) => d.getFullYear() * 12 + d.getMonth()
+
+/** What buyers paid for the vendor's items this month and last. A refunded or disputed sale counts for nothing. */
+export function salesByMonth(sales: VendorSale[], now: Date = new Date()): { thisMonthCents: number; lastMonthCents: number } {
+  const inMonth = (month: number) => sales
+    .filter(sale => sale.status !== 'refunded' && sale.status !== 'disputed' && monthIndex(new Date(sale.date)) === month)
+    .reduce((sum, sale) => sum + (sale.saleCents ?? 0), 0)
+  return { thisMonthCents: inMonth(monthIndex(now)), lastMonthCents: inMonth(monthIndex(now) - 1) }
+}
+
 /** Earnings per month up to this one: back to the first sale, at least six months and at most twelve. */
 export function earningsByMonth(sales: VendorSale[], now: Date = new Date()): MonthEarnings[] {
-  const index = (d: Date) => d.getFullYear() * 12 + d.getMonth()
   const totals = new Map<number, number>()
   for (const sale of sales) {
-    const month = index(new Date(sale.date))
+    const month = monthIndex(new Date(sale.date))
     totals.set(month, (totals.get(month) || 0) + sale.earningsCents)
   }
-  const last = index(now)
+  const last = monthIndex(now)
   const first = Math.min(...totals.keys(), last)
   const count = Math.min(MAX_MONTHS, Math.max(MIN_MONTHS, last - first + 1))
   return Array.from({ length: count }, (_, i) => {

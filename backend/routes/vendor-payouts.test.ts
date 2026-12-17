@@ -128,7 +128,7 @@ describe('a sale in her own store', () => {
     }])
     expect(body.summary).toMatchObject({ salesCount: 1, salesCents: 4500, keptCents: 500, earningsCents: 4000, stripeCents: 4000, notPaidCents: 0 })
     expect(body.wallet.availableCents).toBe(0)
-    expect(body.topProducts).toEqual([{ name: 'Grinch Tee', quantity: 2, salesCents: 5000 }])
+    expect(body.topProducts).toEqual([{ id: null, name: 'Grinch Tee', quantity: 2, salesCents: 5000 }])
     expect(body.stores).toEqual([{ slug: 'crystal', name: 'Crystal’s', status: 'live', feePercent: 10, hasAccount: true, payoutsReady: true }])
   })
 
@@ -147,7 +147,7 @@ describe('a sale in her own store', () => {
     const { body } = await get()
     expect(body.sales.map((s: any) => [s.orderNumber, s.keptCents, s.earningsCents, s.status]).sort()).toEqual([['ITP-a', 500, 4000, 'stripe'], ['ITP-b', null, 0, 'refunded'], ['ITP-c', null, 0, 'disputed']])
     expect(body.summary).toMatchObject({ salesCount: 1, salesCents: 4500, earningsCents: 4000 })
-    expect(body.topProducts).toEqual([{ name: 'Grinch Tee', quantity: 2, salesCents: 5000 }])
+    expect(body.topProducts).toEqual([{ id: null, name: 'Grinch Tee', quantity: 2, salesCents: 5000 }])
   })
 
   it('counts every sale past the 1,000 rows one database answer holds', async () => {
@@ -164,7 +164,7 @@ describe('a sale in her own store', () => {
     tables.user_product_royalties = [{ id: 'r1', user_id: 'vendor-1', product_id: 'p1', order_id: 'a', amount_cents: 750, status: 'credited', metadata: { quantity: 2, sale_price_cents: 5000 } }]
     const { body } = await get()
     expect(body.summary).toMatchObject({ salesCount: 1, salesCents: 4500, earningsCents: 4750, stripeCents: 4000, walletCents: 750 })
-    expect(body.topProducts).toEqual([{ name: 'Grinch Tee', quantity: 2, salesCents: 5000 }])
+    expect(body.topProducts).toEqual([{ id: null, name: 'Grinch Tee', quantity: 2, salesCents: 5000 }])
   })
 
   it('adds what her referral link paid, and says which cuts are still waiting', async () => {
@@ -253,6 +253,28 @@ describe('a sale of a product she submitted', () => {
     expect(body.summary).toMatchObject({ salesCount: 1, earningsCents: 625, walletCents: 625, notPaidCents: 0 })
     expect(body.wallet.availableCents).toBe(625)
     expect((await get('/analytics')).body).toEqual({ totalSales: 25, thisMonth: expect.any(Number), earned: 6.25, orderCount: 1, commissionRate: 25 })
+  })
+
+  it('adds up every product that sold, apart by product even when two share a name, best first', async () => {
+    const share = (n: number, product_id: string, quantity: number, sale_price_cents: number, more: any = {}) => ({
+      id: `s${n}`, user_id: 'vendor-1', product_id, order_id: 'a', amount_cents: sale_price_cents / 4, status: 'credited', created_at: '2026-12-02T10:00:01Z',
+      metadata: { model: 'vendor_share', quantity, sale_price_cents }, ...more,
+    })
+    tables.products = [...Array.from({ length: 6 }, (_, i) => ({ id: `p${i}`, name: `Tee ${i}` })), { id: 'twin', name: 'Tee 0' }]
+    tables.user_product_royalties = [
+      ...Array.from({ length: 6 }, (_, i) => share(i, `p${i}`, 1, 1000 * (i + 1))),
+      share(6, 'twin', 2, 9000), share(7, 'p5', 3, 18000), share(8, 'p0', 5, 5000, { status: 'reversed' }),
+    ]
+    const { body } = await get()
+    expect(body.topProducts.map((p: any) => [p.id, p.name, p.quantity, p.salesCents])).toEqual([
+      ['p5', 'Tee 5', 4, 24000], ['twin', 'Tee 0', 2, 9000], ['p4', 'Tee 4', 1, 5000], ['p3', 'Tee 3', 1, 4000], ['p2', 'Tee 2', 1, 3000], ['p1', 'Tee 1', 1, 2000], ['p0', 'Tee 0', 1, 1000],
+    ])
+  })
+
+  it('names the product a store sale was for, so the dashboard can put it beside that product', async () => {
+    tables.vendor_storefronts = [STORE]
+    tables.orders.push(storeOrder('b', { metadata: { ...storeOrder('b').metadata, items: [{ id: 'p1', name: 'Koi Tee', price: 25, quantity: 2 }] } }))
+    expect((await get()).body.topProducts).toEqual([{ id: 'p1', name: 'Koi Tee', quantity: 3, salesCents: 7500 }])
   })
 
   it('counts for nothing once it is refunded, on both pages', async () => {
