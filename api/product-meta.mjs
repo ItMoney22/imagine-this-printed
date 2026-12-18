@@ -28,10 +28,13 @@ export default async function handler(req, res) {
     // fallback for a direct hit on the function.
     const raw = String(req.query.path || req.url || '')
     const pathname = raw.startsWith('/') ? raw : `/${raw}`
+    // The visitor's own query rides along on the rewrite (?path=...&size=2XL):
+    // a product-feed variant link prices the JSON-LD offer at that size.
+    const size = req.query.size ?? new URL(String(req.url || '/'), SITE_URL).searchParams.get('size')
 
     const [shellHtml, head] = await Promise.all([
       fetchShell(),
-      resolveHeadForPath(pathname, { supabaseUrl: SUPABASE_URL, anonKey: SUPABASE_ANON_KEY, siteUrl: SITE_URL })
+      resolveHeadForPath(pathname, { supabaseUrl: SUPABASE_URL, anonKey: SUPABASE_ANON_KEY, siteUrl: SITE_URL, size })
     ])
     shell = shellHtml
 

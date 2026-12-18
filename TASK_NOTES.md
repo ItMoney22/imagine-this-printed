@@ -7113,3 +7113,56 @@ asset is a drop-in with no new state per call site.
 
 ### Work log (append-only)
 - 2026-10-13 (mia-potts): merged origin/main (68 behind). Reproduced on a local dev server whose Supabase replies point every image at an unresolvable host: catalog, product page, cart and mini cart all showed the stranger's stock tee. After: all four show the ITP tile at 1400 and 390. Guard red with a probe file holding the old URL, green without. tsc -b 0, vitest 170 files / 2390, vite build OK, built dist has no stock host. Evidence: E:/memory/watchtower/projects/imagine-this-printed/2026-10-13-227293bd-fallback/.
+
+## Current request (2026-10-31) — product JSON-LD offer price follows ?size= (task f9c2762b, zero-saturn)
+
+Follow-up to 22b547ca (bf81555, merged into this branch): the headline shows the picked size's price and
+?size=2XL preselects it, but the Product JSON-LD (client + bot) still said the base $25.00 on a $27.50 2XL feed
+link. Decision: ONE Offer whose price follows ?size= (not one Offer per size), the size on the Product as
+schema.org `size` (Merchant Center supported attribute), the Offer url = the feed's ?size= link. Same rule both
+sides: the client calls linkedSizeFor/sizedUnitPrice in product-kind.ts; the bot calls the SAME functions through
+an esbuild bundle of them (api/_seo can't import TS). No/invalid ?size= = the existing base behaviour each side had.
+
+### File shortlist (approved scope — 2026-10-31 sized JSON-LD offer)
+- `src/lib/product-kind.ts` (+ test): linkedSizeFor / sizedUnitPrice (the 22b547ca rules, moved into one place)
+- `src/pages/ProductPage.tsx`: headline + JSON-LD use those helpers
+- `api/_seo/structured-data.mjs` (+ test): buildProductJsonLd({ size }) sized offer
+- `api/_seo/sized-offer.gen.mjs` (new, GENERATED) + `api/_seo/sized-offer.gen.test.mjs` (staleness + parity)
+- `scripts/seo/build-sized-offer.mjs` (new generator)
+- `api/_seo/bot-meta.mjs` (+ test): pass size, select the sizes column; `api/product-meta.mjs` + `server-static.mjs`:
+  read ?size= from the request (plumbing — the bot path can't see the query otherwise)
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-10-31 (zero-saturn): scope added; merged 22b547ca branch (bf81555, on feed bb93295) into this branch. Prod
+  bot HTML for /product/roar-to-the-skies-lion-tee?size=2XL captured before the fix: offers.price 25.00.
+- 2026-10-31 (zero-saturn): built + proven. Client and bot JSON-LD: ?size=2XL -> 27.50 (2XL, offer url ?size=2XL),
+  4XL 28.25, YM 22.00, none/ZZZ 25.00; headline unchanged ($27.50/$25.00). Bot proof on server-static :5197 AND the
+  Vercel handler called directly; client proof via fleet browser on vite build+preview :5198 (0 model calls). Found:
+  prod rejects the full bot column list (no products.in_stock), so `sizes` added to the minimal list too. tsc clean,
+  vitest 209 files / 2781 pass (+ new SEO tests). Evidence: E:/memory/watchtower/assets/f9c2762b-itp-jsonld-size/.
+
+## Current request (2026-12-17) — the product feed is ready to register with Google (task 1df2f0be, rico-fernandez)
+
+The feed shipped 11/4 (e5f3997e) but could not be registered: 340 of its 529 items named a price their own page
+contradicted. The fixes for that (22b547ca bf815551, f9c2762b 1141a56e) were closed as done and never reached main.
+Both are cherry-picked here onto d0746645.
+
+Decisions (Google's product data spec, read 2026-12-17):
+- One item per SIZE, in the colour the pictures show. The 10/31 build listed every colour with one picture, so a White
+  item showed a black shirt. The page still sells every colour.
+- Apparel and metal show product shots and real photos only. Nearly every live row has no metadata.assets, so the raw
+  design in images[0] passed the print-file filter. Bare art, watermarked art and the size-chart card stay out.
+- Links name www: production's FRONTEND_URL is the bare domain, which answers 307. The sitemap has the same redirect
+  and is NOT changed here.
+- AI-written copy (metadata.ai_generated) is declared with g:structured_title / g:structured_description, next to the
+  plain fields Pinterest and ChatGPT need.
+
+### File shortlist (approved scope — 2026-12-17 feed)
+- `backend/services/product-feed.ts`, `backend/routes/seo.ts` (feed route only), `backend/routes/seo.products-feed.test.ts`
+- The files of bf815551 and 1141a56e, unchanged, and `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-17 (rico-fernandez): 6 feed tests red first, 11/11 with the change, 8 deliberate breaks caught; suite 279 files /
+  3865 pass; root tsc 0, backend tsc the 6 known TS2742. Live rows: 375 items from the same 38 products, 0 missing fields,
+  0 dead pictures, 0 of 375 prices off the page (was 340 of 529). Walked at 1400 and 390. NOT live: needs Nine's ship.

@@ -17,6 +17,9 @@ import { JSDOM } from 'jsdom'
 process.env.SUPABASE_URL ||= 'http://localhost:54321'
 process.env.SUPABASE_SERVICE_ROLE_KEY ||= 'test-service-role-key'
 
+// Production's FRONTEND_URL is the bare domain, which 307s to www. The feed has
+// to name the page that answers (and that every page's canonical names).
+process.env.FRONTEND_URL = 'https://imaginethisprinted.com'
 const SITE = 'https://www.imaginethisprinted.com'
 const G = 'http://base.google.com/ns/1.0'
 
@@ -26,9 +29,13 @@ const METAL = 'aaaaaaaa-0000-4000-8000-000000000003'
 const TOY = 'aaaaaaaa-0000-4000-8000-000000000004'
 const BLANK = 'aaaaaaaa-0000-4000-8000-000000000005'
 const DRAFT = 'aaaaaaaa-0000-4000-8000-000000000006'
+const LIVE_TEE = 'aaaaaaaa-0000-4000-8000-000000000007'
+const UPLOAD_TEE = 'aaaaaaaa-0000-4000-8000-000000000008'
+const ART_ONLY = 'aaaaaaaa-0000-4000-8000-000000000009'
 const GRUMPY = '868b54ed-1568-473e-a508-5e850fdd965b'
 
 const img = (name: string) => `https://storage.googleapis.com/itp/mockups/${name}.png`
+const gcs = (path: string) => `https://storage.googleapis.com/imagine-this-printed-main/${path}`
 
 const rows: any[] = [
   {
@@ -47,7 +54,35 @@ const rows: any[] = [
   {
     id: METAL, slug: 'orbit', name: 'Orbit Metal Print', status: 'active', is_active: true, product_type: 'physical',
     description: 'Orbit.', price: 8.95, category: 'metal-art', sizes: ['4x6', '8x10'], colors: [],
-    images: [img('orbit')], metadata: {}
+    // As the live row stores it: the art first, then the print on a wall.
+    images: [gcs('ai-products/mrs-imagine/x/orbit-a1-1.png'), gcs('mockups/orbit/metal_wall/orbit-metal_wall-1.png')], metadata: {}
+  },
+  {
+    // A Step Flow row as live stores it: no metadata.assets, so the raw design
+    // is only recognisable by the folder it sits in.
+    id: LIVE_TEE, slug: 'ghost-tee', name: 'Ghost Tee', status: 'active', is_active: true, product_type: 'physical',
+    description: 'Boo.', price: 25, category: 'shirts', sizes: ['S'], colors: ['#FFFFFF', '#000000'],
+    images: [
+      gcs('graphics/ghost/original/ghost-1.png'),
+      gcs('mockups/ghost/ghost_mannequin/ghost-ghost_mannequin-1.png'),
+      gcs('users/system/mockups/aaaa-details-1788.png'),
+      gcs('graphics/ghost/watermarked/ghost-design-watermarked-1.png'),
+      'https://api.imaginethisprinted.com/api/media/design-library/halloween/021.png',
+      gcs('products/real-photos/aaaa/front.jpg')
+    ],
+    metadata: { shirt_color: 'black', ai_generated: true }
+  },
+  {
+    // Nothing but a hand upload: that photo still lists the product.
+    id: UPLOAD_TEE, slug: 'upload-tee', name: 'Upload Tee', status: 'active', is_active: true, product_type: 'physical',
+    description: 'Up.', price: 25, category: 'shirts', sizes: ['S'], colors: ['maroon'],
+    images: [gcs('products/handmade.jpg'), gcs('graphics/up/original/up-1.png')], metadata: {}
+  },
+  {
+    // Only the raw design: nothing Google may be shown, so no item at all.
+    id: ART_ONLY, slug: 'art-only', name: 'Art Only Tee', status: 'active', is_active: true, product_type: 'physical',
+    description: 'Art.', price: 25, category: 'shirts', sizes: ['S'], colors: ['black'],
+    images: [gcs('graphics/art/original/art-1.png')], metadata: {}
   },
   {
     id: TOY, slug: 'raptor', name: 'Raptor Toy', status: 'active', is_active: true, product_type: 'physical',
@@ -151,33 +186,38 @@ describe('GET /api/seo/products.xml', () => {
     expect(new Set(ids).size).toBe(ids.length)
   })
 
-  it('leaves out blanks, drafts and IP-held products', async () => {
+  it('leaves out blanks, drafts, IP-held products and a shirt with no picture but its raw art', async () => {
     const { items } = await fetchFeed()
     const groups = new Set(items.map(i => i.g('item_group_id')[0] || i.g('id')[0]))
-    expect(groups).toEqual(new Set([TEE, HOODIE, METAL, TOY]))
+    expect(groups).toEqual(new Set([TEE, HOODIE, METAL, TOY, LIVE_TEE, UPLOAD_TEE]))
   })
 
-  it('apparel is one item per size per colour, priced like the checkout line', async () => {
+  it('apparel is one item per size, priced like the checkout line', async () => {
     const { items } = await fetchFeed()
     const tee = items.filter(i => i.g('item_group_id')[0] === TEE)
-    // Stored S/M/2XL/4XL plus the youth band the page appends; × Black/White.
-    const sizes = Array.from(new Set(tee.map(i => i.g('size')[0])))
-    expect(sizes).toEqual(['S', 'M', '2XL', '4XL', 'YXS', 'YS', 'YM', 'YL', 'YXL'])
-    expect(tee.length).toBe(sizes.length * 2)
-    expect(new Set(tee.map(i => i.g('color')[0]))).toEqual(new Set(['Black', 'White']))
+    // Stored S/M/2XL/4XL plus the youth band the page appends.
+    expect(tee.map(i => i.g('size')[0])).toEqual(['S', 'M', '2XL', '4XL', 'YXS', 'YS', 'YM', 'YL', 'YXL'])
     for (const it of tee) {
       const size = it.g('size')[0]
       expect(it.g('price')[0]).toBe(`${(priceOf(TEE, size) / 100).toFixed(2)} USD`)
       expect(it.g('gender')).toEqual(['unisex'])
       expect(it.g('age_group')).toEqual([size.startsWith('Y') ? 'kids' : 'adult'])
+      // Lands on the page opened on this size, so the page shows this price.
+      expect(it.plain('link')).toMatch(new RegExp(`/product/[^?]+\\?size=${encodeURIComponent(size)}$`))
     }
     // The size surcharge is really in there.
     expect(tee.find(i => i.g('size')[0] === '2XL')!.g('price')[0]).toBe('27.50 USD')
     expect(tee.find(i => i.g('size')[0] === 'YM')!.g('price')[0]).toBe('22.00 USD')
 
-    // No colour picker: the one garment colour it was made on.
-    const hoodie = items.filter(i => i.g('item_group_id')[0] === HOODIE)
-    expect(hoodie.every(i => i.g('color')[0] === 'Black')).toBe(true)
+  })
+
+  it('lists apparel only in the colour its pictures show', async () => {
+    const { items } = await fetchFeed()
+    const colorsOf = (id: string) => Array.from(new Set(items.filter(i => i.g('item_group_id')[0] === id).map(i => i.g('color')[0])))
+    expect(colorsOf(HOODIE)).toEqual(['Black'])     // no colour picker: the garment it was made on
+    expect(colorsOf(LIVE_TEE)).toEqual(['Black'])   // offers White too, but was shot on black
+    expect(colorsOf(TEE)).toEqual(['Black'])        // no shirt_color: the first colour offered
+    expect(colorsOf(UPLOAD_TEE)).toEqual(['Maroon'])
   })
 
   it('metal prints are one item per panel size at the panel price', async () => {
@@ -187,15 +227,41 @@ describe('GET /api/seo/products.xml', () => {
       ['4x6', `${(priceOf(METAL, '4x6') / 100).toFixed(2)} USD`],
       ['8x10', `${(priceOf(METAL, '8x10') / 100).toFixed(2)} USD`]
     ])
+    expect(metal.map(i => i.plain('link').split('?')[1])).toEqual(['size=4x6', 'size=8x10'])
   })
+
+  const imagesOf = (items: Awaited<ReturnType<typeof fetchFeed>>['items'], id: string) => {
+    const it = items.find(i => (i.g('item_group_id')[0] || i.g('id')[0]) === id)!
+    return [...it.g('image_link'), ...it.g('additional_image_link')]
+  }
 
   it('images follow the product-page gallery and never carry the print file', async () => {
     const { items } = await fetchFeed()
-    const tee = items.find(i => i.g('item_group_id')[0] === TEE)!
-    const all = [...tee.g('image_link'), ...tee.g('additional_image_link')]
+    const all = imagesOf(items, TEE)
     expect(all).toEqual([img('lion/ghost_mannequin/front'), img('watermarked'), img('raw-art')])
     expect(all).not.toContain(img('print-file'))
     expect(all).not.toContain(img('dtf'))
+  })
+
+  it('shows garment shots and real photos, never bare art, a watermark or the size-chart card', async () => {
+    const { items } = await fetchFeed()
+    expect(imagesOf(items, LIVE_TEE)).toEqual([
+      gcs('mockups/ghost/ghost_mannequin/ghost-ghost_mannequin-1.png'),
+      gcs('products/real-photos/aaaa/front.jpg')
+    ])
+    expect(imagesOf(items, METAL)).toEqual([gcs('mockups/orbit/metal_wall/orbit-metal_wall-1.png')])
+    expect(imagesOf(items, UPLOAD_TEE)).toEqual([gcs('products/handmade.jpg')])
+  })
+
+  it('declares AI-written copy the way Google asks, next to the plain title and description', async () => {
+    const { items } = await fetchFeed()
+    const ai = items.find(i => i.g('item_group_id')[0] === LIVE_TEE)!
+    expect(ai.plain('title')).toBe('Ghost Tee')
+    expect(ai.g('structured_title').map(t => t.trim())).toEqual(['trained_algorithmic_mediaGhost Tee'])
+    expect(ai.g('structured_description').map(t => t.trim())).toEqual(['trained_algorithmic_mediaBoo.'])
+    expect(ai.g('digital_source_type')).toEqual(['trained_algorithmic_media', 'trained_algorithmic_media'])
+    const human = items.find(i => i.g('item_group_id')[0] === UPLOAD_TEE)!
+    expect(human.g('structured_title')).toEqual([])
   })
 
   it('description is plain text', async () => {

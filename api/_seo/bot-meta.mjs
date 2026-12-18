@@ -37,9 +37,13 @@ export const isBotUserAgent = (ua) => BOT_UA_RE.test(String(ua || ''))
 // The full column list. If a deployment's products table predates any of these
 // columns PostgREST answers 400 and we retry with the guaranteed-present set —
 // degraded meta beats no meta.
+// `sizes` is what a ?size= link is checked against (the page reads the column
+// too), so it is in BOTH lists: on ITP prod the full list is always rejected
+// (no products.in_stock column, seen 2026-10-31), so the minimal one is the
+// list every bot render actually reads.
 const PRODUCT_COLUMNS =
-  'id,slug,name,description,price,images,category,metadata,sku,in_stock,stock_quantity,track_inventory,allow_backorder,is_digital,meta_title,meta_description,search_keywords'
-const PRODUCT_COLUMNS_MINIMAL = 'id,slug,name,description,price,images,category,metadata,meta_title,meta_description'
+  'id,slug,name,description,price,images,category,metadata,sizes,sku,in_stock,stock_quantity,track_inventory,allow_backorder,is_digital,meta_title,meta_description,search_keywords'
+const PRODUCT_COLUMNS_MINIMAL = 'id,slug,name,description,price,images,category,metadata,sizes,meta_title,meta_description'
 
 // The card image api/share-card.mjs renders (Facebook's recommended link size).
 const CARD_WIDTH = 1200
@@ -136,10 +140,15 @@ const STATIC_PAGES = {
  * Resolve a request path to a <head> fragment, or null when the path has no
  * bot-specific treatment (caller serves the plain shell).
  *
+ * `size` is the request's ?size= (a product-feed variant link). A product page
+ * prices its Product JSON-LD offer at that size; everything else ignores it.
+ *
  * @returns {Promise<string|null>}
  */
-export async function resolveHeadForPath(pathname, { supabaseUrl, anonKey, siteUrl = SITE_URL } = {}) {
+export async function resolveHeadForPath(pathname, { supabaseUrl, anonKey, siteUrl = SITE_URL, size } = {}) {
   const cfg = { supabaseUrl: String(supabaseUrl || '').replace(/\/$/, ''), anonKey, siteUrl }
+  // ?size=a&size=b arrives as an array; the page reads the first one too.
+  const sizeParam = Array.isArray(size) ? size[0] : size
   const path = '/' + String(pathname || '/').split('?')[0].replace(/^\/+/, '').replace(/\/+$/, '')
   const org = buildOrganizationJsonLd(siteUrl)
 
@@ -159,11 +168,11 @@ export async function resolveHeadForPath(pathname, { supabaseUrl, anonKey, siteU
   }
 
   if (path.startsWith('/product/')) {
-    return renderProduct(decodeURIComponent(path.slice('/product/'.length)), cfg, org)
+    return renderProduct(decodeURIComponent(path.slice('/product/'.length)), cfg, org, { size: sizeParam })
   }
 
   if (path.startsWith('/p/')) {
-    return renderProduct(decodeURIComponent(path.slice('/p/'.length)), cfg, org, { short: true })
+    return renderProduct(decodeURIComponent(path.slice('/p/'.length)), cfg, org, { short: true, size: sizeParam })
   }
 
   if (path === '/catalog' || path.startsWith('/catalog/')) {
@@ -219,7 +228,7 @@ async function findProduct(key, cfg, { short }) {
   return {}
 }
 
-async function renderProduct(key, cfg, org, { short = false } = {}) {
+async function renderProduct(key, cfg, org, { short = false, size } = {}) {
   const { siteUrl } = cfg
   if (!key) return null
 
@@ -258,7 +267,7 @@ async function renderProduct(key, cfg, org, { short = false } = {}) {
   // list (images[0] can be the transparent print file, not a product photo).
   const photo = shareImageFor(product)
   const ordered = photo ? { ...product, images: [photo, ...(product.images || []).filter((u) => u !== photo)] } : product
-  const productLd = buildProductJsonLd(ordered, { canonical, description, siteUrl })
+  const productLd = buildProductJsonLd(ordered, { canonical, description, siteUrl, size })
   const card = shareCardUrl(product, siteUrl)
 
   const crumbs = [HOME_CRUMB, { name: 'Catalog', url: '/catalog' }]
@@ -277,7 +286,8 @@ async function renderProduct(key, cfg, org, { short = false } = {}) {
       imageWidth: card ? CARD_WIDTH : undefined,
       imageHeight: card ? CARD_HEIGHT : undefined,
       imageAlt: shareName(product.name),
-      price: product.price,
+      // The offer's price, so a ?size= link's product:price tag agrees with it.
+      price: productLd.offers ? productLd.offers.price : product.price,
       type: 'product',
       keywords: product.search_keywords || undefined,
       siteUrl

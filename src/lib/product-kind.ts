@@ -259,6 +259,35 @@ export function sizePriceDelta(product: Pick<Product, 'category' | 'metadata'>, 
   return 0
 }
 
+/**
+ * The size a `?size=` link names, as this listing spells it, or undefined when
+ * it names none of the listing's sizes (case-insensitive, trimmed). Product-feed
+ * variant links (/product/<slug>?size=2XL) open the page on that size.
+ */
+export function linkedSizeFor(
+  product: Pick<Product, 'category' | 'metadata' | 'sizes'>,
+  sizeParam: string | null | undefined
+): string | undefined {
+  const wanted = String(sizeParam ?? '').trim().toLowerCase()
+  if (!wanted) return undefined
+  return sizeChoicesFor(product).find(sz => String(sz).toLowerCase() === wanted)
+}
+
+/**
+ * What one unit of the picked size costs on the product page: the size's base
+ * (a metal panel's own price) plus its tee/hoodie delta, floored at 0 like
+ * order-pricing.ts. The headline AND the Product JSON-LD offer read this, and
+ * the bot renderer reads the same function (api/_seo/sized-offer.gen.mjs), so
+ * the price Google sees on a ?size= link is the one the feed listed.
+ */
+export function sizedUnitPrice(
+  product: Pick<Product, 'price' | 'category' | 'metadata' | 'sizes'>,
+  size?: string | null
+): number {
+  const base = unitBasePrice(product, size)
+  return size ? Math.max(0, base + sizePriceDelta(product, size)) : base
+}
+
 /** '+$2.50' / '-$3.00'; '' for no change. */
 export function formatPriceDelta(delta: number): string {
   if (!delta) return ''
