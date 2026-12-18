@@ -32,6 +32,7 @@ import { MockupProgressPanel } from '../components/MockupProgressPanel'
 import { PromoPricingModal } from '../components/PromoPricingModal'
 import { COLOR_PRESETS, getColorName, isLightSwatch } from '../utils/color-presets'
 import AdminInvoiceManagement from '../components/AdminInvoiceManagement'
+import AdminWholesaleApplications from '../components/AdminWholesaleApplications'
 import AdminVirtualTryOnReport from '../components/AdminVirtualTryOnReport'
 import AdminProductEditModal from '../components/admin/AdminProductEditModal'
 
@@ -60,14 +61,14 @@ const ASSIGNABLE_ROLES: { value: User['role']; label: string; blurb: string; pri
   { value: 'admin', label: 'Admin', blurb: 'Full control of the platform — roles, payouts, ITC, every dashboard. Grant sparingly.', privileged: true },
 ]
 
-const ADMIN_TABS = ['overview', 'users', 'products', 'creator-products', 'inventory', 'materials', 'outbox', 'designs', 'audit', 'support', 'pricing', 'coupons', 'gift-cards', 'connect', 'invoices'] as const
+const ADMIN_TABS = ['overview', 'users', 'products', 'creator-products', 'inventory', 'materials', 'outbox', 'designs', 'audit', 'support', 'pricing', 'coupons', 'gift-cards', 'connect', 'invoices', 'wholesale'] as const
 type AdminTab = typeof ADMIN_TABS[number]
 
 const TAB_TITLES: Record<AdminTab, string> = {
   overview: 'Overview', users: 'Users', products: 'Products', 'creator-products': 'Creator Products',
   inventory: 'Inventory', materials: 'Filament & Paint', outbox: 'Social Outbox', designs: 'Designs',
   audit: 'Audit', support: 'Support', pricing: 'Pricing', coupons: 'Coupons', 'gift-cards': 'Gift Cards',
-  connect: 'Cash Out', invoices: 'Invoices',
+  connect: 'Cash Out', invoices: 'Invoices', wholesale: 'Wholesale',
 }
 
 function SegmentedToggle<T extends string>({ value, onChange, options }: {
@@ -3457,6 +3458,13 @@ const AdminDashboard: React.FC = () => {
         {
           selectedTab === 'invoices' && (
             <AdminInvoiceManagement />
+          )
+        }
+
+        {/* Wholesale Tab - shops that applied, approve or decline */}
+        {
+          selectedTab === 'wholesale' && (
+            <AdminWholesaleApplications />
           )
         }
 

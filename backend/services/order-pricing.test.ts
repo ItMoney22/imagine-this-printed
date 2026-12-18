@@ -1081,6 +1081,68 @@ describe('wholesale tier discount', () => {
   })
 })
 
+// Task 7bb63cbd: blank tees sell at cost plus 15%, and a creator is paid from the full
+// price, so a tier on either sold them at a loss.
+describe('what a wholesale tier does not come off', () => {
+  const BLANK = '33333333-3333-3333-3333-333333333333'
+  const CREATOR = '44444444-4444-4444-4444-444444444444'
+  const asked: string[][] = []
+  const deps = (tier: 'bronze' | 'silver' | 'gold' | 'platinum' | null) => makeFakeDeps({
+    fetchProductPrices: async () => new Map([[PRODUCT_A, 25], [PRODUCT_B, 24.99], [BLANK, 3.29], [CREATOR, 24.99]]),
+    fetchBlankPricing: async () => new Map([[BLANK, BLANK_PRICING]]),
+    fetchBundleEligibleIds: async () => new Set([PRODUCT_B]),
+    fetchNoWholesaleTierIds: async ids => { asked.push(ids); return new Set([BLANK, CREATOR].filter(id => ids.includes(id))) },
+    fetchWholesaleTier: async () => tier
+  })
+  const price = (tier: 'bronze' | 'silver' | 'gold' | 'platinum' | null, items: any[]) => calculateOrderPricing(
+    { items, shippingAddress: { state: 'OR' }, shipping: { type: 'pickup', clientAmountCents: 0 }, userId: 'wholesale-user-1' },
+    deps(tier)
+  )
+
+  it('a blank tee and a creator shirt on their own get nothing off, at every tier', async () => {
+    for (const tier of ['bronze', 'silver', 'gold', 'platinum'] as const) {
+      const blank = await price(tier, [{ productId: BLANK, quantity: 10, selectedSize: 'L', selectedColor: 'Black' }])
+      expect([blank.wholesaleDiscountCents, blank.totalCents]).toEqual([0, 3290])
+      const creator = await price(tier, [{ productId: CREATOR, quantity: 1 }])
+      expect([creator.wholesaleDiscountCents, creator.totalCents]).toEqual([0, 2499])
+    }
+  })
+
+  it('in a mixed cart the tier comes off everything else', async () => {
+    const result = await price('silver', [
+      { productId: PRODUCT_A, quantity: 2, selectedSize: '2XL' }, // (25 + 2.50) x 2 = 55.00
+      { productId: PRODUCT_B, quantity: 2 }, // 2 for $25
+      { productId: BLANK, quantity: 3, selectedSize: '2XL', selectedColor: 'White' }, // 5.92 x 3 = 17.76
+      { productId: CREATOR, quantity: 1 } // 24.99
+    ])
+    expect(result.errors).toEqual([])
+    expect(result.productSubtotalCents).toBe(5500 + 2500 + 1776 + 2499)
+    expect(result.wholesaleDiscountCents).toBe(1375) // 25% of 55.00, not of 122.75
+  })
+
+  it('a pair of 2 for $25 shirts stays $25, and one on its own gets the tier', async () => {
+    const off = async (tier: 'silver' | 'platinum', quantity: number, selectedSize?: string) => {
+      const r = await price(tier, [{ productId: PRODUCT_B, quantity, selectedSize }])
+      return [r.productSubtotalCents, r.wholesaleDiscountCents]
+    }
+    expect(await off('silver', 1)).toEqual([2500, 625])
+    expect(await off('silver', 2)).toEqual([2500, 0])
+    expect(await off('silver', 3)).toEqual([5000, 625])
+    expect(await off('silver', 4)).toEqual([5000, 0])
+    expect(await off('silver', 2, '2XL')).toEqual([3000, 125]) // 25% of the two $2.50 extras
+    // The pair must never cost more than two singles, or nobody should take it.
+    expect(2500).toBeLessThan(2 * (2500 - (await off('platinum', 1))[1]))
+  })
+
+  it('reads the database for an approved buyer only', async () => {
+    asked.length = 0
+    await price(null, [{ productId: BLANK, quantity: 1, selectedSize: 'L' }])
+    expect(asked).toEqual([])
+    await price('bronze', [{ productId: PRODUCT_A, quantity: 1 }])
+    expect(asked).toEqual([[PRODUCT_A]])
+  })
+})
+
 // Watchtower task 188ead33 — end-to-end proof that the checkout orchestrator
 // actually wires the signed shipping quote and the custom-item price
 // resolver through, not just the unit-level pure functions above.

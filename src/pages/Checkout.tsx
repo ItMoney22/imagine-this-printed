@@ -35,6 +35,8 @@ const stripePromise = loadStripe(import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY)
 interface ServerPricing {
   subtotal: number
   discount: number
+  /** The part of `discount` that is the buyer's wholesale tier; 0 or absent for everyone else. */
+  wholesaleDiscount?: number
   shipping: number
   tax: number
   taxRate: number
@@ -517,7 +519,10 @@ const Checkout: React.FC = () => {
   const tax = serverPricing?.tax ?? 0
   // ITC credit converts to USD at rate of 1 ITC = $0.01
   const itcCreditUSD = itcCreditAmount * 0.01
-  const totalUSD = Math.max(0, usdTotal + shipping + tax - itcCreditUSD)
+  // Only the server knows a buyer's wholesale tier. Leaving it out of the total kept
+  // the server refusing the amount, so an approved buyer could never pay by card.
+  const wholesaleDiscount = serverPricing?.wholesaleDiscount ?? 0
+  const totalUSD = Math.max(0, usdTotal + shipping + tax - itcCreditUSD - wholesaleDiscount)
   const totalITC = itcTotal
 
   // Calculate max ITC that can be applied (user's balance, capped at order total in ITC)
@@ -1873,6 +1878,12 @@ const Checkout: React.FC = () => {
                     <div className="flex justify-between text-green-600">
                       <span>Discount ({appliedCoupon?.code})</span>
                       <span>-${discount.toFixed(2)}</span>
+                    </div>
+                  )}
+                  {wholesaleDiscount > 0 && (
+                    <div className="flex justify-between text-green-600">
+                      <span>Wholesale discount</span>
+                      <span>-${wholesaleDiscount.toFixed(2)}</span>
                     </div>
                   )}
                   {itcCreditAmount > 0 && (

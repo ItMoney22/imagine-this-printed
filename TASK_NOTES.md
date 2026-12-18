@@ -189,6 +189,75 @@ Decisions:
   designer's sale inside their own store counted twice). Run read-only on the live database, both real vendors read $0.00.
 - 2026-12-17 (dr-dill): walked on a local build at 390 and 1400 as three throwaway vendors, 115 of 115
   (E:/memory/watchtower/assets/deb5fa17/walk.mjs). Full run 3,870 tests green. NOT live: the page and the API ship together.
+## Current request (2026-12-17) — the wholesale Products tab sold one made-up shirt (task 7bb63cbd, dr-dill)
+
+An approved buyer's Products tab showed one shirt typed into the page, with made-up prices, stock and lead time, and five
+controls that did nothing. It now lists the published products at the buyer's own tier, each opening its product page.
+
+Built on 3843b89f (task 5f977c5a, SHIP 61320f32), which is the approve path the card asked for first.
+
+Decisions:
+- 25% is right for silver. The typed-in shirt's 30% was never charged by anything. The rates now live once, in
+  `backend/shared/wholesale.ts`; the checkout, the portal and the tier list read them.
+- The tab prices from the rate the server sent with the account, rounded like the checkout.
+- A pair of "2 for $25" shirts stays $25 for a wholesale buyer; one on its own gets the tier. The tier used to stack on
+  the deal, down to $6.88 a shirt at platinum. Asked as card 128a1f3d; the board handed it back as an agent's call.
+- Blank tees and creators' own apparel get no tier, in the checkout as well as on the tab. Blanks sell at cost plus 15%
+  (David 2026-10-07), so every tier sold them under cost. A creator is paid from the full price, so silver on Walk By
+  Faith would have paid Darrell $14.24 out of $18.74. 0 buyers today, so nobody's price changes.
+- Add to Quote is gone: there is no quote flow, and the product page's cart takes the order. No minimum order, stock or
+  lead time is shown, because nothing real is behind them.
+- Category, sort and search stay and work, styled like the shop's own catalog page.
+
+### File shortlist (approved scope — 2026-12-17 wholesale Products tab)
+- `backend/shared/wholesale.ts` + `.test.ts` (new), `backend/services/order-pricing.ts` + `.test.ts`
+- `src/components/WholesaleProducts.tsx` + `.test.tsx` (new), `src/lib/wholesale-price.ts` (new)
+- `src/pages/WholesalePortal.tsx` + `.test.tsx`, `src/utils/wholesale-pricing.ts` (rates only)
+- `backend/utils/wholesale-emails.ts` + `.test.ts` (one sentence), `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-17 (dr-dill): built, with 17 new tests across the checkout price, the shared rates, the tab and the email.
+  283 files / 3,915 tests green, 22 deliberate breaks caught. Merged with 27f05aeb and 41c7557f: 292 files green.
+- 2026-12-17 (dr-dill): walked on a local copy with the 45 live products at 390 and 1400, 119 checks: apply, approve as
+  silver, every control, Neon Koi into the cart, checkout takes $6.25 off $25.00. All 45 prices (and 16 "2 for $25" pairs)
+  match what the server charges at all four tiers. Walk and screenshots: `E:/memory/watchtower/assets/7bb63cbd/`.
+
+## Current request (2026-12-17) — nobody could become a wholesale buyer (task 5f977c5a, dane-marsh)
+
+The Apply form saved an application and promised an answer, but no code ever approved or declined one. This adds the
+admin's list with Approve and Decline, fixes Quick Reorder's 500, and fixes the portal's tabs at 390 px.
+
+Decisions:
+- The list is its own tab in the admin, `/admin?tab=wholesale` (People > Wholesale). The application email already linked there.
+- Columns on user_profiles, read from the live schema 2026-12-17: role, wholesale_status, wholesale_tier, credit_limit
+  (numeric), payment_terms (integer days). Approve also copies company_name, business_type and tax_id, or the buyer's page
+  greets "Your Company".
+- The server has no default for tier, credit limit or terms: a missing one is a 400. The form starts at $0 credit, due at
+  checkout, and no tier.
+- Only a customer (or wholesale) account can be approved. Approving an admin, vendor or founder would take that role away.
+- Checkout still charges every order in full. Credit limit and terms are only shown, so the form and the email say so.
+- Scope grew by checkout (2026-12-17): the server takes the tier off and refuses any other total, and the page never knew
+  about the tier, so an approved buyer could not pay by card. Approving people without this would have locked them out.
+
+### File shortlist (approved scope — 2026-12-17 wholesale approve/decline)
+- `backend/routes/wholesale.ts`, `backend/routes/wholesale.account.test.ts`
+- `backend/routes/stripe.ts` (one field in the pricing answer), `src/pages/Checkout.tsx`,
+  `src/pages/Checkout.wholesale.test.tsx` (new)
+- `backend/utils/wholesale-emails.ts` + `.test.ts` (new), `backend/utils/email.ts` (two senders)
+- `src/components/AdminWholesaleApplications.tsx` + `.test.tsx` (new), `src/pages/AdminDashboard.tsx` (tab only),
+  `src/components/admin/AdminShell.tsx` + `.test.ts` (nav item), `src/components/AdminNotificationBell.tsx` and
+  `src/types/index.ts` (a wholesale alert opens the tab)
+- `src/pages/WholesalePortal.tsx` + `.test.tsx` (tabs at 390, credit tile, reorder error text)
+- `src/index.css` (.form-input / .form-select, used on 6 pages and never defined), `src/components/Footer.tsx` (link)
+
+### Work log (append-only)
+- 2026-12-17 (dane-marsh): checkout reproduced first: a Silver buyer's $57.00 was refused for $44.50 and sent again. The
+  server now returns `wholesaleDiscount`, and the page takes it off and shows the line.
+- 2026-12-17 (dane-marsh): list, approve, decline, both emails, reorder, tabs, form boxes and footer link built.
+- 2026-12-17 (dane-marsh): walked on a local build at 390 and 1400 with four throwaway people, 87 of 87 checks, all rows
+  removed. Stripe was faked in the local process (the shared .env holds the live key) and the admin existed only there. Kit:
+  E:/memory/watchtower/assets/5f977c5a/walk.mjs. NOT live: needs main + both Fly apps.
+
 ## Current request (2026-12-16) — I AM may sell its partners a shirt at ITP's own price (task ac55c053, amelia-chan)
 
 David 12/15 (ITW card c2d08c17, option A): partners stay at $12 a shirt, and I AM pays ITP's 3% out of its own pocket.

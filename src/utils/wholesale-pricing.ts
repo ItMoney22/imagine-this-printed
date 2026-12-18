@@ -1,4 +1,5 @@
 import type { WholesaleProduct, WholesalePricing, BulkDiscount } from '../types'
+import { WHOLESALE_TIER_DISCOUNT_RATES } from '../../backend/shared/wholesale'
 
 export interface PricingCalculation {
   basePrice: number
@@ -51,7 +52,7 @@ export class WholesalePricingCalculator {
       name: 'Bronze Tier',
       description: 'Entry level wholesale pricing',
       minimumOrderValue: 500,
-      discountPercentage: 0.15, // 15% off retail
+      discountPercentage: WHOLESALE_TIER_DISCOUNT_RATES.bronze,
       paymentTerms: 15, // 15 days
       creditLimit: 5000,
       perks: [
@@ -66,7 +67,7 @@ export class WholesalePricingCalculator {
       name: 'Silver Tier',
       description: 'Growing business pricing',
       minimumOrderValue: 1000,
-      discountPercentage: 0.25, // 25% off retail
+      discountPercentage: WHOLESALE_TIER_DISCOUNT_RATES.silver,
       paymentTerms: 30, // 30 days
       creditLimit: 15000,
       perks: [
@@ -82,7 +83,7 @@ export class WholesalePricingCalculator {
       name: 'Gold Tier',
       description: 'Established business pricing',
       minimumOrderValue: 2500,
-      discountPercentage: 0.35, // 35% off retail
+      discountPercentage: WHOLESALE_TIER_DISCOUNT_RATES.gold,
       paymentTerms: 45, // 45 days
       creditLimit: 35000,
       perks: [
@@ -99,7 +100,7 @@ export class WholesalePricingCalculator {
       name: 'Platinum Tier',
       description: 'Enterprise-level pricing',
       minimumOrderValue: 5000,
-      discountPercentage: 0.45, // 45% off retail
+      discountPercentage: WHOLESALE_TIER_DISCOUNT_RATES.platinum,
       paymentTerms: 60, // 60 days
       creditLimit: 75000,
       perks: [

@@ -3,7 +3,7 @@ import { Link, useLocation } from 'react-router-dom'
 import {
   LayoutDashboard, ShoppingCart, MessageCircle, Sparkles, Package, Image as ImageIcon,
   FlaskConical, Shirt, Layers, Tag, Ticket, Mail, Users, ScrollText, Gift, Banknote,
-  FileText, Boxes, Send, Palette, CheckCircle2, ArrowLeft,
+  FileText, Boxes, Send, Palette, CheckCircle2, ArrowLeft, Building2,
   type LucideIcon,
 } from 'lucide-react'
 import { useSidebar } from '../../context/SidebarContext'
@@ -63,6 +63,7 @@ export const ADMIN_NAV: AdminNavGroup[] = [
     title: 'People',
     items: [
       { label: 'Users', to: '/admin?tab=users', icon: Users, hint: 'Accounts, roles and wallets' },
+      { label: 'Wholesale', to: '/admin?tab=wholesale', icon: Building2, hint: 'Shops asking for wholesale prices' },
       { label: 'Audit', to: '/admin?tab=audit', icon: ScrollText },
     ],
   },
