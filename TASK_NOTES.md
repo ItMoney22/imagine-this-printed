@@ -64,6 +64,17 @@ Decisions:
   auth, 12 red first; 13 deliberate breaks all caught, a literal /variations copy turns 12 red. verify green: 244 files,
   3212 tests. Sizing query NOT run on prod: Sifu refused the only key that reaches it, so it went to Nine on a card.
 
+## Current request (2026-12-18): ITP Manage order: buttons fit at 390, right Fulfilment box for Etsy and coin-paid orders (task 331b09b0, sal-moretti)
+
+### File shortlist (approved scope, 2026-12-18 button row + fulfilment box)
+- `src/pages/OrderManagement.tsx` (the Refund Order / Save Changes / Cancel row, and where the Fulfilment Method box gets its answer)
+- `src/pages/OrderManagement.manage.test.tsx`
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-18 (sal-moretti): built on 9ad25f0a. On a phone Refund Order takes its own line above Save Changes and Cancel; from 640 px up all three share one line as before. An Etsy order says "Ships to the customer" with its shipping_amount as dollars. An order paid in full with coins reads metadata.shipping_type / shipping_method / pickup_appointment, so a pickup shows its appointment and "Customer Address (pickup order)", and a shipped one shows the rate picked. Those fields come straight from the buyer's browser, so anything that is not text is dropped. A coin order with none of them keeps the "predates" warning.
+- 2026-12-18 (sal-moretti): walked the built page at 1400, 390, 360 and 640 with Etsy orders written by the real ingest and coin orders by the real checkout route, on an in-memory database: old screen 46 of 157 checks fail, new screen 0. Evidence E:/memory/watchtower/assets/331b09b0/.
+
 ## Current request (2026-12-18) — Manage shows the whole address and says a prepaid order ships (task f3b9756a, levi-james)
 
 Orders from I AM and ZenTress carry line2 and zip; the order screen read only address and zipCode, so a label typed

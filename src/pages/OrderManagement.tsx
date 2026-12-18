@@ -141,6 +141,35 @@ interface ShippingChoice {
   pickup_appointment?: { date?: string | null; time?: string | null; notes?: string | null } | null
 }
 
+/** The coin checkout saves these as the browser sent them, so anything but text is dropped, not rendered. */
+const plainText = (value: unknown) => (typeof value === 'string' && value.trim()) || null
+
+/**
+ * The choice on an order, or null when none was recorded. An order paid in full with coins
+ * (backend/routes/wallet.ts) has the same answer under other names: metadata.shipping_type,
+ * shipping_method and pickup_appointment, with the cost in shipping_amount.
+ */
+const readShippingChoice = (order: DBOrder): ShippingChoice | null => {
+  const m = order.metadata
+  if (m?.shipping) return m.shipping
+  if (order.payment_method !== 'itc_full' || !(m?.shipping_type || m?.shipping_method)) return null
+  const type = plainText(m.shipping_type)?.toLowerCase() ?? 'shipping'
+  return {
+    type,
+    method: plainText(m.shipping_method)
+      ?? (type === 'pickup' ? 'Local Pickup' : type === 'delivery' ? 'Local Delivery' : 'Standard Shipping'),
+    amount: Number(order.shipping_amount) || 0,
+    pickup_appointment: {
+      date: plainText(m.pickup_appointment?.date),
+      time: plainText(m.pickup_appointment?.time),
+      notes: plainText(m.pickup_appointment?.notes)
+    }
+  }
+}
+
+/** Sold and paid for on another site (I AM, ZenTress, Etsy), which sends no choice: these always ship. */
+const SHIPS_WITHOUT_A_CHOICE = ['vendor_prepaid', 'etsy']
+
 type AdminOrder = Order & {
   /** orders.id — `id` above is the friendly order number. */
   orderId?: string
@@ -153,7 +182,7 @@ type AdminOrder = Order & {
   printStatus?: { status?: string; railStatus?: string; printer?: string; updatedAt?: string } | null
   metadata?: any
   paymentStatus?: string
-  /** orders.payment_method: 'vendor_prepaid' is an order another site already took payment for. */
+  /** orders.payment_method: see SHIPS_WITHOUT_A_CHOICE. */
   paymentMethod?: string | null
   shippingAmount?: number
 }
@@ -312,7 +341,7 @@ const OrderManagement: React.FC = () => {
         } : undefined,
         customerNotes: dbOrder.notes || '',
         internalNotes: dbOrder.internal_notes || '',
-        shippingChoice: (dbOrder.metadata?.shipping as ShippingChoice | undefined) ?? null,
+        shippingChoice: readShippingChoice(dbOrder),
         printStatus: dbOrder.metadata?.print ?? null,
         metadata: dbOrder.metadata,
         // Prefer the order_items rows; fall back to the orders.metadata.items
@@ -1452,8 +1481,7 @@ const OrderManagement: React.FC = () => {
                           </p>
                         )}
                       </>
-                    ) : selectedOrder.paymentMethod === 'vendor_prepaid' ? (
-                      // Another site (I AM, ZenTress) sold it and sends no choice: these always ship.
+                    ) : SHIPS_WITHOUT_A_CHOICE.includes(selectedOrder.paymentMethod || '') ? (
                       <>
                         <p className="text-lg font-bold text-text">Ships to the customer</p>
                         <p className="text-sm text-muted mt-1">
@@ -1598,7 +1626,8 @@ const OrderManagement: React.FC = () => {
                 </div>
               </div>
 
-              <div className="flex space-x-3">
+              {/* On a phone three buttons don't fit on one line, so Refund Order takes its own. */}
+              <div className="flex flex-wrap gap-3">
                 {user?.role === 'admin' &&
                   (selectedOrder.status as string) !== 'refunded' &&
                   selectedOrder.paymentStatus !== 'refunded' &&
@@ -1612,7 +1641,7 @@ const OrderManagement: React.FC = () => {
                       setRefundResponse(null)
                       setShowRefundModal(true)
                     }}
-                    className="flex-1 bg-red-100 hover:bg-red-200 dark:bg-red-900/30 dark:hover:bg-red-900/50 text-red-600 dark:text-red-400 py-3 px-6 rounded-xl font-medium transition-all border border-red-200/20"
+                    className="w-full sm:w-auto sm:flex-1 bg-red-100 hover:bg-red-200 dark:bg-red-900/30 dark:hover:bg-red-900/50 text-red-600 dark:text-red-400 py-3 px-6 rounded-xl font-medium transition-all border border-red-200/20"
                   >
                     Refund Order
                   </button>
@@ -1624,13 +1653,13 @@ const OrderManagement: React.FC = () => {
                     const saved = await updateOrderNotes(selectedOrder.id, internalNotes, customerNotes)
                     if (saved) setShowOrderModal(false)
                   }}
-                  className="flex-1 bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700 text-white py-3 px-6 rounded-xl shadow-lg shadow-purple-500/25 font-medium transition-all"
+                  className="flex-1 bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700 text-white py-3 px-4 sm:px-6 rounded-xl shadow-lg shadow-purple-500/25 font-medium transition-all"
                 >
                   Save Changes
                 </button>
                 <button
                   onClick={() => setShowOrderModal(false)}
-                  className="flex-1 bg-gray-200 dark:bg-gray-700 hover:bg-gray-300 dark:hover:bg-gray-600 text-text py-3 px-6 rounded-xl font-medium transition-all"
+                  className="flex-1 bg-gray-200 dark:bg-gray-700 hover:bg-gray-300 dark:hover:bg-gray-600 text-text py-3 px-4 sm:px-6 rounded-xl font-medium transition-all"
                 >
                   Cancel
                 </button>
