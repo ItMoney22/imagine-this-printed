@@ -354,6 +354,17 @@ describe('the price is the whole order, from the same engine as the card path', 
     nothingHappened()
   })
 
+  it('a refusal says how much of the discount is the wholesale tier, as the card path does', async () => {
+    db.state.tables.user_profiles = [{ id: USER, role: 'wholesale', wholesale_status: 'approved', wholesale_tier: 'silver' }]
+
+    const { status, body } = await pay({ items: [line(TEE, 20)], itcAmount: 2_000 })
+
+    expect(status).toBe(400)
+    expect(body.itcAmount).toBe(1_500)
+    expect(body.pricing).toMatchObject({ discount: 5, wholesaleDiscount: 5 })
+    nothingHappened()
+  })
+
   it('an approved wholesale tier is honoured from the account, not the body', async () => {
     db.state.tables.user_profiles[0] = { id: USER, role: 'wholesale', wholesale_status: 'approved', wholesale_tier: 'gold' }
 

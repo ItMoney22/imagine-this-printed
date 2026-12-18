@@ -750,7 +750,7 @@ const Checkout: React.FC = () => {
   // Calculate product cost in ITC (1 ITC = $0.01) - ITC only covers product cost, NOT shipping/tax.
   // Rounded on whole cents: dividing by 0.01 made a $1.11 cart 112 ITC, and the
   // server refuses any number that isn't its own.
-  const productCostAfterDiscount = Math.max(0, usdTotal - discount)
+  const productCostAfterDiscount = Math.max(0, usdTotal - discount - wholesaleDiscount)
   const productCostInITC = serverProductItc ?? Math.round(productCostAfterDiscount * 100)
   const shippingAndTaxUSD = shipping + tax
   const canPayProductsWithITC = user && userItcBalance >= productCostInITC && productCostInITC > 0

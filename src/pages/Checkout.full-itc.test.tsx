@@ -163,6 +163,20 @@ describe('what the page sends', () => {
   })
 })
 
+it('an approved wholesale buyer sees and states the price after their tier', async () => {
+  answerPay({ success: true, orderId: ORDER })
+  const answer = apiFetch.getMockImplementation()!
+  apiFetch.mockImplementation(async (path: string, init?: unknown) => {
+    const reply = await answer(path, init)
+    return path === INTENT ? { ...reply, pricing: pricing({ subtotal: 20, discount: 5, wholesaleDiscount: 5, total: 15 }) } : reply
+  })
+  await chooseItc()
+
+  fireEvent.click(await payButton('1,500'))
+  await waitFor(() => expect(payCalls()).toHaveLength(1))
+  expect(payCalls()[0].itcAmount).toBe(1_500)
+})
+
 describe('when the server refuses the number', () => {
   it('shows the new total, and the next press states it', async () => {
     answerPay(refusal({ error: 'The total for this order changed, so nothing was charged.', itcAmount: 2_500, pricing: pricing() }), {

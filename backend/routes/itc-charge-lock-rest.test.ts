@@ -762,8 +762,8 @@ describe('process-full-itc-payment: a vendor’s submitted product', () => {
     post('/api/wallet/process-full-itc-payment', {
       items: [{ id: 'line-1', product: { id: SHIRT, name: 'Koi Tee', price: 25, images: [] }, quantity: 1 }],
       itcAmount: 2500,
-      usdEquivalent: '25.00',
       shipping: { email: 'buyer@example.com' },
+      shippingType: 'pickup',
     })
   const vendorBalance = () => rows('user_wallets').find((row) => row.user_id === 'vendor-1')!.itc_balance
 

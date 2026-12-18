@@ -1192,6 +1192,7 @@ router.post('/process-full-itc-payment', requireAuth, async (req: Request, res: 
     const pricingResponse = {
       subtotal: pricing.productSubtotalCents / 100,
       discount: pricing.discountCents / 100,
+      wholesaleDiscount: (pricing.discountCents - pricing.couponDiscountCents) / 100,
       shipping: pricing.shippingCents / 100,
       tax: pricing.taxCents / 100,
       taxRate: pricing.taxRate,
