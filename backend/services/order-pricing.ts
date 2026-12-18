@@ -376,9 +376,15 @@ export interface CalculateOrderPricingInput {
 
 export interface OrderPricingResult {
   productSubtotalCents: number
+  /** Each line's part of productSubtotalCents, in the order of input.items, so
+   *  an order can record what a line cost without trusting the cart's copy.
+   *  Adds up to exactly productSubtotalCents. */
+  lineCents: number[]
   /** Combined coupon + wholesale discount, capped to the subtotal. */
   discountCents: number
   couponDiscountCents: number
+  /** The code that took money off, for recording its use. Null when none applied. */
+  couponId: string | null
   wholesaleDiscountCents: number
   wholesaleTier: 'bronze' | 'silver' | 'gold' | 'platinum' | null
   shippingCents: number
@@ -595,12 +601,14 @@ export function computeSubtotalCents(
   /** Lines whose product is in this set make up `themedCents`, the part of
    *  the subtotal a theme-limited coupon (SPOOKY20) may take money off. */
   themedIds: Set<string> = new Set()
-): { subtotalCents: number; themedCents: number; errors: string[]; warnings: string[] } {
+): { subtotalCents: number; themedCents: number; lineCents: number[]; errors: string[]; warnings: string[] } {
   let subtotalCents = 0
   let themedCents = 0
   let themedBundleQty = 0
   const errors: string[] = []
   const warnings: string[] = []
+  const lineCents: number[] = items.map(() => 0)
+  const bundleLines: { index: number; quantity: number }[] = []
 
   // GAP 4: bundle-eligible items ("2 for $25" — backend/shared/promos.ts)
   // are priced together. Their per-unit extras (plus-size/tier/add-ons)
@@ -614,7 +622,7 @@ export function computeSubtotalCents(
   // other line type).
   let totalEligibleQty = 0
 
-  for (const item of items) {
+  for (const [index, item] of items.entries()) {
     const itemId = String(item.productId ?? '')
     // Eligibility comes from the products ROW (bundleEligibleIds, a DB read) —
     // never from item.isThreeForTwentyFive / item.metadata, which the browser
@@ -625,6 +633,7 @@ export function computeSubtotalCents(
     if (!eligible) {
       const result = computeLineItemCents(item, productPriceMap, customItemPriceMap, blankPricingMap, metalProductIds)
       subtotalCents += result.cents
+      lineCents[index] = result.cents
       if (themedIds.has(itemId)) themedCents += result.cents
       errors.push(...result.errors)
       warnings.push(...result.warnings)
@@ -650,6 +659,8 @@ export function computeSubtotalCents(
     totalEligibleQty += quantity
     const extrasCents = computeExtrasCentsPerUnit(item, id, errors, { bundle: true }) * quantity
     subtotalCents += extrasCents
+    lineCents[index] = extrasCents
+    bundleLines.push({ index, quantity })
     if (themedIds.has(id)) {
       themedCents += extrasCents
       themedBundleQty += quantity
@@ -662,7 +673,18 @@ export function computeSubtotalCents(
   // share of the bundle is an equal per-unit split of it.
   if (themedBundleQty > 0) themedCents += Math.round((bundleCents * themedBundleQty) / totalEligibleQty)
 
-  return { subtotalCents, themedCents, errors, warnings }
+  // The pooled price split over its lines by units. Rounding the running total,
+  // not each share, is what keeps the lines adding up to the exact subtotal.
+  let unitsSoFar = 0
+  let splitSoFar = 0
+  for (const { index, quantity } of bundleLines) {
+    unitsSoFar += quantity
+    const splitNow = Math.round((bundleCents * unitsSoFar) / totalEligibleQty)
+    lineCents[index] += splitNow - splitSoFar
+    splitSoFar = splitNow
+  }
+
+  return { subtotalCents, themedCents, lineCents, errors, warnings }
 }
 
 export interface ResolveShippingInput {
@@ -1103,6 +1125,7 @@ export async function calculateOrderPricing(
 
   // Coupon discount
   let couponDiscountCents = 0
+  let couponId: string | null = null
   let freeShipping = false
   let couponError: string | undefined
   const code = (input.couponCode || '').trim().toUpperCase()
@@ -1139,6 +1162,7 @@ export async function calculateOrderPricing(
       if (!customerCheck.ok) result = { discountCents: 0, freeShipping: false, error: customerCheck.error }
     }
     couponDiscountCents = result.discountCents
+    couponId = row && !result.error ? row.id : null
     freeShipping = result.freeShipping
     couponError = result.error
   }
@@ -1201,8 +1225,10 @@ export async function calculateOrderPricing(
 
   return {
     productSubtotalCents: subtotalCents,
+    lineCents: subtotalResult.lineCents,
     discountCents,
     couponDiscountCents,
+    couponId,
     wholesaleDiscountCents,
     wholesaleTier,
     shippingCents: shippingResult.shippingCents,

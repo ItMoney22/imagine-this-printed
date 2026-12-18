@@ -72,6 +72,20 @@ function extractCouponErrorFromApiError(err: unknown): string | null {
   }
 }
 
+// Same error body again: the plain sentence the server refused with, so a
+// customer never reads the raw "HTTP 400: {...}" text.
+function extractRefusalFromApiError(err: unknown): string | null {
+  if (!(err instanceof Error)) return null
+  const match = err.message.match(/^HTTP \d+: ([\s\S]*)$/)
+  if (!match) return null
+  try {
+    const body = JSON.parse(match[1])
+    return typeof body?.error === 'string' ? body.error : null
+  } catch {
+    return null
+  }
+}
+
 const ExpressCheckout: React.FC<{ total: number, items: any[], shipping: any, orderId: string }> = ({ orderId }) => {
   const { clearCart } = useCart()
   const navigate = useNavigate()
@@ -290,6 +304,10 @@ const Checkout: React.FC = () => {
   // Server-calculated tax/discount/shipping/total, refreshed on every
   // checkout-payment-intent response (success or the amount-mismatch 400).
   const [serverPricing, setServerPricing] = useState<ServerPricing | null>(null)
+  // The product cost in ITC from the server's last refusal. The cart only holds
+  // a copy of each price, so once the server has said otherwise its number is
+  // the one to show and to state, until the order changes.
+  const [serverProductItc, setServerProductItc] = useState<number | null>(null)
   const [formData, setFormData] = useState({
     email: '',
     firstName: '',
@@ -525,6 +543,11 @@ const Checkout: React.FC = () => {
     }
   }, [state.items, totalUSD, shippingCalculation, requiresUSDPayment, discount, itcCreditAmount, rushSelected])
 
+  // A number the server gave for one order says nothing about a changed one.
+  useEffect(() => {
+    setServerProductItc(null)
+  }, [state.items, discount, selectedRate?.id, formData.state, formData.zipCode])
+
   // The box never changes the total, so nothing else re-fires a save for it, and a
   // tick while a call is in flight is dropped by the guard in createPaymentIntent.
   // Checking again as each call lands means the order always ends up with what the
@@ -719,9 +742,11 @@ const Checkout: React.FC = () => {
     )
   }
 
-  // Calculate product cost in ITC (1 ITC = $0.01) - ITC only covers product cost, NOT shipping/tax
+  // Calculate product cost in ITC (1 ITC = $0.01) - ITC only covers product cost, NOT shipping/tax.
+  // Rounded on whole cents: dividing by 0.01 made a $1.11 cart 112 ITC, and the
+  // server refuses any number that isn't its own.
   const productCostAfterDiscount = Math.max(0, usdTotal - discount)
-  const productCostInITC = Math.ceil(productCostAfterDiscount / 0.01)
+  const productCostInITC = serverProductItc ?? Math.round(productCostAfterDiscount * 100)
   const shippingAndTaxUSD = shipping + tax
   const canPayProductsWithITC = user && userItcBalance >= productCostInITC && productCostInITC > 0
 
@@ -757,17 +782,16 @@ const Checkout: React.FC = () => {
     setPaymentError(null)
 
     try {
-      // Call backend to process ITC payment (for product cost only)
+      // The server prices this order itself and charges that. itcAmount is what
+      // the customer was shown: it is only checked, and a mismatch is refused.
       const response = await apiFetch('/api/wallet/process-full-itc-payment', {
         method: 'POST',
         body: JSON.stringify({
           items: state.items,
           itcAmount: productCostInITC,
-          usdEquivalent: (productCostInITC * 0.01).toFixed(2),
           shipping: formData,
-          shippingCost: 0, // Products only - shipping paid separately if needed
-          tax: 0, // Products only - tax paid separately if needed
-          discount: discount,
+          shippingCost: shipping,
+          shippingQuoteToken: selectedRate?.type === 'shipping' ? selectedRate?.token : undefined,
           couponCode: appliedCoupon?.code,
           shippingMethod: shippingCalculation?.selectedRate?.name || 'Standard',
           shippingType: shippingCalculation?.selectedRate?.type || 'shipping',
@@ -793,7 +817,27 @@ const Checkout: React.FC = () => {
       }
     } catch (error: any) {
       console.error('ITC payment error:', error)
-      setPaymentError(error.message || 'Failed to process ITC payment')
+      const pricing = extractPricingFromApiError(error)
+      const refusedCoupon = extractCouponErrorFromApiError(error)
+      if (pricing) setServerPricing(pricing)
+      if (refusedCoupon) {
+        removeCoupon()
+        setCouponError(refusedCoupon)
+        setPaymentError(refusedCoupon)
+      } else if (pricing) {
+        const newCost = Math.round((pricing.subtotal - pricing.discount) * 100)
+        setServerProductItc(newCost)
+        // Past the balance, this box closes and only the card can finish the order.
+        if (newCost > userItcBalance) setPaymentMethod('card')
+        // Shipping or tax brings up its own notice with the way forward.
+        setPaymentError(
+          shipping + pricing.tax > 0
+            ? null
+            : `The total for this order changed to ${newCost.toLocaleString()} ITC. Nothing was charged. Check it, then press Pay again.`
+        )
+      } else {
+        setPaymentError(extractRefusalFromApiError(error) || 'Failed to process ITC payment')
+      }
     } finally {
       setProcessingFullITC(false)
     }
@@ -1429,7 +1473,7 @@ const Checkout: React.FC = () => {
                     <div>
                       <p className="text-sm text-muted">Product Cost</p>
                       <p className="text-2xl font-bold text-amber-500">{productCostInITC.toLocaleString()} ITC</p>
-                      <p className="text-xs text-muted">≈ ${productCostAfterDiscount.toFixed(2)}</p>
+                      <p className="text-xs text-muted">≈ ${(productCostInITC * 0.01).toFixed(2)}</p>
                     </div>
                     <div className="text-right">
                       <p className="text-sm text-muted">Your Balance</p>

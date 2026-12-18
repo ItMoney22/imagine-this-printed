@@ -1312,6 +1312,125 @@ describe('calculateOrderPricing — "2 for $25" bundle end-to-end (GAP 4, Watcht
 // Before this, 4x6 and 8x10 charged the same and the column ($25 from the
 // Etsy anchor) was what got billed.
 // ---------------------------------------------------------------------------
+describe('calculateOrderPricing — what each line cost (task 4d3f88f6)', () => {
+  const eligible = (ids: string[]) => async () => new Set(ids)
+  const prices = (rows: [string, number][]) => async () => new Map(rows)
+
+  it('gives each plain line its own cents, in cart order', async () => {
+    const pricing = await calculateOrderPricing(
+      {
+        items: [
+          { productId: PRODUCT_A, quantity: 2 },
+          { productId: PRODUCT_B, quantity: 1, selectedSize: '2XL' }
+        ],
+        shipping: { type: 'pickup', clientAmountCents: 0 }
+      },
+      makeFakeDeps({ fetchProductPrices: prices([[PRODUCT_A, 10], [PRODUCT_B, 20]]) })
+    )
+
+    expect(pricing.lineCents).toEqual([2000, 2250])
+  })
+
+  it.each([
+    ['a pair on one line', [2], [2500]],
+    ['a pair over two lines', [1, 1], [1250, 1250]],
+    ['three over two lines', [1, 2], [1667, 3333]],
+    ['three over three lines', [1, 1, 1], [1667, 1666, 1667]],
+    ['one alone', [1], [2500]]
+  ])('splits the pooled deal exactly: %s', async (_name, quantities, expected) => {
+    const ids = quantities.map((_, i) => `${i + 1}`.repeat(8) + '-1111-1111-1111-111111111111')
+    const pricing = await calculateOrderPricing(
+      {
+        items: quantities.map((quantity, i) => ({ productId: ids[i], quantity })),
+        shipping: { type: 'pickup', clientAmountCents: 0 }
+      },
+      makeFakeDeps({
+        fetchProductPrices: prices(ids.map(id => [id, 30])),
+        fetchBundleEligibleIds: eligible(ids)
+      })
+    )
+
+    expect(pricing.lineCents).toEqual(expected)
+    expect(pricing.lineCents.reduce((sum, cents) => sum + cents, 0)).toBe(pricing.productSubtotalCents)
+  })
+
+  it('keeps a bundle line and a plain line apart, extras included', async () => {
+    const pricing = await calculateOrderPricing(
+      {
+        items: [
+          { productId: PRODUCT_A, quantity: 1, selectedSize: '2XL' },
+          { productId: PRODUCT_B, quantity: 1 }
+        ],
+        shipping: { type: 'pickup', clientAmountCents: 0 }
+      },
+      makeFakeDeps({
+        fetchProductPrices: prices([[PRODUCT_A, 30], [PRODUCT_B, 40]]),
+        fetchBundleEligibleIds: eligible([PRODUCT_A])
+      })
+    )
+
+    expect(pricing.lineCents).toEqual([2750, 4000])
+    expect(pricing.productSubtotalCents).toBe(6750)
+  })
+
+  it('leaves a line it could not price at nothing, and says so', async () => {
+    const pricing = await calculateOrderPricing(
+      {
+        items: [
+          { productId: PRODUCT_A, quantity: 1 },
+          { productId: PRODUCT_B, quantity: 1 }
+        ],
+        shipping: { type: 'pickup', clientAmountCents: 0 }
+      },
+      makeFakeDeps({ fetchProductPrices: prices([[PRODUCT_A, 10]]) })
+    )
+
+    expect(pricing.lineCents).toEqual([1000, 0])
+    expect(pricing.errors).toHaveLength(1)
+  })
+})
+
+describe('calculateOrderPricing — which coupon applied (task 4d3f88f6)', () => {
+  const coupon = (over: Partial<PricingDiscountCodeRow> = {}): PricingDiscountCodeRow => ({
+    id: 'code-1',
+    code: 'SAVE10',
+    type: 'percentage',
+    value: 10,
+    is_active: true,
+    expires_at: null,
+    max_uses: null,
+    current_uses: 0,
+    min_order_amount: null,
+    max_discount_amount: null,
+    per_user_limit: null,
+    ...over
+  })
+  const price = (row: PricingDiscountCodeRow | null, couponCode: string | null = 'SAVE10') =>
+    calculateOrderPricing(
+      { items: [{ productId: PRODUCT_A, quantity: 1 }], shipping: { type: 'pickup', clientAmountCents: 0 }, couponCode },
+      makeFakeDeps({ fetchProductPrices: async () => new Map([[PRODUCT_A, 20]]), fetchDiscountCode: async () => row })
+    )
+
+  it('names the code that took money off', async () => {
+    expect((await price(coupon())).couponId).toBe('code-1')
+  })
+
+  it('names a free-shipping code too, which takes no money off but was used', async () => {
+    expect((await price(coupon({ type: 'free_shipping' }))).couponId).toBe('code-1')
+  })
+
+  it('names nothing when the code was refused', async () => {
+    const pricing = await price(coupon({ max_uses: 1, current_uses: 1 }))
+    expect(pricing.couponError).toBeTruthy()
+    expect(pricing.couponId).toBeNull()
+  })
+
+  it('names nothing when there is no such code, or no code at all', async () => {
+    expect((await price(null)).couponId).toBeNull()
+    expect((await price(null, null)).couponId).toBeNull()
+  })
+})
+
 describe('computeLineItemCents — catalog metal prints price by panel size', () => {
   const METAL = '33333333-3333-3333-3333-333333333333'
   const priceMap = new Map([[METAL, 25]]) // the stale $25 column the bug shipped with

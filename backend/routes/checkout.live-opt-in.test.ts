@@ -75,7 +75,9 @@ vi.mock('../services/order-pricing.js', async importOriginal => ({
     errors: [],
     totalCents: 6000,
     productSubtotalCents: 5000,
+    lineCents: [5000],
     discountCents: 0,
+    couponId: null,
     shippingCents: 500,
     rushFeeCents: 0,
     taxCents: 500,
@@ -133,7 +135,7 @@ const card = (extra: Record<string, any>) =>
   post('/stripe/checkout-payment-intent', { amount: 6000, currency: 'usd', items, shipping, shippingCost: 5, ...extra })
 
 const itc = (extra: Record<string, any>) =>
-  post('/wallet/process-full-itc-payment', { items, itcAmount: 5000, usdEquivalent: '50.00', shipping, ...extra })
+  post('/wallet/process-full-itc-payment', { items, itcAmount: 6000, shipping, ...extra })
 
 describe('a new card order', () => {
   it.each([true, false])('keeps what the box said: %s', async value => {
