@@ -1,5 +1,263 @@
 # TASK_NOTES
 
+## Current request (2026-12-17) — keeping a realistic mockup deleted it (task 98da8f88, lucas-blaze), and the discard/keep races (task 107955e1)
+
+The file sits at temp/designs/<name>; replace('/temp/', '/mockups/') never matched, so moveFile copied the picture
+onto itself and deleted it. 3 of 3 kept on live are gone.
+
+Decisions:
+- Kept path is mockups/designs/<name>, what the stored addresses were already written as.
+- Copy, then one conditional row write, then the temp file goes. moveFile is no longer called here: copy + delete in one
+  step would leave the row naming a deleted file if the row write failed. It still refuses source = destination.
+- The gallery entry takes the generation's id, so the primary key allows one per mockup and a second press heals a missing one.
+- Make a Product submitted the temp address it was showing. It now sends the kept one. It is the only mounted screen that
+  keeps a mockup: DesignStudioModal, home of RealisticMockupGenerator, is mounted nowhere.
+- Keep is one conditional write (completed and not refunded), not a claim first: nothing can be left half kept if the process dies.
+- The recovery button is in Make a Product, not RealisticMockupGenerator, which no page mounts. An upload failure whose refund also failed
+  answers like a started render, so the same screen gets the id and offers the same button.
+- The 3 old rows WERE charged 25 ITC each (wallet_transactions, not itc_transactions), all on one admin account. Nothing paid.
+
+### File shortlist (approved scope — 2026-12-17 mockup keep)
+- `backend/routes/realistic-mockups.ts`, `backend/services/gcs-storage.ts` (moveFile only)
+- `backend/routes/realistic-mockups.keep.test.ts` (new)
+- `src/components/imagination/MakeProductModal.tsx` (+ keep test, new)
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-17 (lucas-blaze): keep fix. 10 of 14 backend tests and the Make a Product test red on 1633e8da, all green after. Real route run
+  against the real bucket with a throwaway picture: it opened signed-out at the row, gallery and answer addresses, then deleted.
+- 2026-12-17 (lucas-blaze): merged the ITC credit lock (82d4edc8) in, as the note on 107955e1 asks. One fixture needed earned ITC.
+- 2026-12-17 (lucas-blaze): races. A running render cannot be discarded (409). Keep against discard, and keep against keep, with the other
+  press landed whole at every step: the refund or the picture, never both, never neither. A failed render whose refund failed
+  shows "Get my 25 ITC back" in Make a Product, which is /discard. 26 deliberate breaks, 26 caught.
+  Kit: E:/memory/watchtower/assets/98da8f88/.
+
+## Current request (2026-12-17) — uploads store the plain photo address (task 8d33af00, iahhm)
+
+The four upload helpers returned a one-year signed link, and callers store what they get. Deleting one storage key on
+11/9 killed 1,468 stored photo links at once. 83c03ffe cleaned the old rows; every new upload still added a signed one.
+The photo bucket answers anyone, so the helpers now return the plain address.
+
+Decisions:
+- `backend/services/public-file-url.ts` spells the address the way Google's own signer does (`'()!*` encoded too), so a
+  new link and a cleaned old one for the same file are the same text. Own file, because many tests mock the GCS module.
+- A new signature used to double as a cache-buster. Google keeps serving the old file at its plain address for up to an
+  hour after an overwrite (measured 12/17: 6 of 6 reads), so every caller that saves over a path hands out
+  `stampedUrl()` (`?v=`). A stamp, not a new file name: those paths are cache keys, or `/toys` allows only that name.
+- Callers stamped: team shirt art (`plate-store.ts`: the spelling redraw, and the press file), 3D toy concept, angles and
+  preview (`ai-jobs-worker.ts`), and the scripts name-gifts-seed, pet-ornament-seed, publish-print-product,
+  generate-style-previews, make-blank-base, test-gcs-upload. The team shirt one was a money trap: the redraw paid for
+  to fix a misspelled name would have been printed from the misspelled picture.
+- `refresh-product-images.ts` skips plain links. It would have signed every one of them again.
+- No QA re-hash for old rows (83c03ffe did them). `getSignedUrl`, `signObjectInBucket` and the private bucket untouched.
+
+### File shortlist (approved scope — 2026-12-17 plain upload address)
+- `backend/services/public-file-url.ts` (new), `backend/services/google-cloud-storage.ts`, `backend/services/gcs-storage.ts`
+- `backend/services/team-plate/plate-store.ts`, `backend/worker/ai-jobs-worker.ts`
+- `backend/scripts/`: name-gifts-seed, pet-ornament-seed, publish-print-product, generate-style-previews, make-blank-base,
+  test-gcs-upload, refresh-product-images
+- comments only: `backend/routes/media.ts`, `backend/routes/ai/transcribe.ts`, `backend/services/watermark.ts`,
+  `backend/services/image-flow/storage.ts`, `backend/services/image-flow/providers/openai-image.ts`
+- new tests: `backend/services/public-upload-address.test.ts`, `backend/services/team-plate/plate-store.redraw-cache.test.ts`,
+  `backend/worker/ai-jobs-worker.redone-picture.test.ts`; `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-17 (iahhm): one test per helper, 6 red on d0746645 and green after; 5 overwrite tests red with the plain address
+  and no stamp, green with it; 8 of 8 deliberate breaks caught. All four helpers run against the real bucket: 4 uploads
+  opened with no signature, deleted after. NOT live: needs the Fly API and worker together, then
+  E:/memory/watchtower/assets/8d33af00/kit (list-signed.mjs, clean-new.mts). No new signed public link since 12/17 so far.
+
+## Current request (2026-12-17) — A refunded store order takes the vendor's share back (task 3b8636bd, dr-dill)
+
+The admin refund paid the buyer $57.80 and left the vendor their $45.00, so ITP covered both. Built on ec08de2a, because
+Vendor Payouts' rule for a partial refund lives there. The refund itself is its own commit and applies to main alone.
+
+Decisions:
+- Both `reverse_transfer` and `refund_application_fee`, for orders with metadata.vendor_store only. Stripe sends the vendor the
+  WHOLE charge and takes ITP's fee back out of it, so `reverse_transfer` alone would pull $57.80 from a vendor who kept $45.00.
+- A partial refund is Stripe's own proportion on both sides: $10.00 of $57.80 is $7.79 from the vendor, $2.21 from ITP.
+- A vendor whose balance is too low: Stripe carries it as their debt (Express: ITP is liable after 180 days). If Stripe refuses
+  instead, nothing is refunded and the admin is told; ITP never covers the vendor's share without a person choosing it.
+- Stripe repeats a refusal for 24 hours under one idempotency key, so a store order counts refusals and puts the count in the key.
+
+### File shortlist (approved scope — 2026-12-17 store refund)
+- `backend/routes/stripe.ts` (the admin refund route), `backend/lib/vendor-store-refund.ts` (new), `backend/services/order-refunds.ts`
+- `backend/services/vendor-earnings.ts`, `src/pages/VendorPayouts.tsx` (one sentence), `TASK_NOTES.md`
+- `backend/routes/stripe.store-refund.test.ts` (new), `backend/routes/vendor-payouts.test.ts`
+- `src/pages/OrderManagement.tsx` (added after the walk: the toast cut the refusal off after a few words, so the refund window shows it whole)
+
+### Work log (append-only)
+- 2026-12-17 (dr-dill): built; 16 deliberate breaks, all caught. Stripe's real test mode has NOT been run: ITP has no test key.
+- 2026-12-17 (dr-dill): walked admin refunds (partial, full, refused) and Vendor Payouts at 390 and 1400 against a Stripe stand-in, 21 of 21; a
+  normal order's refund request is byte-identical to ec08de2a's. Real Stripe test mode waits on APPROVE 73e323cd.
+
+## Current request (2026-12-17) — The vendor dashboard shows only the vendor's own numbers (task f4f07053, dr-dill)
+
+The Analytics tab told every vendor 47 products sold, up 23%, and $67.89 from 23 sales of each product. Built on 54c55e35, which
+already made the Payouts tab a link to /vendor/payouts.
+
+Decisions:
+- The whole page reads GET /api/vendor/payouts, the top cards too. They read /api/vendor/analytics, which counts submitted
+  products only: a vendor with their own store would have seen $0.00 above real sales.
+- /api/vendor/analytics stays for now: the live page calls it until the new one is out.
+- A product with no sales is listed at $0.00 and 0 sold, under what did sell. "+23%" became last month's real figure.
+- topProducts is every product that sold, told apart by product id, not the top five by name: the dashboard adds them up and
+  puts each beside its product. The payouts page still shows five.
+- A read that fails says so with Try again; it used to show $0.00.
+- Phone: the six tabs ran off the screen, so Analytics and Payouts were cut off. They are two rows of three now.
+- The Analytics button on each product did nothing. It opens the tab.
+- `src/utils/vendor-analytics.ts` deleted: nothing imported it, and it made its events up.
+
+### File shortlist (approved scope — 2026-12-17 vendor dashboard)
+- `src/pages/VendorDashboard.tsx` (+ test), `src/utils/vendor-payouts.ts` (+ test), `src/types/index.ts`
+- `backend/services/vendor-earnings.ts` (+ `backend/routes/vendor-payouts.test.ts`), `src/pages/VendorPayouts.tsx` (+ test): topProducts only
+- `src/utils/vendor-analytics.ts` (deleted), `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-17 (dr-dill): built. Full run 283 files / 3,924 tests green, 20 deliberate breaks all caught (one needed a sharper test).
+- 2026-12-17 (dr-dill): walked on a local build with the database in memory, 131 of 131
+  (E:/memory/watchtower/assets/f4f07053/walk.mjs): no sales, one sale, own store, failed read, refund. 390 and 1400. NOT live.
+
+## Current request (2026-12-17) — A product a vendor submitted pays them, and one rate says so (task 0368f0db, dr-dill)
+
+Nothing paid a vendor for a product they submitted (products.vendor_id). The dashboard said 25%, the old payouts page took
+10.5% off, and the new one read "Not paid yet" for good.
+
+Decisions:
+- The rate is 25% of the vendor's listed price (option A on the card, picked by the agent; David can change it).
+  `backend/shared/vendor-share.ts` is the only place it is written: a $25.00 shirt pays $6.25.
+- Paid the way a designer already is: a user_product_royalties row (unique per order and product) plus a Wallet credit of
+  type 'earned', so it can be cashed out, and the refund path that reverses designers reverses this too.
+- Priced from the product row and capped at what the order really charged, never from order_items.unit_price: that column is
+  the browser's own copy of the price.
+- Not paid: an order in a vendor's own store (Stripe already split it), a product that is also somebody's design (the
+  designer lane owns it), an unpaid order. A store can no longer list a product another vendor submitted: it would sell there
+  and pay that vendor nothing.
+- Anything that goes wrong leaves the order paid and puts a "Vendor share needs a look" row in admin notifications.
+- A partial refund takes nothing back and a cancelled order keeps the share until it is refunded, the same as designers.
+
+### File shortlist (approved scope — 2026-12-17 vendor share)
+- new `backend/shared/vendor-share.ts`, `backend/services/vendor-share.ts` (+ test), `src/pages/VendorDashboard.test.tsx`
+- `backend/services/order-payment.ts` (card orders), `backend/routes/wallet.ts` (all-ITC orders): one call each (+ test)
+- `backend/services/vendor-earnings.ts`, `backend/routes/vendor-analytics.ts` (+ test): read the credits, not a guess
+- `backend/routes/vendor-store.ts` (+ test): the offer guard
+- `backend/routes/user-products.ts`, `backend/routes/admin/user-product-approvals.ts`: a vendor share is not a design earning
+- `src/pages/VendorDashboard.tsx`, `src/pages/VendorPayouts.tsx` (+ test), `src/pages/Wallet.tsx`, `src/pages/AdminDashboard.tsx`,
+  `src/utils/vendor-payouts.ts`, `src/types/index.ts`, `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-17 (dr-dill): built. Full run 283 files / 3,909 tests green, 17 deliberate breaks all caught (one needed a new test).
+- 2026-12-17 (dr-dill): walked on a local build with the database in memory, 90 of 90
+  (E:/memory/watchtower/assets/0368f0db/walk.mjs): real checkout, signed Stripe webhook, Wallet 500 -> 1,125 ITC; refund back
+  to 500; each sent twice and counted once. 390 and 1400. NOT live: page and API ship together.
+
+## Current request (2026-12-17) — Vendor Payouts shows real money or zero, never a fixed list (task deb5fa17, dr-dill)
+
+/vendor/payouts read a fixed list: a brand new vendor saw $439.87 earned and $219.27 "available". Request Payout wrote a
+console line, waited a second and said it worked.
+
+Where a vendor's money really is (live, read-only, 12/17: 2 vendors, 0 vendor sales, vendor_payouts and payout_requests empty):
+- Their own store (vendor_storefronts): Stripe sends their share to their Stripe account at the sale. Nothing to request.
+- Creator products (user_product_royalties): credited to their Wallet; cashed out on Wallet > Cash Out (Stripe Connect,
+  itc_cashout_requests), which is what the admin Cash Out tab lists.
+- The store's referral link (orders.metadata.store_referral.cut): sent to the store's Stripe account.
+- Catalogue products (products.vendor_id): nothing pays these today, and vendor_payouts has no writer.
+
+Decisions:
+- Request Payout is gone. The button opens Wallet > Cash Out, the one lane that moves money and that admins can see. NOT
+  payout_requests: no admin screen reads that table, so a request there would sit unseen.
+- "Available for withdrawal" = getCashableItc (earned, less reversed, less already cashed out), the number the cash-out checks.
+- A catalogue sale counts at 25%, the rate the vendor dashboard already states, and reads "Not paid yet" until a
+  vendor_payouts row says paid. The old page's 7% + 3.5% matched nothing.
+- Refunded and disputed sales are listed and count for nothing. A partial refund reverses no share, so it still counts. A
+  cancelled order stays 'paid' until it is refunded: a catalogue sale on it counts for nothing (here and on the dashboard),
+  the other lanes go by the money that moved.
+- A read that fails is an error with Try again, never zeros.
+
+### File shortlist (approved scope — 2026-12-17 vendor payouts)
+- `backend/services/vendor-earnings.ts` (new), `backend/routes/vendor-analytics.ts` (+ `vendor-payouts.test.ts`, new):
+  GET /api/vendor/payouts. Same file, one word: /analytics selected order_items.total, a column that does not exist live.
+- `src/pages/VendorPayouts.tsx` (+ test, new), `src/utils/vendor-payouts.ts` (+ test, new), `src/types/index.ts`
+- `src/pages/Wallet.tsx`: /wallet?tab=cashout opens the Cash Out tab, so the button lands on it
+- `backend/services/store-reminders.ts`: one word, `export` on payoutsReady, so the page asks Stripe the way the store's own
+  reminders do instead of a fourth copy of that check
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-17 (dr-dill): scope filed after reading the three cash-out lanes and the live rows.
+- 2026-12-17 (dr-dill): server read + page built. 36 tests; 17 deliberate breaks, every one caught (one needed a new test: a
+  designer's sale inside their own store counted twice). Run read-only on the live database, both real vendors read $0.00.
+- 2026-12-17 (dr-dill): walked on a local build at 390 and 1400 as three throwaway vendors, 115 of 115
+  (E:/memory/watchtower/assets/deb5fa17/walk.mjs). Full run 3,870 tests green. NOT live: the page and the API ship together.
+## Current request (2026-12-17) — the wholesale Products tab sold one made-up shirt (task 7bb63cbd, dr-dill)
+
+An approved buyer's Products tab showed one shirt typed into the page, with made-up prices, stock and lead time, and five
+controls that did nothing. It now lists the published products at the buyer's own tier, each opening its product page.
+
+Built on 3843b89f (task 5f977c5a, SHIP 61320f32), which is the approve path the card asked for first.
+
+Decisions:
+- 25% is right for silver. The typed-in shirt's 30% was never charged by anything. The rates now live once, in
+  `backend/shared/wholesale.ts`; the checkout, the portal and the tier list read them.
+- The tab prices from the rate the server sent with the account, rounded like the checkout.
+- A pair of "2 for $25" shirts stays $25 for a wholesale buyer; one on its own gets the tier. The tier used to stack on
+  the deal, down to $6.88 a shirt at platinum. Asked as card 128a1f3d; the board handed it back as an agent's call.
+- Blank tees and creators' own apparel get no tier, in the checkout as well as on the tab. Blanks sell at cost plus 15%
+  (David 2026-10-07), so every tier sold them under cost. A creator is paid from the full price, so silver on Walk By
+  Faith would have paid Darrell $14.24 out of $18.74. 0 buyers today, so nobody's price changes.
+- Add to Quote is gone: there is no quote flow, and the product page's cart takes the order. No minimum order, stock or
+  lead time is shown, because nothing real is behind them.
+- Category, sort and search stay and work, styled like the shop's own catalog page.
+
+### File shortlist (approved scope — 2026-12-17 wholesale Products tab)
+- `backend/shared/wholesale.ts` + `.test.ts` (new), `backend/services/order-pricing.ts` + `.test.ts`
+- `src/components/WholesaleProducts.tsx` + `.test.tsx` (new), `src/lib/wholesale-price.ts` (new)
+- `src/pages/WholesalePortal.tsx` + `.test.tsx`, `src/utils/wholesale-pricing.ts` (rates only)
+- `backend/utils/wholesale-emails.ts` + `.test.ts` (one sentence), `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-17 (dr-dill): built, with 17 new tests across the checkout price, the shared rates, the tab and the email.
+  283 files / 3,915 tests green, 22 deliberate breaks caught. Merged with 27f05aeb and 41c7557f: 292 files green.
+- 2026-12-17 (dr-dill): walked on a local copy with the 45 live products at 390 and 1400, 119 checks: apply, approve as
+  silver, every control, Neon Koi into the cart, checkout takes $6.25 off $25.00. All 45 prices (and 16 "2 for $25" pairs)
+  match what the server charges at all four tiers. Walk and screenshots: `E:/memory/watchtower/assets/7bb63cbd/`.
+
+## Current request (2026-12-17) — nobody could become a wholesale buyer (task 5f977c5a, dane-marsh)
+
+The Apply form saved an application and promised an answer, but no code ever approved or declined one. This adds the
+admin's list with Approve and Decline, fixes Quick Reorder's 500, and fixes the portal's tabs at 390 px.
+
+Decisions:
+- The list is its own tab in the admin, `/admin?tab=wholesale` (People > Wholesale). The application email already linked there.
+- Columns on user_profiles, read from the live schema 2026-12-17: role, wholesale_status, wholesale_tier, credit_limit
+  (numeric), payment_terms (integer days). Approve also copies company_name, business_type and tax_id, or the buyer's page
+  greets "Your Company".
+- The server has no default for tier, credit limit or terms: a missing one is a 400. The form starts at $0 credit, due at
+  checkout, and no tier.
+- Only a customer (or wholesale) account can be approved. Approving an admin, vendor or founder would take that role away.
+- Checkout still charges every order in full. Credit limit and terms are only shown, so the form and the email say so.
+- Scope grew by checkout (2026-12-17): the server takes the tier off and refuses any other total, and the page never knew
+  about the tier, so an approved buyer could not pay by card. Approving people without this would have locked them out.
+
+### File shortlist (approved scope — 2026-12-17 wholesale approve/decline)
+- `backend/routes/wholesale.ts`, `backend/routes/wholesale.account.test.ts`
+- `backend/routes/stripe.ts` (one field in the pricing answer), `src/pages/Checkout.tsx`,
+  `src/pages/Checkout.wholesale.test.tsx` (new)
+- `backend/utils/wholesale-emails.ts` + `.test.ts` (new), `backend/utils/email.ts` (two senders)
+- `src/components/AdminWholesaleApplications.tsx` + `.test.tsx` (new), `src/pages/AdminDashboard.tsx` (tab only),
+  `src/components/admin/AdminShell.tsx` + `.test.ts` (nav item), `src/components/AdminNotificationBell.tsx` and
+  `src/types/index.ts` (a wholesale alert opens the tab)
+- `src/pages/WholesalePortal.tsx` + `.test.tsx` (tabs at 390, credit tile, reorder error text)
+- `src/index.css` (.form-input / .form-select, used on 6 pages and never defined), `src/components/Footer.tsx` (link)
+
+### Work log (append-only)
+- 2026-12-17 (dane-marsh): checkout reproduced first: a Silver buyer's $57.00 was refused for $44.50 and sent again. The
+  server now returns `wholesaleDiscount`, and the page takes it off and shows the line.
+- 2026-12-17 (dane-marsh): list, approve, decline, both emails, reorder, tabs, form boxes and footer link built.
+- 2026-12-17 (dane-marsh): walked on a local build at 390 and 1400 with four throwaway people, 87 of 87 checks, all rows
+  removed. Stripe was faked in the local process (the shared .env holds the live key) and the admin existed only there. Kit:
+  E:/memory/watchtower/assets/5f977c5a/walk.mjs. NOT live: needs main + both Fly apps.
+
 ## Current request (2026-12-16) — I AM may sell its partners a shirt at ITP's own price (task ac55c053, amelia-chan)
 
 David 12/15 (ITW card c2d08c17, option A): partners stay at $12 a shirt, and I AM pays ITP's 3% out of its own pocket.
@@ -377,6 +635,38 @@ Decisions:
   main + 580c4f3 + Dr Dill's discount codes f9d8117 (SHIP a7a8eba8) on one branch; StoreManager imports + TASK_NOTES
   unioned; referral migration renamed 20261026210000 -> 20261026211000 (the inbox owns 210000) with its ledger row.
 
+## Current request (2026-11-05) — price the full-ITC order on the server (task 4d3f88f6, cole-iverson)
+
+POST /api/wallet/process-full-itc-payment took itcAmount, usdEquivalent and every item price from the browser: a $500 item
+with itcAmount 1 answered 200, took 1 ITC and wrote the order as paid. Based on Ty's 4a73bf2d (SHIP 60839d9a), which changes
+the same route. Kit and proof: E:/memory/watchtower/assets/4d3f88f6/.
+
+### File shortlist (approved scope — 2026-11-05 full-ITC pricing)
+- `backend/routes/wallet.ts` (+ new `wallet.full-itc-pricing.test.ts`), `backend/services/order-pricing.ts` (+ test),
+  `src/pages/Checkout.tsx` (+ new `Checkout.full-itc.test.tsx`)
+- `backend/routes/itc-charge-lock-rest.test.ts`, `backend/routes/checkout.live-opt-in.test.ts`: fixtures only. They sent a
+  browser price the route no longer reads, so they now carry a catalog row and the server's number.
+- `TASK_NOTES.md`
+
+Decisions:
+- The charge is calculateOrderPricing's totalCents with no ITC credit, so shipping and tax are part of a full-ITC price. The
+  page still sends a customer with shipping or tax to card plus ITC credit, so in practice it states products only.
+- Refusal: 400 with `{ error, itcAmount, pricing }`, the shape /checkout-payment-intent uses. Compares ITC only: at 1 ITC =
+  1 cent the USD figure is the same number, so usdEquivalent is not read at all. No tolerance: ITC is a whole number.
+- orders.metadata.items[].price is now the server's unit price with extras, from the new pricing.lineCents, so a line adds up
+  to orders.subtotal. Card orders keep their snapshot; this route alone changed.
+- The coupon comes from the engine too (new pricing.couponId), so validateCouponForOrder left this route.
+- Checkout: Math.ceil(x / 0.01) stated 1 ITC too many on 926 of the 30,000 prices from $0.01 to $300 ($1.11 was 112), which an
+  exact check would refuse for good. Now Math.round(x * 100).
+
+### Work log (append-only)
+- 2026-11-05 (cole-iverson): route, engine and page built. Red first 36 of 43 on the old code; 35 of 35 deliberate breaks
+  caught; real Postgres + PostgREST: $500 at itcAmount 1 refused with wallet untouched, control on the old route 200 and paid;
+  lock held, 40 of 40 rivals landed, 0 erased. npm run verify 251 files, 3558 passed, 4 skipped; tsc 0 both sides. Walked
+  the built site at 1400 and 390 on a local stand-in: stale 2,000 refused, 2,500 shown, second press paid 2,500.
+- 2026-11-05 (cole-iverson): the read-only itc_full count is NOT run. Sifu declined the database key (db73bdc0), so it sits
+  in assets/4d3f88f6/itc-full-mismatch-count.sql, proven on known rows, on a card for Nine.
+
 ## Current request (2026-11-05) — lock the remaining ITC charges, Stripe cashout first (task 7829adc6, ty-vale)
 
 The charges 08f10cb1 did not reach: the Stripe cashout, itc-to-credit, process-full-itc-payment, the three designer tools,
@@ -452,6 +742,58 @@ Decisions:
 - 2026-11-05 (lucas-blaze): ceiling refunds through refundItc, once. Real Postgres + PostgREST: 0 of 60 paid twice between two
   workers and 0 of 60 between the ceiling and a failing run; controls with the locks out 60 of 60 and 38-44 of 60. Old sweep
   billed Tripo twice 5 of 5, the fix 0 of 5. 19 deliberate breaks, 19 caught. Kit: E:/memory/watchtower/assets/80d59527/.
+
+## Current request (2026-11-05) — lock the ITC credit writes, refundITC's wallet wipe first (task c2257f7a, iahhm)
+
+The credit side of 08f10cb1, built on Ty's 4a73bf2d as the card says, not on main: addToWallet only exists there. Findings:
+E:/memory/watchtower/assets/08f10cb1/credit-sites-findings.md. Kit and proof: E:/memory/watchtower/assets/c2257f7a/.
+
+Decisions:
+- refundITC answers true or false and never throws. A throw inside a failed job's catch would replace the customer's error,
+  and flare-studio's outer catch would then pay the whole price on top of the short refund.
+- Try-on's creditWallet had the same wipe as refundITC (5,000 became 30 on the old code). It answers null rather than
+  throwing, because routes/tryon.ts settles a failure a second time from its outer catch.
+- addToWallet says maybeLanded when the write itself errored. A caller holding a claim keeps it then, and lets go otherwise.
+- Royalties: a failed credit with nothing moved marks metadata.credit_retry, and the worker's hourly sweep pays it. The mark
+  is the whole test: a bare 'pending' row can be one whose ITC landed before a crash, or one from before this code.
+- /discard and refundGeneration share one claim on mockup_generations.refunded, IS NOT TRUE because the table is not in the
+  migrations. The price now comes from the row, and a refund that fails lets go so a later /discard can pay it.
+- Cancelling a payout: the delete is the claim. payout_requests is not in the migrations either, so no new status value.
+- payout.failed: the claim moved from the route into handlePayoutFailed. Same rule as unwindCashout: the transfer is reversed
+  before any ITC goes back. Stripe's redelivery is the retry: anything that stops short with nothing lost throws, so the row
+  only stays 'failed' once the ITC landed or may have. An idempotency key makes two deliveries one reversal.
+- A wallet whose balance is NULL is locked with IS NULL: eq.null can never match, so it could never have been credited.
+- An ITC purchase whose write errored answers 200: the dedupe reads a ledger row that does not exist yet, so a redelivery
+  would credit twice. addToWallet's log line is the record.
+- Clawbacks floor at zero through clawBackFromWallet, and a wallet already below zero stays where it is.
+- Admin adjust is one try and a 409: the number was typed against the balance that was read.
+- wallet.ts:1047 fixed now, not left dormant: it is one call. /discard fixed, not just documented.
+- Give-back retries went from 5 to 10 with a random spread: 8 refunds at once lost 58 of 160 tries on real Postgres without it.
+
+Known and left: a death between the cancel's delete and its credit loses the request (payout_requests has no status known
+to be safe to claim with). A failed render whose refund also failed has no Discard button, so the log line is the record.
+Left alone: user-products.ts:744 (card 948f9e12) and scripts/inline-3d-dragon.ts (one-off, never deployed).
+creator-studio.ts:297 ignores refundITC's answer: c0e6f9b8 moves that latch from output to input, so a release written here
+would be wrong once it lands.
+
+### File shortlist (approved scope — 2026-11-05 ITC credit lock)
+- `backend/services/itc-wallet.ts` (+ test), `backend/services/imagination-pricing.ts`, `backend/services/creator-margins.ts`
+- `backend/services/user-royalties.ts`, `backend/services/order-refunds.ts` (+ test), `backend/services/stripe-connect.ts`
+- `backend/services/virtual-tryon.ts`, `backend/routes/tryon.ts` (export deps for the test), `backend/routes/community.ts`
+- `backend/routes/wallet.ts`, `backend/routes/realistic-mockups.ts`, `backend/routes/gift-cards.ts`, `backend/routes/stripe.ts`
+- `backend/routes/admin/wallet.ts`, `backend/worker/ai-jobs-worker.ts` (runs the royalty sweep)
+- `backend/routes/itc-credit-lock.test.ts` (new), `backend/routes/itc-charge-lock.test.ts` (fake learns neq and not)
+- `backend/routes/itc-charge-lock-rest.test.ts` (unwindCashout says so on the row when its give-back fails)
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-11-05 (iahhm): every credit site routed through the lock; npm run verify 250 files / 3600 pass. The test file run
+  against 4a73bf2d's source erases at every site, E:/memory/watchtower/assets/c2257f7a/red-before-fix.txt.
+- 2026-11-05 (iahhm): an independent read found 6 gaps, 5 fixed and 1 documented; verify 250 files / 3610 pass. The rig's first
+  control took the lock and the claims off together and showed 0 extra payments: two payments wrote one number. Split in two.
+- 2026-11-05 (iahhm): real Postgres + PostgREST, 23 sites, 60 races each, 3 runs: 0 of 4,140 wallets wrong with the lock, 15-52
+  of 60 per site without. Two payments at once at 4 sites: 0 extra with the claim, 60 of 60 without. Two paid orders: 0
+  royalties lost, 60 of 60 without. Cole's and Ty's rigs green on this tip. Proof: E:/memory/watchtower/assets/c2257f7a/.
 
 ## Current request (2026-11-05) — keep engine names out of customer error text (task 7d5d7d86, vinny-carbone)
 

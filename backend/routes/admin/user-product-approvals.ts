@@ -6,6 +6,7 @@ import { generateSeoPackForProduct } from '../../services/seo-pack.js'
 import { resolveProductKind } from '../../services/product-kind-jev.js'
 import { KIND_CATEGORY, categoryForKind, kindForCategory, toKindStamp } from '../../shared/product-kind.js'
 import { isCreatorProductMeta, printFilePlacementsOf } from '../../shared/creator-product.js'
+import { isVendorShare } from '../../shared/vendor-share.js'
 
 const router = Router()
 
@@ -498,7 +499,7 @@ router.get('/creators', requireAuth, requireAdmin, async (req: Request, res: Res
     const creators = creatorIds.map(creatorId => {
       const data = creatorMap.get(creatorId)
       const profile = profiles?.find(p => p.id === creatorId)
-      const creatorRoyalties = royalties?.filter(r => r.user_id === creatorId) || []
+      const creatorRoyalties = royalties?.filter(r => r.user_id === creatorId && !isVendorShare(r)) || []
 
       const totalEarnings = creatorRoyalties.reduce((sum, r) => sum + (r.amount_cents || 0), 0)
       const pendingEarnings = creatorRoyalties.filter(r => r.status === 'pending').reduce((sum, r) => sum + (r.amount_cents || 0), 0)

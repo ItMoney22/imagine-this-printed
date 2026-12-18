@@ -64,7 +64,7 @@ router.post('/', requireAuth, rateLimit, upload.single('audio'), async (req: Req
       temperature,
     })
 
-    // Step 1: Upload audio to GCS to get a signed URL
+    // Step 1: Upload audio to GCS to get a public URL
     // (Replicate requires a publicly accessible URL)
     const fileExtension = file.mimetype.split('/')[1] || 'webm'
     const filename = `transcribe-${crypto.randomUUID()}.${fileExtension}`

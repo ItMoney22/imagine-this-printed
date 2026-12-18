@@ -16,17 +16,16 @@
 // The press tier is built FROM the base tier: a customer who previewed has
 // already paid for the flare call, and checkout only adds the upscale.
 //
-// URLS ARE SIGNED, NOT PUBLIC. Public object access is blocked at the org level
-// on this bucket — a plain storage.googleapis.com URL returns 403, which is the
-// bug that once made Remove BG / Upscale outputs render blank (see
-// gcs-storage.ts's own note). So:
+// FIXED PATHS, SO A FRESH ADDRESS EVERY TIME. A redraw saves over the same file,
+// and Google keeps serving the old one at its plain address for up to an hour. So:
 //
-//   - callers that need to SHOW an image get a freshly signed URL, and
-//   - anything persisted onto an order stores the durable gcsPath, never the
-//     signed URL, because a signed URL expires and an order outlives it.
+//   - a file this module just wrote is handed out with a ?v= stamp, and a cached
+//     one with a freshly signed URL, and
+//   - anything persisted onto an order stores the durable gcsPath, never a URL.
 import { supabase } from '../../lib/supabase.js'
 import { downloadFile, fileExists, generateSignedUrl } from '../gcs-storage.js'
 import { uploadImageFromBuffer } from '../google-cloud-storage.js'
+import { stampedUrl } from '../public-file-url.js'
 import { editOpenAIImage } from '../image-flow/providers/openai-image.js'
 import { upscaleToPng } from '../step-flow/print-resolution.js'
 import { templateCacheKey, type TeamTemplate } from '../../shared/team-template.js'
@@ -89,8 +88,8 @@ async function fetchBuffer(url: string): Promise<Buffer> {
 /** The production OpenAI / Replicate / GCS calls. Exported for the live smoke script. */
 export const realDeps: GenerateDeps = {
   loadAsset,
-  edit: (o) =>
-    editOpenAIImage({
+  edit: async (o) => {
+    const out = await editOpenAIImage({
       sourceUrl: o.sourceUrl,
       prompt: o.prompt,
       size: o.size,
@@ -103,7 +102,11 @@ export const realDeps: GenerateDeps = {
       // design work (openai-image.ts), and a real surname must not be refused —
       // review-flags.ts is where a human catches the rest.
       moderation: 'low',
-    }),
+    })
+    // The spelling redraw lands on the path the misspelled draw is already
+    // cached under, and the print file is built from this address.
+    return { ...out, url: stampedUrl(out.url) }
+  },
   fetchBuffer,
   upscale: (url, buf) => upscaleToPng(url, buf),
   verify: (url, expected) => readLettering(url, expected),
@@ -122,7 +125,7 @@ export function __setGenerateDeps(next: GenerateDeps | null): void {
 // ---------------------------------------------------------------------------
 
 export interface RenderedPlate {
-  /** Signed, expiring — for display. Never persist this. */
+  /** For display, right now: stamped or signed. Never persist this. */
   url: string
   /** Durable GCS path — this is what goes onto an order. */
   path: string
@@ -208,7 +211,7 @@ async function getPress(template: TeamTemplate, values: Record<string, string>):
       canvas: `${press.width}x${press.height}`,
       modelId: base.modelId ?? '(base was cached)',
     })
-    return { url: uploaded.publicUrl, path: uploaded.path, rendered: true, tier: 'press', modelId: base.modelId }
+    return { url: stampedUrl(uploaded.publicUrl), path: uploaded.path, rendered: true, tier: 'press', modelId: base.modelId }
   })
 }
 

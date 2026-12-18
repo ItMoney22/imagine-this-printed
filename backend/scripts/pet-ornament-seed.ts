@@ -76,8 +76,10 @@ async function main() {
 
   const supabase = createClient(process.env.SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
   const { uploadImageFromBuffer } = await import('../services/google-cloud-storage.js')
+  const { stampedUrl } = await import('../services/public-file-url.js')
   const urls: string[] = []
-  for (const [i, buf] of images.entries()) urls.push((await uploadImageFromBuffer(buf, `products/pet-ornament/pet-ornament-${i + 1}.png`, 'image/png')).publicUrl)
+  // Stamped: a re-run saves over the same file.
+  for (const [i, buf] of images.entries()) urls.push(stampedUrl((await uploadImageFromBuffer(buf, `products/pet-ornament/pet-ornament-${i + 1}.png`, 'image/png')).publicUrl))
 
   const row = {
     name: NAME,

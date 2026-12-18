@@ -718,24 +718,40 @@ export interface Conversation {
   updatedAt: string
 }
 
-export interface VendorPayout {
+/** Where a vendor's money from one sale is (backend/services/vendor-earnings.ts). */
+export type VendorSaleStatus = 'stripe' | 'wallet' | 'not_paid' | 'refunded' | 'disputed'
+
+export interface VendorSale {
   id: string
-  vendorId: string
-  orderId: string
-  saleAmount: number
-  platformFeeRate: number
-  platformFee: number
-  stripeFeeRate: number
-  stripeFee: number
-  payoutAmount: number
-  status: 'pending' | 'processing' | 'paid' | 'failed'
-  stripeTransferId?: string
-  processedAt?: string
-  createdAt: string
-  metadata?: {
-    productIds: string[]
-    customerEmail: string
+  orderNumber: string
+  date: string
+  lane: 'store' | 'referral' | 'creator' | 'catalog'
+  items: string
+  /** null when the sale itself was not theirs (a cut for a referral). */
+  saleCents: number | null
+  keptCents: number | null
+  earningsCents: number
+  status: VendorSaleStatus
+}
+
+/** GET /api/vendor/payouts: the signed-in vendor's own records. */
+export interface VendorPayoutsData {
+  summary: {
+    salesCount: number
+    salesCents: number
+    keptCents: number
+    referralCents: number
+    earningsCents: number
+    stripeCents: number
+    walletCents: number
+    notPaidCents: number
   }
+  wallet: { availableCents: number; minimumCents: number; cashoutReady: boolean }
+  stores: Array<{ slug: string; name: string; status: string; feePercent: number; hasAccount: boolean; payoutsReady: boolean }>
+  sales: VendorSale[]
+  /** Every product that sold, best first. id is null for a store item with no products row. */
+  topProducts: Array<{ id: string | null; name: string; quantity: number; salesCents: number }>
+  cashouts: Array<{ id: string; date: string; amountCents: number; status: string }>
 }
 
 export interface FounderEarnings {
@@ -1650,7 +1666,7 @@ export interface ChatSession {
 
 export interface AdminNotification {
   id: string;
-  type: 'new_ticket' | 'ticket_reply' | 'ticket_escalation' | 'agent_needed';
+  type: 'new_ticket' | 'ticket_reply' | 'ticket_escalation' | 'agent_needed' | 'wholesale_application';
   title: string;
   message?: string;
   ticket_id?: string;

@@ -9,6 +9,7 @@ import { renderPrintTrueMockup, supportsPrintTrue } from '../services/print-true
 import { getGarment, normalizeGarment } from '../shared/catalog-capability.js'
 import { verifyWithOneRetry, type MockupCheck } from '../services/mockup-qa.js'
 import { uploadImageFromUrl, uploadImageFromBase64, uploadImageFromBuffer } from '../services/google-cloud-storage.js'
+import { stampedUrl } from '../services/public-file-url.js'
 import { removeBackgroundToBuffer } from '../services/background-removal.js'
 import { optimizeForDTF, type DTFOptimizationOptions } from '../services/dtf-optimizer.js'
 import { buildConceptPrompt, buildAnglePrompt, getAngleOrder, TOY_MODE_CLAUSE, COLOR4_CLAUSE, type Style3D } from '../services/nano-banana-3d.js'
@@ -23,6 +24,7 @@ import { monitorHealthAndOrders } from '../services/order-monitor.js'
 import { sweepMissingSeoPacks } from '../services/seo-pack.js'
 import { claimOnce } from '../lib/webhook-helpers.js'
 import { settleFailedPaidJobs } from '../services/itc-charge-refund.js'
+import { retryOwedRoyalties } from '../services/creator-margins.js'
 import { addToWallet, takeFromWallet } from '../services/itc-wallet.js'
 import sharp from 'sharp'
 import Replicate from 'replicate'
@@ -1878,8 +1880,9 @@ async function process3DModelConcept(job: any) {
     await updateJobProgress(job.id, '📤 Uploading concept image...', 3, 3)
 
     // Upload watermarked image to GCS
+    // One fixed name per model: a retry saves over it, so the address is stamped.
     const gcsPath = `3d-models/${model_id}/concept.png`
-    const { publicUrl } = await uploadImageFromBuffer(watermarkedBuffer, gcsPath, 'image/png')
+    const publicUrl = stampedUrl((await uploadImageFromBuffer(watermarkedBuffer, gcsPath, 'image/png')).publicUrl)
 
     console.log('[worker] ✅ Watermarked concept uploaded to GCS:', publicUrl)
 
@@ -2035,7 +2038,7 @@ async function process3DModelAngles(job: any) {
 
       // Upload watermarked image to GCS
       const gcsPath = `3d-models/${model_id}/${angle}.png`
-      const { publicUrl } = await uploadImageFromBuffer(watermarkedBuffer, gcsPath, 'image/png')
+      const publicUrl = stampedUrl((await uploadImageFromBuffer(watermarkedBuffer, gcsPath, 'image/png')).publicUrl)
 
       angleImages[angle] = publicUrl
       console.log(`[worker] ✅ ${angle} view (watermarked) uploaded:`, publicUrl.substring(0, 60) + '...')
@@ -2260,7 +2263,7 @@ async function process3DModelTripo(job: any) {
     let previewPublicUrl: string | undefined
     if (rendererPreviewUrl) {
       try {
-        previewPublicUrl = (await uploadImageFromUrl(rendererPreviewUrl, `3d-models/${model_id}/tripo-preview`)).publicUrl
+        previewPublicUrl = stampedUrl((await uploadImageFromUrl(rendererPreviewUrl, `3d-models/${model_id}/tripo-preview`)).publicUrl)
       } catch (previewErr: any) {
         console.warn('[worker] ⚠️ Tripo preview not kept:', previewErr?.message)
       }
@@ -2878,7 +2881,7 @@ async function cleanupExpiredDesignSessions() {
 // monitorHealthAndOrders is deliberately NOT wrapped here — it already has its
 // own top-level try/catch (backend/services/order-monitor.ts) that logs and
 // swallows everything, so wrapping it again would be redundant.
-async function runCleanupSweeps() {
+export async function runCleanupSweeps() {
   try {
     await cleanupIncompleteOrders()
   } catch (error) {
@@ -2888,6 +2891,11 @@ async function runCleanupSweeps() {
     await cleanupExpiredDesignSessions()
   } catch (error) {
     console.error('[worker] ❌ cleanupExpiredDesignSessions threw:', error)
+  }
+  try {
+    await retryOwedRoyalties(console)
+  } catch (error) {
+    console.error('[worker] ❌ retryOwedRoyalties threw:', error)
   }
   try {
     await sweepLowStockBlanks()

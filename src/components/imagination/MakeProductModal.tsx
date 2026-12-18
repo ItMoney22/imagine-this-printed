@@ -56,6 +56,8 @@ const MakeProductModal: React.FC<MakeProductModalProps> = ({ isOpen, onClose, de
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  // A mockup that failed and whose refund failed too. Closing the modal keeps it: the ITC is still owed.
+  const [owed, setOwed] = useState<{ id: string; paying?: boolean; paid?: number } | null>(null);
   const pollRef = useRef<number | null>(null);
 
   const clearPoll = () => {
@@ -67,6 +69,7 @@ const MakeProductModal: React.FC<MakeProductModalProps> = ({ isOpen, onClose, de
     if (!isOpen) {
       setChoice('menu'); setStatus('idle'); setMockupUrl(null);
       setGenerationId(null); setError(null); setSaved(false);
+      setOwed((was) => (was?.paid ? null : was));
       clearPoll();
     }
   }, [isOpen]);
@@ -83,6 +86,7 @@ const MakeProductModal: React.FC<MakeProductModalProps> = ({ isOpen, onClose, de
     if (!designUrl) { setError('No design selected.'); return; }
     if (itcBalance < MOCKUP_COST) { setError(`You need ${MOCKUP_COST} ITC to generate a mockup.`); return; }
     setError(null); setStatus('generating'); setMockupUrl(null); setSaved(false);
+    setOwed((was) => (was?.paid ? null : was));
     try {
       const { data } = await imaginationApi.generateMockup({
         designImageUrl: designUrl,
@@ -111,7 +115,12 @@ const MakeProductModal: React.FC<MakeProductModalProps> = ({ isOpen, onClose, de
             setStatus('completed');
           } else if (st.status === 'failed') {
             clearPoll();
-            setError(st.errorMessage || 'Mockup generation failed — you were refunded.');
+            if (st.refunded === false) {
+              setOwed({ id: genId });
+              setError(st.errorMessage || null);
+            } else {
+              setError(st.errorMessage || 'Mockup generation failed — you were refunded.');
+            }
             setStatus('failed');
           }
         } catch {
@@ -124,6 +133,20 @@ const MakeProductModal: React.FC<MakeProductModalProps> = ({ isOpen, onClose, de
     }
   }, [designUrl, template, garmentColor, gender, itcBalance, onBalanceUpdate]);
 
+  const collectOwed = async () => {
+    if (!owed) return;
+    setOwed({ id: owed.id, paying: true });
+    setError(null);
+    try {
+      const { data } = await imaginationApi.discardMockup(owed.id);
+      if (typeof data.newBalance === 'number') onBalanceUpdate?.(data.newBalance);
+      setOwed({ id: owed.id, paid: data.refundAmount ?? MOCKUP_COST });
+    } catch (err: any) {
+      setOwed({ id: owed.id });
+      setError(err.message || 'Could not refund this mockup, please try again.');
+    }
+  };
+
   // Submit the design for approval — same pipeline as CreateDesignModal. It
   // lands in My Designs as "pending review", an admin approves it, and then it
   // becomes a sellable product. The garment mockup + product choice ride along
@@ -134,16 +157,21 @@ const MakeProductModal: React.FC<MakeProductModalProps> = ({ isOpen, onClose, de
     setSubmitting(true);
     setError(null);
     try {
+      let keptUrl = mockupUrl;
       if (generationId) {
-        // Promote the mockup out of temp storage (best-effort; non-blocking).
-        try { await imaginationApi.selectMockup(generationId); } catch { /* ignore */ }
+        // Promote the mockup out of temp storage (best-effort; non-blocking). That moves the file, so
+        // the address on screen stops opening: carry the one it moved to.
+        try {
+          const { data } = await imaginationApi.selectMockup(generationId);
+          if (data?.downloadUrl) { keptUrl = data.downloadUrl; setMockupUrl(data.downloadUrl); }
+        } catch { /* ignore */ }
       }
       await imaginationApi.submitDesign({
         preview_url: designUrl,
         design_concept: `Custom ${template} design`,
         product_template: template,
         category: template,
-        mockup_url: mockupUrl || undefined,
+        mockup_url: keptUrl || undefined,
         model_description: { garmentColor, gender },
         source: 'make_a_product',
       });
@@ -203,6 +231,25 @@ const MakeProductModal: React.FC<MakeProductModalProps> = ({ isOpen, onClose, de
 
           {error && (
             <div className="mb-4 p-3 bg-red-500/10 border border-red-500/30 rounded-lg text-sm text-red-500">{error}</div>
+          )}
+
+          {owed && (
+            <div className="mb-4 p-3 bg-primary/5 border border-primary/30 rounded-lg text-sm text-text flex flex-col sm:flex-row sm:items-center gap-3">
+              {owed.paid ? (
+                <p className="flex-1" role="status">Your {owed.paid} ITC is back in your wallet.</p>
+              ) : (
+                <>
+                  <p className="flex-1">That mockup did not finish, and your {MOCKUP_COST} ITC has not come back yet.</p>
+                  <button
+                    onClick={collectOwed}
+                    disabled={owed.paying}
+                    className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 bg-primary text-white rounded-xl font-semibold hover:bg-primary/90 transition-all disabled:opacity-50"
+                  >
+                    <Coins className="w-4 h-4" /> {owed.paying ? 'Getting it back…' : `Get my ${MOCKUP_COST} ITC back`}
+                  </button>
+                </>
+              )}
+            </div>
           )}
 
           {/* ---- MENU ---- */}

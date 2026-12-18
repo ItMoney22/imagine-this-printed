@@ -14,6 +14,8 @@ describe('admin nav', () => {
   it('highlights exactly one item per dashboard tab', () => {
     expect(active('/admin', '?tab=users')).toEqual(['Users'])
     expect(active('/admin', '?tab=support')).toEqual(['Support'])
+    // The application email links to /admin/dashboard?tab=wholesale (utils/email.ts).
+    expect(active('/admin/dashboard', '?tab=wholesale')).toEqual(['Wholesale'])
   })
 
   it('sends the retired tabs to the tab that absorbed them', () => {

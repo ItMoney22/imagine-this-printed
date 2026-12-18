@@ -248,6 +248,7 @@ const OrderManagement: React.FC = () => {
   const [refundNote, setRefundNote] = useState('')
   const [isRefunding, setIsRefunding] = useState(false)
   const [refundResponse, setRefundResponse] = useState<any>(null)
+  const [refundError, setRefundError] = useState('')
 
   // Fetch orders from database
   useEffect(() => {
@@ -672,6 +673,7 @@ const OrderManagement: React.FC = () => {
     if (!selectedOrder) return
 
     setIsRefunding(true)
+    setRefundError('')
     try {
       const orderId = dbId(selectedOrder, selectedOrder.id)
       const body: any = {
@@ -703,7 +705,10 @@ const OrderManagement: React.FC = () => {
       }
     } catch (err: any) {
       console.error('Failed to issue refund:', err)
-      toast.error('Refund failed', extractApiError(err, 'Could not process the refund. Please check if you have admin rights.'))
+      const why = extractApiError(err, 'Could not process the refund. Please check if you have admin rights.')
+      // The toast cuts this off after a few words, and a refused store refund says what to do next.
+      setRefundError(why)
+      toast.error('Refund failed', why)
     } finally {
       setIsRefunding(false)
     }
@@ -1095,6 +1100,7 @@ const OrderManagement: React.FC = () => {
                                 setRefundReason('')
                                 setRefundNote('')
                                 setRefundResponse(null)
+                                setRefundError('')
                                 setShowRefundModal(true)
                               }}
                               className="px-3 py-1.5 bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400 rounded-lg text-sm font-medium hover:bg-red-200 dark:hover:bg-red-900/50 transition-colors"
@@ -1596,6 +1602,7 @@ const OrderManagement: React.FC = () => {
                       setRefundReason('')
                       setRefundNote('')
                       setRefundResponse(null)
+                      setRefundError('')
                       setShowRefundModal(true)
                     }}
                     className="flex-1 bg-red-100 hover:bg-red-200 dark:bg-red-900/30 dark:hover:bg-red-900/50 text-red-600 dark:text-red-400 py-3 px-6 rounded-xl font-medium transition-all border border-red-200/20"
@@ -1912,6 +1919,12 @@ const OrderManagement: React.FC = () => {
                       maxLength={400}
                     />
                   </div>
+
+                  {refundError && (
+                    <p role="alert" className="bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-800 rounded-xl p-4 text-sm text-red-700 dark:text-red-400">
+                      {refundError}
+                    </p>
+                  )}
 
                   <div className="flex space-x-3">
                     <button

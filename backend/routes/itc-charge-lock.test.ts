@@ -111,6 +111,14 @@ const db = vi.hoisted(() => {
       },
       order: () => chain,
       range: () => chain,
+      neq: (column: string, value: unknown) => {
+        filters.push((row) => row[column] !== value)
+        return chain
+      },
+      not: (column: string, operator: string, value: unknown) => {
+        filters.push((row) => (operator === 'is' ? (row[column] ?? null) !== value : true))
+        return chain
+      },
       single: one,
       maybeSingle: one,
       then: (done: (value: unknown) => void, failed: (reason: unknown) => void) =>

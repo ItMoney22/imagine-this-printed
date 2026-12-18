@@ -306,7 +306,9 @@ type Site = {
   oneTry?: boolean
 }
 
-const ITEMS = [{ id: 'line-1', product: { id: 'product-1', name: 'Tee', price: 7, images: [] }, quantity: 1 }]
+// A real catalog row: the full-ITC order is priced from it, not from this cart line (task 4d3f88f6).
+const PRODUCT = '77777777-7777-4777-8777-777777777777'
+const ITEMS = [{ id: 'line-1', product: { id: PRODUCT, name: 'Tee', price: 7, images: [] }, quantity: 1 }]
 
 const SITES: Site[] = [
   {
@@ -343,8 +345,8 @@ const SITES: Site[] = [
       post('/api/wallet/process-full-itc-payment', {
         items: ITEMS,
         itcAmount: 700,
-        usdEquivalent: '7.00',
         shipping: { email: 'buyer@example.com' },
+        shippingType: 'pickup',
       }),
     charges: ledger((row) => row.type === 'purchase_payment'),
     served: () => rows('orders').length,
@@ -411,6 +413,7 @@ const seed = (itc: number) => {
   db.state.tables = {
     user_wallets: [{ user_id: USER, itc_balance: itc, usd_balance: 0 }],
     itc_transactions: [],
+    products: [{ id: PRODUCT, price: 7, category: 'apparel', metadata: {} }],
     stripe_connect_accounts: [
       {
         id: 'connect-row-1',
@@ -600,6 +603,19 @@ describe('Stripe cashout: nothing is handed back once money has left', () => {
     expect(outside.transferReverse).not.toHaveBeenCalled()
   })
 
+  it('a give-back that cannot land says so on the row, instead of looking finished', async () => {
+    outside.transferCreate.mockRejectedValue(new Error('Stripe is down'))
+    let reads = 0
+    db.state.intercept = ({ table, op }) =>
+      table === 'user_wallets' && op === 'select' && ++reads === 2 ? { message: 'connection lost' } : null
+
+    await post('/api/wallet/connect/cashout', { amountItc: 5000 })
+
+    expect(balance()).toBe(START - 5000)
+    expect(request()).toMatchObject({ status: 'failed', failure_code: 'itc_not_returned' })
+    expect(logged()).toContain('ITC GIVE-BACK FAILED')
+  })
+
   it('a failed payout reverses the transfer before the ITC goes back', async () => {
     outside.payoutCreate.mockRejectedValue(new Error('Instant payouts are not available'))
 
@@ -740,13 +756,37 @@ describe('itc-to-credit: both balances move in one statement', () => {
   })
 })
 
+describe('process-full-itc-payment: a vendor’s submitted product', () => {
+  const SHIRT = '11111111-1111-4111-8111-111111111111'
+  const buy = () =>
+    post('/api/wallet/process-full-itc-payment', {
+      items: [{ id: 'line-1', product: { id: SHIRT, name: 'Koi Tee', price: 25, images: [] }, quantity: 1 }],
+      itcAmount: 2500,
+      shipping: { email: 'buyer@example.com' },
+      shippingType: 'pickup',
+    })
+  const vendorBalance = () => rows('user_wallets').find((row) => row.user_id === 'vendor-1')!.itc_balance
+
+  it.each([
+    ['puts 25% of its price in the vendor’s Wallet', 2500, 200, 625],
+    ['pays the vendor nothing when the buyer could not pay', 2499, 400, 0],
+  ])('%s', async (_what, start, status, paid) => {
+    seed(start)
+    rows('user_wallets').push({ user_id: 'vendor-1', itc_balance: 0 })
+    db.state.tables.products = [{ id: SHIRT, name: 'Koi Tee', price: 25, vendor_id: 'vendor-1' }]
+
+    expect((await buy()).status).toBe(status)
+    expect(vendorBalance()).toBe(paid)
+  })
+})
+
 describe('process-full-itc-payment: a refusal leaves no paid order behind', () => {
   const pay = () =>
     post('/api/wallet/process-full-itc-payment', {
       items: ITEMS,
       itcAmount: 700,
-      usdEquivalent: '7.00',
       shipping: { email: 'buyer@example.com' },
+      shippingType: 'pickup',
     })
 
   beforeEach(() => seed(730))

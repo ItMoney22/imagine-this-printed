@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express'
 import Stripe from 'stripe'
 import { requireAuth, requireRole, optionalAuth } from '../middleware/supabaseAuth.js'
 import { supabase } from '../lib/supabase.js'
+import { addToWallet } from '../services/itc-wallet.js'
 import { checkOrderTransition } from '../lib/order-status.js'
 import {
   ITC_PACKAGES,
@@ -33,8 +34,10 @@ import { imaginationProducts } from '../services/imagination-products.js'
 import {
   reverseOrderSideEffects,
   recordRefundOnOrder,
+  recordStoreRefundRefusal,
   refundedCentsFromMetadata
 } from '../services/order-refunds.js'
+import { STORE_REFUND_PARAMS, isDefiniteRefusal, isLowBalance, vendorGivesBackCents } from '../lib/vendor-store-refund.js'
 import { sanitizeAttribution, DIRECT_ATTRIBUTION } from '../services/order-attribution.js'
 import { QR_STAND, QR_FIELD, isQrStandLineId, readQrStandFields } from '../shared/qr-stand.js'
 import { verifyResellerRef } from '../services/qr-stand-reseller.js'
@@ -661,6 +664,9 @@ router.post('/checkout-payment-intent', optionalAuth, async (req: Request, res: 
     const pricingResponse = {
       subtotal: pricing.productSubtotalCents / 100,
       discount: pricing.discountCents / 100,
+      // The part of `discount` that is the buyer's wholesale tier. The browser can't
+      // work it out, so without this its total never matched and they could not pay.
+      wholesaleDiscount: (pricing.discountCents - pricing.couponDiscountCents) / 100,
       shipping: pricing.shippingCents / 100,
       tax: pricing.taxCents / 100,
       taxRate: pricing.taxRate,
@@ -1148,28 +1154,7 @@ router.post('/webhook', async (req: Request, res: Response): Promise<any> => {
       case 'payout.failed': {
         const payout = event.data.object as Stripe.Payout
         if (event.account) {
-          const cashoutRequestId = payout.metadata?.cashout_request_id
-          // Idempotency claim — same atomic pattern as the checkout-order guard
-          // above: flip status to 'failed' only if it isn't already, so a
-          // redelivered payout.failed can't refund ITC to the wallet twice.
-          if (cashoutRequestId) {
-            const { claimOnce } = await import('../lib/webhook-helpers.js')
-            const claim = await claimOnce(
-              supabase
-                .from('itc_cashout_requests')
-                .update({ status: 'failed' })
-                .eq('id', cashoutRequestId)
-                .neq('status', 'failed')
-                .select('id')
-            )
-            if (claim.error) {
-              req.log?.error({ err: claim.error, cashoutRequestId }, 'Failed to claim cashout request for payout.failed')
-            }
-            if (!claim.claimed) {
-              req.log?.info({ payoutId: payout.id, cashoutRequestId }, 'Cashout already failed — duplicate webhook delivery, skipping ITC refund')
-              break
-            }
-          }
+          // handlePayoutFailed takes its own claim, and throws when Stripe should deliver this again.
           req.log?.info({ payoutId: payout.id, account: event.account }, '[Stripe Connect Webhook] Payout failed')
           const { handlePayoutFailed } = await import('../services/stripe-connect.js')
           await handlePayoutFailed(payout, event.account)
@@ -1663,33 +1648,16 @@ async function handleITCPurchase(paymentIntent: Stripe.PaymentIntent, req: Reque
     return
   }
 
-  // Update user wallet
-  const { data: wallet, error: walletError } = await supabase
-    .from('user_wallets')
-    .select('*')
-    .eq('user_id', userId)
-    .single()
-
-  if (walletError || !wallet) {
-    req.log?.error({ err: walletError, userId }, 'Failed to fetch wallet')
-    throw new Error('Failed to fetch wallet')
-  }
-
-  // Credit ITC to wallet
-  const newBalance = parseFloat(wallet.itc_balance) + itcAmountNum
-
-  const { error: updateError } = await supabase
-    .from('user_wallets')
-    .update({
-      itc_balance: newBalance,
-      updated_at: new Date().toISOString()
-    })
-    .eq('user_id', userId)
-
-  if (updateError) {
-    req.log?.error({ err: updateError, userId }, 'Failed to update wallet')
+  // Credit ITC to wallet. A failure throws, so Stripe delivers this again. Not one that may have
+  // landed: the dedupe above reads the ledger row, which does not exist yet, so a second delivery would
+  // credit it twice. addToWallet has logged who is owed what.
+  const credit = await addToWallet(supabase, userId, itcAmountNum, { site: 'stripe/itc-purchase' })
+  if (credit.outcome !== 'added') {
+    req.log?.error({ reason: credit.reason, userId, paymentIntentId: paymentIntent.id }, 'Failed to update wallet')
+    if (credit.maybeLanded) return
     throw new Error('Failed to update wallet')
   }
+  const newBalance = credit.balanceAfter
 
   // Record transaction (live schema: type/amount/reference/balance_after/metadata)
   const { error: transactionError } = await supabase
@@ -1891,34 +1859,14 @@ async function handleInvoicePaid(stripeInvoice: Stripe.Invoice, req: Request) {
   const founderEarningsCents = invoice.founder_earnings_cents
   const founderEarningsUSD = founderEarningsCents / 100
 
-  const { data: wallet, error: walletError } = await supabase
-    .from('user_wallets')
-    .select('itc_balance')
-    .eq('user_id', founderId)
-    .single()
-
-  if (walletError || !wallet) {
-    req.log?.error({ err: walletError, founderId }, '[Invoice Webhook] Founder wallet not found')
-    return
-  }
-
   // Convert USD earnings to ITC (1 ITC = $0.01, so $1 = 100 ITC)
   const itcEarnings = founderEarningsCents
-  const { addBalance } = await import('../lib/webhook-helpers.js')
-  const newBalance = addBalance(wallet.itc_balance, itcEarnings)
-
-  const { error: walletUpdateError } = await supabase
-    .from('user_wallets')
-    .update({
-      itc_balance: newBalance,
-      updated_at: new Date().toISOString()
-    })
-    .eq('user_id', founderId)
-
-  if (walletUpdateError) {
-    req.log?.error({ err: walletUpdateError, founderId }, '[Invoice Webhook] Failed to update wallet')
+  const credit = await addToWallet(supabase, founderId, itcEarnings, { site: 'stripe/founder-earnings' })
+  if (credit.outcome !== 'added') {
+    req.log?.error({ reason: credit.reason, founderId }, '[Invoice Webhook] Failed to update wallet')
     return
   }
+  const newBalance = credit.balanceAfter
 
   // Record the ITC transaction (live schema: type/amount/balance_after/reference/
   // metadata — the old reason/usd_value/reference_id columns don't exist; same
@@ -2151,6 +2099,11 @@ router.patch('/orders/:orderId/status', requireAuth, requireRole(['admin', 'mana
 // refund that brings the total to the full order value reverses side effects.
 // Repeated partials that eventually reach the full total DO trigger the
 // reversal on the one that tips it over.
+//
+// VENDOR STORE ORDERS (metadata.vendor_store): the vendor was paid at the sale,
+// so a full or partial refund also takes their share back from their Stripe
+// account and ITP covers only its own (lib/vendor-store-refund.ts). Every other
+// order's refund call is unchanged.
 router.post('/orders/:orderId/refund', requireAuth, requireRole(['admin']), async (req: Request, res: Response): Promise<any> => {
   try {
     const { orderId } = req.params
@@ -2210,6 +2163,11 @@ router.post('/orders/:orderId/refund', requireAuth, requireRole(['admin']), asyn
     const validReasons = ['duplicate', 'fraudulent', 'requested_by_customer']
     const stripeReason = validReasons.includes(reason) ? reason : undefined
 
+    const store = order.metadata?.vendor_store
+    const vendorCents = store
+      ? vendorGivesBackCents(store.split, alreadyRefundedCents + amountCents) - vendorGivesBackCents(store.split, alreadyRefundedCents)
+      : 0
+
     let refund: Stripe.Refund
     try {
       refund = await stripe.refunds.create(
@@ -2219,6 +2177,7 @@ router.post('/orders/:orderId/refund', requireAuth, requireRole(['admin']), asyn
             : { charge: order.charge_id as string }),
           amount: amountCents,
           ...(stripeReason ? { reason: stripeReason as Stripe.RefundCreateParams.Reason } : {}),
+          ...(store ? STORE_REFUND_PARAMS : {}),
           metadata: {
             orderId: order.id,
             orderNumber: order.order_number || '',
@@ -2230,12 +2189,22 @@ router.post('/orders/:orderId/refund', requireAuth, requireRole(['admin']), asyn
           // Keyed on how much had already been refunded, so a double-clicked
           // button returns the SAME refund instead of issuing a second one,
           // while a deliberate follow-up partial (different prior total) is
-          // still allowed through.
-          idempotencyKey: `itp-refund:${order.id}:${alreadyRefundedCents}:${amountCents}`
+          // still allowed through. Stripe repeats a refusal for 24 hours under
+          // the same key, so a store order it refused asks again with a new one.
+          idempotencyKey: `itp-refund:${order.id}:${alreadyRefundedCents}:${amountCents}${store?.refund_refusals ? `:r${store.refund_refusals}` : ''}`
         }
       )
     } catch (stripeError: any) {
       req.log?.error({ err: stripeError, orderId }, '[refund] stripe.refunds.create failed')
+      if (store && isDefiniteRefusal(stripeError)) await recordStoreRefundRefusal(order.id, req.log)
+      if (store && isLowBalance(stripeError)) {
+        // ITP does not cover the store's share on its own: that is the admin's call.
+        return res.status(502).json({
+          error: `Nothing was refunded. The vendor (${store.name}) does not have the $${(vendorCents / 100).toFixed(2)} they owe back in their Stripe balance right now. ` +
+            'Try again after their next sale. To pay the buyer back today, refund it in the Stripe Dashboard without reversing the transfer: ITP then covers the vendor’s share too.',
+          message: stripeError?.raw?.message || stripeError?.message
+        })
+      }
       return res.status(502).json({
         error: 'Stripe refund failed',
         message: stripeError?.raw?.message || stripeError?.message || 'Unknown Stripe error'
@@ -2257,6 +2226,9 @@ router.post('/orders/:orderId/refund', requireAuth, requireRole(['admin']), asyn
     }
 
     const isFullRefund = alreadyRefundedCents + amountCents >= orderTotalCents
+    const storeNote = store
+      ? ` $${(vendorCents / 100).toFixed(2)} of it came out of the vendor’s Stripe account (${store.name}) and ITP covered $${((amountCents - vendorCents) / 100).toFixed(2)}.`
+      : ''
 
     if (!isFullRefund) {
       const { error: partialErr } = await supabase
@@ -2287,7 +2259,7 @@ router.post('/orders/:orderId/refund', requireAuth, requireRole(['admin']), asyn
         partial: true,
         refund: { id: refund.id, amount: amountCents / 100, status: refund.status },
         remainingRefundable: (remainingCents - amountCents) / 100,
-        message: `Refunded $${(amountCents / 100).toFixed(2)}. Partial refunds do not reverse store credit, inventory, or creator margins.`
+        message: `Refunded $${(amountCents / 100).toFixed(2)}. Partial refunds do not reverse store credit, inventory, or creator margins.${storeNote}`
       })
     }
 
@@ -2315,9 +2287,9 @@ router.post('/orders/:orderId/refund', requireAuth, requireRole(['admin']), asyn
       // claimed:false means the charge.refunded webhook beat us to the
       // reversal — the work is done either way.
       reversal: report ?? { alreadyProcessed: true },
-      message: report && !report.ok
+      message: (report && !report.ok
         ? 'Refund issued, but one or more side-effect reversals failed — check the admin notifications.'
-        : `Refunded $${(amountCents / 100).toFixed(2)} and reversed store credit, inventory, and creator margins.`
+        : `Refunded $${(amountCents / 100).toFixed(2)} and reversed store credit, inventory, and creator margins.`) + storeNote
     })
   } catch (error: any) {
     req.log?.error({ err: error }, '[refund] Unhandled error issuing refund')

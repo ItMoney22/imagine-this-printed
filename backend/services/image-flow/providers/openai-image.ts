@@ -6,7 +6,7 @@
 //
 // Direct OpenAI is cheaper (no Replicate markup), dodges Replicate's <$5
 // burst-1 rate limit entirely, and gpt-image returns base64 which we upload to
-// GCS and hand back as a signed URL — same shape as the other providers.
+// GCS and hand back as a public URL — same shape as the other providers.
 //
 // MODEL CHAIN, NOT A HARDCODED MODEL
 // OpenAI ships image models faster than this account gets access to them: this

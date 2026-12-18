@@ -211,6 +211,8 @@ export default function AdminNotificationBell({
                     if (notification.ticket_id && onNotificationClick) {
                       onNotificationClick(notification.ticket_id)
                       setIsOpen(false)
+                    } else if (notification.type === 'wholesale_application') {
+                      window.location.href = '/admin?tab=wholesale'
                     }
                   }}
                 >

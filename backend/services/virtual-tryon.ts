@@ -68,7 +68,11 @@ export interface TryOnDeps {
    * `expectedBalance` when the write landed.
    */
   applyDeduction(userId: string, expectedBalance: number, amount: number): Promise<boolean>
-  creditWallet(userId: string, amount: number): Promise<number>
+  /**
+   * The balance after the credit, or null if it did not land. It answers instead of throwing because
+   * the route's outer catch settles a failure again, and a second settle would pay twice.
+   */
+  creditWallet(userId: string, amount: number): Promise<number | null>
   writeLedger(entry: LedgerEntry): Promise<void>
   /** true if THIS call won the day's free slot; false if it was already taken. */
   claimFreeUse(userId: string, usageDate: string): Promise<boolean>
@@ -225,6 +229,7 @@ export async function settleFailure(deps: TryOnDeps, decision: GateAllowed): Pro
   }
   if (decision.itcCost > 0) {
     const balanceAfter = await deps.creditWallet(decision.userId, decision.itcCost)
+    if (balanceAfter === null) return
     await deps.writeLedger({
       userId: decision.userId,
       type: 'credit',

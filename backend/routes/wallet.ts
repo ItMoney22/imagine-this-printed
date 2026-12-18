@@ -21,11 +21,13 @@ import {
 } from '../services/stripe-connect.js'
 import { ITC_TO_USD_RATE } from '../config/itc-pricing.js'
 import { checkCashable } from '../services/itc-earned.js'
-import { validateCouponForOrder, recordCouponUsage } from './coupons.js'
+import { payVendorShareForOrder } from '../services/vendor-share.js'
+import { recordCouponUsage } from './coupons.js'
+import { calculateOrderPricing, evaluateCheckoutAmount, pricingItemsFromCart } from '../services/order-pricing.js'
 import { sanitizeAttribution, DIRECT_ATTRIBUTION } from '../services/order-attribution.js'
 import { isStoreReferralCode } from '../services/store-referral.js'
 import { liveOptInStamp } from '../services/print-live.js'
-import { BALANCE_MOVED_MESSAGE, takeFromWallet, takeForStoreCredit, refuseCharge, type WalletTake } from '../services/itc-wallet.js'
+import { addToWallet, BALANCE_MOVED_MESSAGE, takeFromWallet, takeForStoreCredit, refuseCharge, type WalletTake } from '../services/itc-wallet.js'
 
 const router = Router()
 
@@ -473,11 +475,20 @@ router.post('/payout-request', requireAuth, async (req: Request, res: Response):
 
     if (requestError) {
       console.error('[wallet/payout-request] Request error:', requestError)
-      // Refund if request creation fails
-      await supabase
-        .from('user_wallets')
-        .update({ itc_balance: wallet.itc_balance })
-        .eq('user_id', userId)
+      // Give the ITC back onto the wallet as it stands now: writing the first read back would erase
+      // anything that landed since.
+      const back = await addToWallet(supabase, userId, amount_itc, { site })
+      if (back.outcome === 'added') {
+        const { error: refundLedgerError } = await supabase.from('itc_transactions').insert({
+          user_id: userId,
+          type: 'refund',
+          amount: amount_itc,
+          balance_after: back.balanceAfter,
+          reference: 'payout_request_refund',
+          metadata: { description: `Payout request could not be created - ${amount_itc} ITC returned` }
+        })
+        if (refundLedgerError) console.error('[wallet/payout-request] refund ledger insert failed:', refundLedgerError.message)
+      }
       return res.status(500).json({ error: 'Failed to create payout request' })
     }
 
@@ -538,37 +549,44 @@ router.delete('/payout-request/:id', requireAuth, async (req: Request, res: Resp
       })
     }
 
-    // Refund the ITC
-    const { data: wallet } = await supabase
-      .from('user_wallets')
-      .select('itc_balance')
-      .eq('user_id', userId)
-      .single()
-
-    if (wallet) {
-      const newBalance = wallet.itc_balance + request.amount_itc
-      await supabase
-        .from('user_wallets')
-        .update({ itc_balance: newBalance })
-        .eq('user_id', userId)
-
-      // Log the refund (itc_transactions live schema: type/amount/balance_after/reference/metadata)
-      const { error: cancelLedgerError } = await supabase.from('itc_transactions').insert({
-        user_id: userId,
-        type: 'refund',
-        amount: request.amount_itc,
-        balance_after: newBalance,
-        reference: 'payout_cancelled',
-        metadata: { description: `Payout request cancelled - ${request.amount_itc} ITC refunded` }
-      })
-      if (cancelLedgerError) console.error('[wallet/payout-cancel] ledger insert failed:', cancelLedgerError.message)
-    }
-
-    // Delete the request
-    await supabase
+    // The delete is the claim: of two cancels at once exactly one gets the row back, so the ITC goes
+    // back once, and a request an admin has already picked up stays out of reach.
+    const { data: claimed, error: claimError } = await supabase
       .from('payout_requests')
       .delete()
       .eq('id', id)
+      .eq('user_id', userId)
+      .eq('status', 'pending')
+      .select()
+
+    if (claimError) {
+      console.error('[wallet/payout-cancel] claim failed:', claimError.message)
+      return res.status(500).json({ error: 'Failed to cancel payout request' })
+    }
+    if (!claimed?.length) {
+      return res.status(400).json({ error: 'This payout request has already been cancelled or picked up' })
+    }
+
+    const back = await addToWallet(supabase, userId, request.amount_itc, { site: 'wallet/payout-cancel' })
+    if (back.outcome !== 'added') {
+      // Nothing came back, so the request has to: it is the customer's only claim on this ITC.
+      if (!back.maybeLanded) {
+        const { error: restoreError } = await supabase.from('payout_requests').insert(claimed[0])
+        if (restoreError) console.error('[wallet/payout-cancel] ⚠️ could not restore the request:', { id, reason: restoreError.message })
+      }
+      return res.status(500).json({ error: 'Failed to cancel payout request' })
+    }
+
+    // Log the refund (itc_transactions live schema: type/amount/balance_after/reference/metadata)
+    const { error: cancelLedgerError } = await supabase.from('itc_transactions').insert({
+      user_id: userId,
+      type: 'refund',
+      amount: request.amount_itc,
+      balance_after: back.balanceAfter,
+      reference: 'payout_cancelled',
+      metadata: { description: `Payout request cancelled - ${request.amount_itc} ITC refunded` }
+    })
+    if (cancelLedgerError) console.error('[wallet/payout-cancel] ledger insert failed:', cancelLedgerError.message)
 
     console.log('[wallet/payout-request] ✅ Payout request cancelled and refunded:', id)
 
@@ -1045,26 +1063,12 @@ router.post('/refund-itc', requireAuth, async (req: Request, res: Response): Pro
     // its unique index rejects the second insert outright).
     console.warn('[wallet/refund-itc] refund_itc_for_debit RPC not yet installed — falling back to read-then-write')
 
-    const { data: wallet, error: walletError } = await supabase
-      .from('user_wallets')
-      .select('itc_balance')
-      .eq('user_id', userId)
-      .single()
-
-    if (walletError || !wallet) {
-      return res.status(404).json({ error: 'Wallet not found' })
-    }
-
-    const newBalance = (Number(wallet.itc_balance) || 0) + refundAmount
-    const { error: updateError } = await supabase
-      .from('user_wallets')
-      .update({ itc_balance: newBalance })
-      .eq('user_id', userId)
-
-    if (updateError) {
-      console.error('[wallet/refund-itc] Update error:', updateError)
+    const back = await addToWallet(supabase, userId, refundAmount, { site: 'wallet/refund-itc' })
+    if (back.outcome !== 'added') {
+      console.error('[wallet/refund-itc] Update error:', back.reason)
       return res.status(500).json({ error: 'Failed to refund ITC' })
     }
+    const newBalance = back.balanceAfter
 
     // itc_transactions live schema: type/amount/balance_after/reference/metadata.
     // refunded_transaction_id is what makes this refund un-repeatable.
@@ -1121,6 +1125,12 @@ async function rollBackUnpaidOrder(orderId: string, orderNumber: string): Promis
  * POST /api/wallet/process-full-itc-payment
  * Process a full order payment using ITC tokens
  * Deducts ITC from user's wallet and creates an order
+ *
+ * The price is the server's, from the same engine the card path charges with
+ * (services/order-pricing.ts). The browser's itcAmount is only ever compared to
+ * it, so a stale cart is refused rather than charged a price nobody agreed to.
+ * Its usdEquivalent, tax, discount and item prices are not read at all: they
+ * once let a $500 cart pay 1 ITC and be written as paid (task 4d3f88f6).
  */
 router.post('/process-full-itc-payment', requireAuth, async (req: Request, res: Response): Promise<any> => {
   try {
@@ -1128,12 +1138,10 @@ router.post('/process-full-itc-payment', requireAuth, async (req: Request, res: 
     const userEmail = req.user?.email
     const {
       items,
-      itcAmount,
-      usdEquivalent,
+      itcAmount: statedItc,
       shipping,
       shippingCost,
-      tax,
-      discount,
+      shippingQuoteToken,
       couponCode,
       shippingMethod,
       shippingType,
@@ -1151,14 +1159,69 @@ router.post('/process-full-itc-payment', requireAuth, async (req: Request, res: 
       return res.status(400).json({ error: 'No items provided' })
     }
 
-    if (!itcAmount || itcAmount <= 0) {
+    const pricingItems = pricingItemsFromCart(items)
+
+    let pricing
+    try {
+      pricing = await calculateOrderPricing({
+        items: pricingItems,
+        shippingAddress: { state: shipping?.state, postalCode: shipping?.zipCode, country: shipping?.country },
+        shipping: {
+          type: shippingType,
+          clientAmountCents: Math.round((Number(shippingCost) || 0) * 100),
+          shippingQuoteToken: shippingQuoteToken || null
+        },
+        couponCode: couponCode || null,
+        userId,
+        customerEmail: shipping?.email || userEmail || null
+      })
+    } catch (pricingError: any) {
+      console.error('[wallet/process-full-itc-payment] Pricing error:', pricingError)
+      return res.status(500).json({ error: 'Failed to price order' })
+    }
+
+    if (pricing.errors.length > 0) {
+      console.warn('[wallet/process-full-itc-payment] Order could not be priced:', pricing.errors)
+      return res.status(400).json({
+        error: 'We could not price this order, so nothing was charged. Check your cart and shipping choice, then try again.',
+        details: pricing.errors
+      })
+    }
+
+    // Same shape as /checkout-payment-intent, so Checkout resyncs from either route.
+    const pricingResponse = {
+      subtotal: pricing.productSubtotalCents / 100,
+      discount: pricing.discountCents / 100,
+      wholesaleDiscount: (pricing.discountCents - pricing.couponDiscountCents) / 100,
+      shipping: pricing.shippingCents / 100,
+      tax: pricing.taxCents / 100,
+      taxRate: pricing.taxRate,
+      total: pricing.totalCents / 100
+    }
+
+    if (couponCode && pricing.couponError) {
+      return res.status(400).json({ error: pricing.couponError, couponError: pricing.couponError, pricing: pricingResponse })
+    }
+
+    const itcAmount = Math.round(pricingResponse.total / ITC_TO_USD_RATE)
+    if (itcAmount <= 0) {
       return res.status(400).json({ error: 'Invalid ITC amount' })
+    }
+
+    // No rounding slack, unlike the card path: ITC is a whole number the page can
+    // state exactly, and the customer is only ever charged the one they agreed to.
+    if (!evaluateCheckoutAmount(Number(statedItc), itcAmount, 0).ok) {
+      console.warn('[wallet/process-full-itc-payment] Stated amount refused:', { userId, statedItc, itcAmount })
+      return res.status(400).json({
+        error: 'The total for this order changed, so nothing was charged.',
+        itcAmount,
+        pricing: pricingResponse
+      })
     }
 
     console.log('[wallet/process-full-itc-payment] Processing ITC payment:', {
       userId,
       itcAmount,
-      usdEquivalent,
       itemCount: items.length
     })
 
@@ -1186,31 +1249,6 @@ router.post('/process-full-itc-payment', requireAuth, async (req: Request, res: 
     // Generate order number
     const orderNumber = `ITP-ITC-${Date.now().toString(36).toUpperCase()}`
 
-    // Calculate totals
-    const subtotal = items.reduce((sum: number, item: any) => {
-      return sum + (item.product?.price || 0) * (item.quantity || 1)
-    }, 0)
-
-    // Server-side coupon revalidation. This endpoint used to trust the
-    // client-supplied `discount` number outright with zero DB check — unlike
-    // the card-payment path (backend/services/order-pricing.ts), which
-    // recomputes the discount from discount_codes against the real subtotal.
-    // A user could apply a coupon while the cart was large, drop items down
-    // to a few dollars, and this endpoint would still honor the stale (or
-    // entirely fabricated) discount against the tiny current subtotal — the
-    // "$0 cart" hole described in Watchtower task 402932ab. Also enforces
-    // max_uses / per_user_limit for the first time on this path.
-    let discountAmount = 0
-    let validatedCouponId: string | null = null
-    if (couponCode) {
-      const couponValidation = await validateCouponForOrder({ code: couponCode, userId, email: shipping?.email || userEmail, orderTotal: subtotal })
-      if (!couponValidation.valid) {
-        return res.status(400).json({ error: couponValidation.error || 'Invalid coupon code' })
-      }
-      discountAmount = couponValidation.discountAmount
-      validatedCouponId = couponValidation.coupon?.id || null
-    }
-
     // Create the order in Supabase
     const { data: order, error: orderError } = await supabase
       .from('orders')
@@ -1218,16 +1256,16 @@ router.post('/process-full-itc-payment', requireAuth, async (req: Request, res: 
         order_number: orderNumber,
         user_id: userId,
         customer_email: shipping?.email || userEmail,
-        subtotal: subtotal,
+        subtotal: pricingResponse.subtotal,
         // Live `orders` columns are *_amount; the old shipping_cost/tax/discount
         // plus shipping_method/shipping_type/pickup_appointment/coupon_code don't
         // exist on the table, so this insert rejected the whole row and EVERY
         // full-ITC checkout failed with "Failed to create order". Map to the real
         // columns and fold the rest into discount_codes[] + metadata.
-        shipping_amount: shippingCost || 0,
-        tax_amount: tax || 0,
-        discount_amount: discountAmount,
-        total: parseFloat(usdEquivalent),
+        shipping_amount: pricingResponse.shipping,
+        tax_amount: pricingResponse.tax,
+        discount_amount: pricingResponse.discount,
+        total: pricingResponse.total,
         currency: 'ITC',
         status: 'processing',
         payment_status: 'paid',
@@ -1245,21 +1283,25 @@ router.post('/process-full-itc-payment', requireAuth, async (req: Request, res: 
         discount_codes: couponCode ? [couponCode] : [],
         attribution: sanitizedAttribution ?? { ...DIRECT_ATTRIBUTION },
         metadata: {
-          items: items.map((item: any) => ({
-            id: item.id,
-            productId: item.product?.id,
-            name: item.product?.name,
-            price: item.product?.price,
-            quantity: item.quantity,
-            size: item.selectedSize,
-            color: item.selectedColor,
-            image: item.product?.images?.[0],
-            // Add-on upsells (metal-art stand/mount/etc.) so fulfillment sees them.
-            addons: Array.isArray(item.selectedAddons) && item.selectedAddons.length ? item.selectedAddons : null
-          })),
+          items: items.map((item: any, index: number) => {
+            // The quantity the engine priced, so a line can't say more than was paid for.
+            const quantity = Math.floor(pricingItems[index].quantity)
+            return {
+              id: item.id,
+              productId: item.product?.id,
+              name: item.product?.name,
+              price: pricing.lineCents[index] / quantity / 100,
+              quantity,
+              size: item.selectedSize,
+              color: item.selectedColor,
+              image: item.product?.images?.[0],
+              // Add-on upsells (metal-art stand/mount/etc.) so fulfillment sees them.
+              addons: Array.isArray(item.selectedAddons) && item.selectedAddons.length ? item.selectedAddons : null
+            }
+          }),
           itc_payment: {
             itc_amount: itcAmount,
-            usd_equivalent: usdEquivalent,
+            usd_equivalent: pricingResponse.total.toFixed(2),
             rate: '0.01'
           },
           payment_method: 'itc_full',
@@ -1323,16 +1365,16 @@ router.post('/process-full-itc-payment', requireAuth, async (req: Request, res: 
     // block the "order placed" response the customer already paid for, so
     // every failure here is logged and swallowed rather than thrown.
     try {
-      if (validatedCouponId) {
+      if (pricing.couponId) {
         await recordCouponUsage({
-          couponId: validatedCouponId,
+          couponId: pricing.couponId,
           userId,
           orderId: order.id,
-          discountApplied: discountAmount
+          discountApplied: pricing.couponDiscountCents / 100
         })
       }
 
-      const orderTotalUsd = parseFloat(usdEquivalent) || subtotal
+      const orderTotalUsd = pricingResponse.total
       const rewardResult = await processOrderCompletion({
         orderId: order.id,
         userId,
@@ -1354,6 +1396,9 @@ router.post('/process-full-itc-payment', requireAuth, async (req: Request, res: 
     } catch (rewardsError: any) {
       console.error('[wallet/process-full-itc-payment] Rewards/referral/coupon post-processing error:', rewardsError)
     }
+
+    // Pay the vendor of anything on this order they submitted, as a card order does (services/order-payment.ts).
+    await payVendorShareForOrder(order.id, req.log)
 
     console.log('[wallet/process-full-itc-payment] ✅ Order created:', {
       orderId: order.id,

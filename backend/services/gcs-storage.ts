@@ -7,6 +7,7 @@ import { Storage, Bucket, File } from '@google-cloud/storage'
 import path from 'path'
 import { v4 as uuidv4 } from 'uuid'
 import { sniffImageContentType, extForImageContentType } from './google-cloud-storage.js'
+import { publicFileUrl } from './public-file-url.js'
 
 const projectId = process.env.GCS_PROJECT_ID || 'imagine-this-printed-main'
 const bucketName = process.env.GCS_BUCKET_NAME || 'imagine-this-printed-main'
@@ -92,19 +93,11 @@ export async function uploadFile(
     validation: 'crc32c'
   })
 
-  // Public access is blocked at the org level, so a plain
-  // storage.googleapis.com/<bucket>/<path> URL returns 403 — which is why
-  // Remove BG / Enhance / Upscale / Reimagine outputs and design thumbnails
-  // previously rendered blank even though the upstream model succeeded. Mint a
-  // long-lived signed URL instead (same workaround as google-cloud-storage.ts).
-  const [publicUrl] = await file.getSignedUrl({
-    action: 'read',
-    expires: Date.now() + 365 * 24 * 60 * 60 * 1000 // 1 year (max allowed)
-  })
-
   return {
     gcsPath,
-    publicUrl,
+    // The bucket is public by path: this address opens for anyone and never
+    // expires, where the signed link it used to be died with its storage key.
+    publicUrl: getPublicUrl(gcsPath),
     filename: uniqueFilename
   }
 }
@@ -214,11 +207,15 @@ export async function copyFile(
 
 /**
  * Move file (copy + delete)
+ *
+ * Onto itself, the copy changes nothing and the delete takes the only file there is. That is how
+ * every kept mockup was lost (task 98da8f88), so it refuses.
  */
 export async function moveFile(
   sourcePath: string,
   destPath: string
 ): Promise<void> {
+  if (sourcePath === destPath) throw new Error(`refusing to move a file onto itself: ${sourcePath}`)
   await copyFile(sourcePath, destPath)
   await deleteFile(sourcePath)
 }
@@ -227,7 +224,7 @@ export async function moveFile(
  * Get public URL for a file
  */
 export function getPublicUrl(gcsPath: string): string {
-  return `https://storage.googleapis.com/${bucketName}/${gcsPath}`
+  return publicFileUrl(bucketName, gcsPath)
 }
 
 /**

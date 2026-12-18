@@ -8,7 +8,7 @@ import { supabase } from '../lib/supabase.js'
 import * as gcsStorage from '../services/gcs-storage.js'
 import { sniffImageContentType, extForImageContentType } from '../services/google-cloud-storage.js'
 import { requireAuth } from '../middleware/supabaseAuth.js'
-import { takeFromWallet, refuseCharge } from '../services/itc-wallet.js'
+import { addToWallet, takeFromWallet, refuseCharge } from '../services/itc-wallet.js'
 import Replicate from 'replicate'
 import { scrubEngineErrors, scrubEngineText } from '../middleware/engine-error-scrub.js'
 
@@ -158,14 +158,19 @@ router.post('/generate', requireAuth, async (req: Request, res: Response): Promi
     } catch (uploadError: any) {
       console.error('[realistic-mockups] GCS upload error:', uploadError)
 
-      // Refund and mark as failed. refundGeneration adds to the balance it is given, so this has to
-      // be what the charge left: the balance from before the charge would pay the customer 25 ITC
-      // on top of their refund, for any picture that fails to upload (task 08f10cb1).
-      await refundGeneration(userId, generation.id, newBalance, GENERATION_COST)
+      // Refund and mark as failed.
+      const refund = await refundGeneration(userId, generation.id, { description: 'Auto-refund due to generation failure' })
       await supabase
         .from('mockup_generations')
         .update({ status: 'failed', error_message: 'Failed to upload design' })
         .eq('id', generation.id)
+
+      // The ITC is still owed, and /discard pays it. Answer as if the render had started: the screen
+      // then asks after this mockup, reads failed and not refunded, and offers the ITC back. An error
+      // here would leave it without the id to ask with.
+      if (refund.outcome === 'failed') {
+        return res.json({ ok: true, generationId: generation.id, status: 'failed', cost: GENERATION_COST, newBalance })
+      }
 
       return res.status(500).json({ ok: false, error: 'Failed to upload design to storage' })
     }
@@ -221,6 +226,8 @@ router.get('/:generationId/status', requireAuth, async (req: Request, res: Respo
       // the customer here, inside a 200. null lets the screen's own line tell them they
       // were refunded.
       errorMessage: await scrubEngineText(req, generation.error_message, null),
+      // false on a failed render means its refund failed too: the screen offers it back through /discard.
+      refunded: generation.refunded,
       createdAt: generation.created_at
     })
 
@@ -230,87 +237,133 @@ router.get('/:generationId/status', requireAuth, async (req: Request, res: Respo
   }
 })
 
+/** Where a kept mockup lives. A path that is not in temp has nothing to keep, so it throws. */
+function keptMockupPath(tempPath: string): string {
+  if (!tempPath?.startsWith('temp/')) throw new Error(`not a temp mockup: ${tempPath}`)
+  return tempPath.replace('temp/', 'mockups/')
+}
+
+/**
+ * Answer a press on Keep for a row that is already kept, adding its gallery entry if it has none.
+ * Both a second press and a press whose gallery entry failed to save land here, so the entry takes
+ * the generation's own id: the primary key lets only one in.
+ */
+async function answerKept(res: Response, generation: any): Promise<any> {
+  const answer = (mediaId: string) =>
+    res.json({
+      ok: true,
+      mediaId,
+      downloadUrl: generation.mockup_url,
+      message: 'Mockup accepted and saved to your profile'
+    })
+
+  const { data: entry, error: entryError } = await supabase
+    .from('user_media')
+    .select('id')
+    .eq('source_generation_id', generation.id)
+    .limit(1)
+    .maybeSingle()
+  if (entry) return answer(entry.id)
+
+  const { error: mediaError } = entryError ? { error: entryError } : await supabase
+    .from('user_media')
+    .insert({
+      id: generation.id,
+      user_id: generation.user_id,
+      media_type: 'mockup',
+      file_url: generation.mockup_url,
+      gcs_path: generation.gcs_path,
+      source_generation_id: generation.id,
+      metadata: {
+        productTemplate: generation.product_template,
+        modelDescription: generation.model_description
+      }
+    })
+
+  // 23505: another press added it first.
+  if (mediaError && mediaError.code !== '23505') {
+    console.error('[realistic-mockups] Media creation error:', mediaError)
+    return res.status(500).json({ ok: false, error: 'Failed to create media record' })
+  }
+  return answer(generation.id)
+}
+
 /**
  * POST /api/realistic-mockups/:generationId/select
  * Accept mockup and move from temp to permanent storage
+ *
+ * Copy first, then the row, and only then does the temp file go: wherever this stops, the address in
+ * the row still opens.
  */
 router.post('/:generationId/select', requireAuth, async (req: Request, res: Response): Promise<any> => {
   try {
     const userId = req.user?.sub
     const { generationId } = req.params
 
-    // Get generation
-    const { data: generation, error: genError } = await supabase
+    const readGeneration = () => supabase
       .from('mockup_generations')
       .select('*')
       .eq('id', generationId)
       .eq('user_id', userId)
       .single()
 
+    const { data: generation, error: genError } = await readGeneration()
+
     if (genError || !generation) {
       return res.status(404).json({ ok: false, error: 'Generation not found' })
     }
 
-    if (generation.status !== 'completed') {
+    if (generation.status === 'selected') return await answerKept(res, generation)
+
+    if (generation.status !== 'completed' || generation.refunded) {
       return res.status(400).json({ ok: false, error: 'Mockup not ready for selection' })
     }
 
-    console.log(`[realistic-mockups] Moving mockup from temp to permanent storage: ${generation.gcs_path}`)
-
-    // Move file from temp to permanent mockups folder
     const tempPath = generation.gcs_path
-    const permanentPath = tempPath.replace('/temp/', '/mockups/')
-
+    let keptPath: string
     try {
-      await gcsStorage.moveFile(tempPath, permanentPath)
-      console.log(`[realistic-mockups] File moved successfully to: ${permanentPath}`)
-    } catch (moveError: any) {
-      console.error('[realistic-mockups] Failed to move file:', moveError)
+      keptPath = keptMockupPath(tempPath)
+      await gcsStorage.copyFile(tempPath, keptPath)
+    } catch (copyError: any) {
+      // Another press may have kept it already and taken the temp file away.
+      const { data: now } = await readGeneration()
+      if (now?.status === 'selected') return await answerKept(res, now)
+      console.error('[realistic-mockups] Failed to copy mockup:', copyError)
       return res.status(500).json({ ok: false, error: 'Failed to move mockup to permanent storage' })
     }
 
-    // Update generation record with new path
-    await supabase
+    // A discard can land while the file is copying. One conditional write settles it: either this row
+    // is still the customer's to keep, or it was refunded and stays that way.
+    const { data: kept, error: keepError } = await supabase
       .from('mockup_generations')
       .update({
         status: 'selected',
-        gcs_path: permanentPath,
-        mockup_url: generation.mockup_url.replace('/temp/', '/mockups/')
+        gcs_path: keptPath,
+        mockup_url: gcsStorage.getPublicUrl(keptPath)
       })
       .eq('id', generationId)
-
-    // Create user_media record
-    const { data: media, error: mediaError } = await supabase
-      .from('user_media')
-      .insert({
-        user_id: userId,
-        media_type: 'mockup',
-        file_url: generation.mockup_url.replace('/temp/', '/mockups/'),
-        gcs_path: permanentPath,
-        source_generation_id: generationId,
-        metadata: {
-          productTemplate: generation.product_template,
-          modelDescription: generation.model_description
-        }
-      })
+      .eq('status', 'completed')
+      .not('refunded', 'is', true)
       .select()
-      .single()
 
-    if (mediaError || !media) {
-      console.error('[realistic-mockups] Media creation error:', mediaError)
-      return res.status(500).json({ ok: false, error: 'Failed to create media record' })
+    if (keepError) {
+      // It may have landed, so both files stay.
+      console.error('[realistic-mockups] Failed to record kept mockup:', keepError.message)
+      return res.status(500).json({ ok: false, error: 'Failed to save mockup, please try again' })
     }
 
-    // Return public mockup URL for download
-    const downloadUrl = generation.mockup_url.replace('/temp/', '/mockups/')
+    if (!kept?.length) {
+      const { data: now } = await readGeneration()
+      if (now?.status === 'selected') return await answerKept(res, now)
+      // The copy stays behind on purpose: deleting it could take the picture from a press that kept it.
+      return res.status(400).json({ ok: false, error: 'Mockup not ready for selection' })
+    }
 
-    return res.json({
-      ok: true,
-      mediaId: media.id,
-      downloadUrl,
-      message: 'Mockup accepted and saved to your profile'
+    await gcsStorage.deleteFile(tempPath).catch((deleteError: any) => {
+      console.error('[realistic-mockups] Kept mockup left its temp file behind:', tempPath, deleteError?.message)
     })
 
+    return await answerKept(res, kept[0])
   } catch (error: any) {
     console.error('[realistic-mockups] Select error:', error)
     return res.status(500).json({ ok: false, error: error.message })
@@ -347,60 +400,35 @@ router.post('/:generationId/discard', requireAuth, async (req: Request, res: Res
       return res.status(400).json({ ok: false, error: 'Cannot refund selected mockup' })
     }
 
-    // Delete temp file from GCS
+    // The job cannot be called back, so refunding now would hand over the finished picture for free.
+    if (generation.status === 'generating') {
+      return res.status(409).json({ ok: false, error: 'This mockup is still being made. You can discard it once it is ready.' })
+    }
+
+    // The claim comes first: two discards at once both pass the checks above, and only one may pay.
+    const refund = await refundGeneration(userId!, generationId, {
+      description: 'Mockup rejected - refund',
+      claim: { status: 'discarded' },
+      release: { status: generation.status },
+    })
+    if (refund.outcome === 'already') {
+      return res.status(400).json({ ok: false, error: 'Already refunded' })
+    }
+    if (refund.outcome === 'failed') {
+      return res.status(500).json({ ok: false, error: 'Could not refund this mockup, please try again' })
+    }
+    const REFUND_AMOUNT = refund.amount
+    const newBalance = refund.balanceAfter
+
+    // Delete temp file from GCS. Last, so a refund that failed leaves the mockup still there to keep.
     if (generation.gcs_path) {
       try {
         await gcsStorage.deleteFile(generation.gcs_path)
         console.log(`[realistic-mockups] Deleted temp mockup: ${generation.gcs_path}`)
       } catch (deleteError: any) {
         console.error('[realistic-mockups] Failed to delete temp file:', deleteError)
-        // Continue with refund even if delete fails
       }
     }
-
-    // Get current balance
-    const { data: wallet, error: walletError } = await supabase
-      .from('user_wallets')
-      .select('itc_balance')
-      .eq('user_id', userId)
-      .single()
-
-    if (walletError || !wallet) {
-      return res.status(500).json({ ok: false, error: 'Failed to fetch wallet' })
-    }
-
-    const REFUND_AMOUNT = generation.generation_cost
-    const newBalance = wallet.itc_balance + REFUND_AMOUNT
-
-    // Update wallet
-    await supabase
-      .from('user_wallets')
-      .update({ itc_balance: newBalance })
-      .eq('user_id', userId)
-
-    // Log refund transaction
-    const { error: wtErr } = await supabase
-      .from('wallet_transactions')
-      .insert({
-        user_id: userId,
-        transaction_type: 'mockup_refund',
-        amount: REFUND_AMOUNT,
-        balance_before: wallet.itc_balance,
-        balance_after: newBalance,
-        reference_id: generationId,
-        reference_type: 'mockup',
-        description: 'Mockup rejected - refund'
-      })
-    if (wtErr) console.error('[realistic-mockups/reject-refund] wallet_transactions insert failed:', wtErr.message)
-
-    // Update generation record
-    await supabase
-      .from('mockup_generations')
-      .update({
-        status: 'discarded',
-        refunded: true
-      })
-      .eq('id', generationId)
 
     return res.json({
       ok: true,
@@ -606,16 +634,7 @@ async function generateMockupAsync(
   } catch (error: any) {
     console.error(`[Mockup ${generationId}] Generation failed:`, error)
 
-    // Get wallet to refund
-    const { data: wallet } = await supabase
-      .from('user_wallets')
-      .select('itc_balance')
-      .eq('user_id', userId)
-      .single()
-
-    if (wallet) {
-      await refundGeneration(userId, generationId, wallet.itc_balance, 25)
-    }
+    await refundGeneration(userId, generationId, { description: 'Auto-refund due to generation failure' })
 
     // Update as failed
     await supabase
@@ -696,21 +715,52 @@ async function getStockModelUrlWithFallback(modelDescription: any): Promise<stri
   return primaryUrl
 }
 
+type GenerationRefund =
+  | { outcome: 'refunded'; amount: number; balanceAfter: number }
+  | { outcome: 'already' }
+  | { outcome: 'failed' }
+
 /**
- * Refund generation cost to user
+ * Give a generation's cost back, once. Setting refunded is the claim: it is one conditional write, so
+ * of any number of callers (two discards, a discard and a failing render) exactly one gets the row
+ * back and moves money. The price comes from the row, so it cannot drift from what was charged.
+ *
+ * IS NOT TRUE, not = false: the table is not in the migrations, so its default cannot be checked here,
+ * and a NULL would never match. A refund that could not land lets go, so /discard can pay it later: a
+ * completed mockup the customer does not want, or a failed render whose own refund did not land.
  */
 async function refundGeneration(
   userId: string,
   generationId: string,
-  currentBalance: number,
-  amount: number
-): Promise<void> {
-  const newBalance = currentBalance + amount
-
-  await supabase
-    .from('user_wallets')
-    .update({ itc_balance: newBalance })
+  { description, claim = {}, release = {} }: { description: string; claim?: Record<string, unknown>; release?: Record<string, unknown> }
+): Promise<GenerationRefund> {
+  const { data: claimed, error: claimError } = await supabase
+    .from('mockup_generations')
+    .update({ refunded: true, ...claim })
+    .eq('id', generationId)
     .eq('user_id', userId)
+    .not('refunded', 'is', true)
+    .neq('status', 'selected')
+    .select('generation_cost')
+
+  if (claimError) {
+    console.error('[realistic-mockups/refund] claim failed:', claimError.message)
+    return { outcome: 'failed' }
+  }
+  if (!claimed?.length) return { outcome: 'already' }
+
+  const amount = Number(claimed[0].generation_cost)
+  const back = await addToWallet(supabase, userId, amount, { site: 'realistic-mockups/refund' })
+  if (back.outcome !== 'added') {
+    if (!back.maybeLanded) {
+      const { error: releaseError } = await supabase
+        .from('mockup_generations')
+        .update({ refunded: false, ...release })
+        .eq('id', generationId)
+      if (releaseError) console.error('[realistic-mockups/refund] ⚠️ claim stuck on:', { generationId, reason: releaseError.message })
+    }
+    return { outcome: 'failed' }
+  }
 
   const { error: wtErr } = await supabase
     .from('wallet_transactions')
@@ -718,18 +768,15 @@ async function refundGeneration(
       user_id: userId,
       transaction_type: 'mockup_refund',
       amount,
-      balance_before: currentBalance,
-      balance_after: newBalance,
+      balance_before: back.balanceBefore,
+      balance_after: back.balanceAfter,
       reference_id: generationId,
       reference_type: 'mockup',
-      description: 'Auto-refund due to generation failure'
+      description
     })
-  if (wtErr) console.error('[realistic-mockups/auto-refund] wallet_transactions insert failed:', wtErr.message)
+  if (wtErr) console.error('[realistic-mockups/refund] wallet_transactions insert failed:', wtErr.message)
 
-  await supabase
-    .from('mockup_generations')
-    .update({ refunded: true })
-    .eq('id', generationId)
+  return { outcome: 'refunded', amount, balanceAfter: back.balanceAfter }
 }
 
 export default router

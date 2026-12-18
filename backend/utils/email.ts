@@ -15,6 +15,7 @@ import { resolveCarrier } from './carrier-tracking.js'
 import { buildOrderStatusUrl } from './order-status-token.js'
 import { buildAccountClaimUrl } from './account-claim-token.js'
 import { ticketReplyEmail } from './ticket-emails.js'
+import { wholesaleApprovedEmail, wholesaleDeclinedEmail, type WholesaleApprovedInput, type WholesaleDeclinedInput } from './wholesale-emails.js'
 import { couponBlockHtml, buildTotalsRows, totalsFootHtml, typedName, type EmailCoupon, type OrderTotals } from './email-blocks.js'
 
 // ---------------------------------------------------------------------------
@@ -651,6 +652,18 @@ export const sendNewWholesaleApplicationEmail = async (
       </div>
     `
   })
+}
+
+/** Tells an applicant they are a wholesale buyer now (utils/wholesale-emails.ts). */
+export const sendWholesaleApprovedEmail = async (to: string, input: WholesaleApprovedInput): Promise<boolean> => {
+  const { subject, html, text } = wholesaleApprovedEmail(input)
+  return sendEmail({ templateKey: 'wholesale_approved', aiUsed: false, to, subject, htmlContent: html, textContent: text })
+}
+
+/** Tells an applicant no, with the reason the admin typed. */
+export const sendWholesaleDeclinedEmail = async (to: string, input: WholesaleDeclinedInput): Promise<boolean> => {
+  const { subject, html, text } = wholesaleDeclinedEmail(input)
+  return sendEmail({ templateKey: 'wholesale_declined', aiUsed: false, to, subject, htmlContent: html, textContent: text })
 }
 
 /**
