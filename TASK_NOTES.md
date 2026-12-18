@@ -52,7 +52,7 @@ google/imagen-4-fast, which Google shut down on 2026-08-17. Both failed without 
 
 Decisions:
 - The rewriter is gpt-6-luna at OpenAI direct, thinking off, capped at 600 output tokens (was 2,000). Not another
-  OpenRouter model: that account is empty (402), and David's rule is OpenRouter only when he says so.
+  OpenRouter model: David's rule is OpenRouter only when he says so.
 - An empty or cut-off answer is now an error the log shows. It used to pass as a rewrite and fall back in silence.
 - Retired engines live in RETIRED_MODELS. Nothing that chooses an engine reads it; getModel() does, for old rows.
   imagen-4-ultra went there too: its page 404s, and the admin route still picked it for hero + photoreal.
