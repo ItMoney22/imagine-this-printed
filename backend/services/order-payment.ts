@@ -27,6 +27,7 @@ import { supabase } from '../lib/supabase.js'
 import { sendOrderConfirmationEmail as sendOrderEmail, sendNewOrderTeamEmail } from '../utils/email.js'
 import { decrementBlanksForOrder } from './blank-inventory.js'
 import { accrueCreatorMarginsForOrder } from './creator-margins.js'
+import { payVendorShareForOrder } from './vendor-share.js'
 import { sendMerchOrderEvent } from './merch-webhook.js'
 import { backfillVendorStoreBuyer, notifyVendorOfPaidOrder } from './vendor-store-orders.js'
 import { onQrStandOrderPaid } from './qr-stand-builds.js'
@@ -229,6 +230,9 @@ export async function applyPaidCheckoutOrder(
   // margin (D1: retail − cost_price − fee share; legacy designs: 15% royalty)
   // to the creator's ITC wallet. Idempotent per (order, product).
   await accrueCreatorMarginsForOrder(orderId, log)
+
+  // Pay the vendors: 25% of their price for each product they submitted, into their Wallet. Never throws.
+  await payVendorShareForOrder(orderId, log)
 
   // Notify Darrell V2's merch sales ledger. Emitted AFTER margins accrue so
   // creatorMarginCents can be read back rather than recomputed. Fail-soft:

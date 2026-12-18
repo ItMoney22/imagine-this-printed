@@ -1091,6 +1091,25 @@ export async function recordRefundOnOrder(params: {
   }
 }
 
+/**
+ * Stripe refused a store order's refund and moved nothing (most likely the vendor's balance was too low). Counted on
+ * the order because the refund's idempotency key carries the count: under the same key Stripe repeats a refusal for a day.
+ */
+export async function recordStoreRefundRefusal(
+  orderId: string,
+  log?: Logger,
+  db: RefundDb = realSupabase as unknown as RefundDb
+): Promise<void> {
+  const { data: order } = await db.from('orders').select('metadata').eq('id', orderId).single()
+  const store = order?.metadata?.vendor_store
+  if (!store) return
+  const { error } = await db
+    .from('orders')
+    .update({ metadata: { ...order.metadata, vendor_store: { ...store, refund_refusals: (Number(store.refund_refusals) || 0) + 1 } } })
+    .eq('id', orderId)
+  if (error) log?.error?.({ err: error, orderId }, '[order-refunds] could not note the refused store refund')
+}
+
 /** Cents already refunded against this order, per orders.metadata.refunds. */
 export function refundedCentsFromMetadata(metadata: any): number {
   const refunds = Array.isArray(metadata?.refunds) ? metadata.refunds : []

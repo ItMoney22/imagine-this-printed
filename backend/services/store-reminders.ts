@@ -214,7 +214,7 @@ export function reminderHtml(r: Pick<ReminderRow, 'kind' | 'title' | 'days' | 't
 // ---------------------------------------------------------------------------
 
 let stripe: Stripe | null = null
-async function payoutsReady(accountId: string | null): Promise<boolean> {
+export async function payoutsReady(accountId: string | null): Promise<boolean> {
   if (!accountId || !process.env.STRIPE_SECRET_KEY) return false
   try {
     stripe ||= new Stripe(process.env.STRIPE_SECRET_KEY, { apiVersion: '2025-02-24.acacia' })

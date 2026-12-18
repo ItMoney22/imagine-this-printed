@@ -1,11 +1,15 @@
 import React, { useState, useEffect } from 'react'
+import { Link } from 'react-router-dom'
+import { Package } from 'lucide-react'
 import { useAuth } from '../context/SupabaseAuthContext'
 import { supabase } from '../lib/supabase'
 import { API_BASE } from '../lib/api'
-import type { VendorProduct, Product } from '../types'
+import type { VendorPayoutsData, VendorProduct, Product } from '../types'
 import { CreatorAnalytics } from '../components/CreatorAnalytics'
 import { useToast } from '../hooks/useToast'
 import { STOREFRONT_CATEGORIES } from '../lib/product-kind'
+import { formatCents, loadVendorPayouts, salesByMonth } from '../utils/vendor-payouts'
+import { VENDOR_SHARE_PERCENT } from '../../backend/shared/vendor-share'
 
 const VendorDashboard: React.FC = () => {
   const { user } = useAuth()
@@ -48,39 +52,27 @@ const VendorDashboard: React.FC = () => {
     images: [] as string[]
   })
 
-  const [analytics, setAnalytics] = useState({
-    totalSales: 0,
-    thisMonth: 0,
-    pendingPayout: 0,
-    commissionRate: 25 // 25% vendor commission on sales
-  })
+  // Every sales number on this page is the vendor's own, from the same read as /vendor/payouts. null until it answers:
+  // a read that fails says so, and never reads as zero sales.
+  const [payouts, setPayouts] = useState<VendorPayoutsData | null>(null)
+  const [salesFailed, setSalesFailed] = useState(false)
+  const [salesTry, setSalesTry] = useState(0)
+  const isVendor = user?.role === 'vendor' || user?.role === 'admin'
 
-  // Real numbers from paid orders containing this vendor's products —
-  // replaces the hardcoded $542.30 mock that shipped with the first cut.
   useEffect(() => {
-    const loadAnalytics = async () => {
-      if (!user) return
-      try {
-        const { data: { session } } = await supabase.auth.getSession()
-        if (!session?.access_token) return
-        const apiBase = import.meta.env.VITE_API_BASE || ''
-        const res = await fetch(`${apiBase}/api/vendor/analytics`, {
-          headers: { Authorization: `Bearer ${session.access_token}` },
-        })
-        if (!res.ok) return
-        const data = await res.json()
-        setAnalytics({
-          totalSales: data.totalSales ?? 0,
-          thisMonth: data.thisMonth ?? 0,
-          pendingPayout: data.pendingPayout ?? 0,
-          commissionRate: data.commissionRate ?? 25,
-        })
-      } catch (error) {
-        console.error('Error loading vendor analytics:', error)
-      }
-    }
-    loadAnalytics()
-  }, [user?.id])
+    if (!isVendor) return
+    let current = true // an answer for whoever was signed in before is dropped
+    setPayouts(null)
+    setSalesFailed(false)
+    loadVendorPayouts().then(
+      data => { if (current) setPayouts(data) },
+      error => {
+        console.error('Error loading vendor sales:', error)
+        if (current) setSalesFailed(true)
+      },
+    )
+    return () => { current = false }
+  }, [isVendor, user?.id, salesTry])
 
   const loadVendorProducts = async () => {
     if (!user) return
@@ -106,7 +98,7 @@ const VendorDashboard: React.FC = () => {
         // keeps it equal to status='active' AND is_active). status alone said
         // "approved" for a row an admin had deactivated.
         approved: p.approved === true,
-        commissionRate: 25,
+        commissionRate: VENDOR_SHARE_PERCENT,
         createdAt: p.created_at,
         productType: p.product_type || 'physical',
         fileUrl: p.file_url
@@ -455,7 +447,7 @@ const VendorDashboard: React.FC = () => {
     }
   }
 
-  if (user?.role !== 'vendor' && user?.role !== 'admin') {
+  if (!isVendor) {
     return (
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         <div className="bg-red-50 border border-red-200 rounded-md p-4">
@@ -465,12 +457,34 @@ const VendorDashboard: React.FC = () => {
     )
   }
 
+  const { thisMonthCents, lastMonthCents } = salesByMonth(payouts?.sales ?? [])
+  const sold = payouts?.topProducts ?? []
+  const soldIds = new Set(sold.map(p => p.id))
+  const unitsSold = sold.reduce((sum, p) => sum + p.quantity, 0)
+  // What sold, best first, then the approved products that have not sold yet, at zero.
+  const productSales = [
+    ...sold.map(p => ({ ...p, product: products.find(mine => mine.id === p.id) })),
+    ...products.filter(p => p.approved && !soldIds.has(p.id)).map(product => ({ id: product.id, name: product.title, quantity: 0, salesCents: 0, product })),
+  ]
+  const money = (cents = 0) => {
+    if (payouts) return formatCents(cents)
+    if (salesFailed) return <span className="text-base font-normal text-muted">Did not load</span>
+    return <span role="progressbar" aria-label="Loading your sales" className="my-2 block h-4 w-20 rounded bg-border animate-subtle-pulse" />
+  }
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
       <div className="mb-8">
         <h1 className="text-3xl font-bold text-text mb-2">Vendor Dashboard</h1>
         <p className="text-muted">Manage your products and track sales performance</p>
       </div>
+
+      {salesFailed && (
+        <div role="alert" className="mb-8 flex flex-col items-start gap-4 rounded-lg bg-card p-6 shadow sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-text">Your sales did not load. Nothing about your money has changed.</p>
+          <button onClick={() => setSalesTry(n => n + 1)} className="btn-secondary shrink-0">Try again</button>
+        </div>
+      )}
 
       {/* Stats Cards */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-8">
@@ -482,8 +496,8 @@ const VendorDashboard: React.FC = () => {
               </svg>
             </div>
             <div className="ml-4">
-              <p className="text-sm font-medium text-muted">Total Earnings</p>
-              <p className="text-2xl font-semibold text-text">${analytics.totalSales.toFixed(2)}</p>
+              <p className="text-sm font-medium text-muted">Total Sales</p>
+              <div className="text-2xl font-semibold text-text">{money(payouts?.summary.salesCents)}</div>
             </div>
           </div>
         </div>
@@ -497,7 +511,7 @@ const VendorDashboard: React.FC = () => {
             </div>
             <div className="ml-4">
               <p className="text-sm font-medium text-muted">This Month</p>
-              <p className="text-2xl font-semibold text-text">${analytics.thisMonth.toFixed(2)}</p>
+              <div className="text-2xl font-semibold text-text">{money(thisMonthCents)}</div>
             </div>
           </div>
         </div>
@@ -510,8 +524,8 @@ const VendorDashboard: React.FC = () => {
               </svg>
             </div>
             <div className="ml-4">
-              <p className="text-sm font-medium text-muted">Pending Payout</p>
-              <p className="text-2xl font-semibold text-text">${analytics.pendingPayout.toFixed(2)}</p>
+              <p className="text-sm font-medium text-muted">You Earned</p>
+              <div className="text-2xl font-semibold text-text">{money(payouts?.summary.earningsCents)}</div>
             </div>
           </div>
         </div>
@@ -524,8 +538,8 @@ const VendorDashboard: React.FC = () => {
               </svg>
             </div>
             <div className="ml-4">
-              <p className="text-sm font-medium text-muted">Commission Rate</p>
-              <p className="text-2xl font-semibold text-text">{analytics.commissionRate}%</p>
+              <p className="text-sm font-medium text-muted">You Earn Per Sale</p>
+              <p className="text-2xl font-semibold text-text">{VENDOR_SHARE_PERCENT}%</p>
             </div>
           </div>
         </div>
@@ -533,12 +547,12 @@ const VendorDashboard: React.FC = () => {
 
       {/* Tabs */}
       <div className="border-b card-border mb-6">
-        <nav className="-mb-px flex space-x-8">
+        <nav className="-mb-px grid grid-cols-3 sm:flex sm:space-x-8">
           {['products', 'catalog', 'submit', 'creator', 'analytics', 'payouts'].map((tab) => (
             <button
               key={tab}
               onClick={() => setSelectedTab(tab as any)}
-              className={`py-2 px-1 border-b-2 font-medium text-sm ${selectedTab === tab
+              className={`min-h-11 py-2 px-1 border-b-2 font-medium text-sm ${selectedTab === tab
                   ? 'border-purple-500 text-purple-600'
                   : 'border-transparent text-muted hover:text-text hover:card-border'
                 }`}
@@ -609,7 +623,7 @@ const VendorDashboard: React.FC = () => {
 
                     <div className="flex items-center justify-between text-xs text-muted mb-3">
                       <span>Type: {product.productType || 'physical'}</span>
-                      <span>Comm: {product.commissionRate}%</span>
+                      <span>You earn: {product.commissionRate}%</span>
                     </div>
 
                     <div className="flex space-x-2">
@@ -619,7 +633,7 @@ const VendorDashboard: React.FC = () => {
                       >
                         Edit
                       </button>
-                      <button className="flex-1 bg-gray-600 hover:bg-gray-700 text-white text-sm py-2 px-3 rounded transition-colors">
+                      <button onClick={() => setSelectedTab('analytics')} className="flex-1 bg-gray-600 hover:bg-gray-700 text-white text-sm py-2 px-3 rounded transition-colors">
                         Analytics
                       </button>
                     </div>
@@ -681,7 +695,8 @@ const VendorDashboard: React.FC = () => {
       {/* Submit Product Tab */}
       {selectedTab === 'submit' && (
         <div className="bg-card rounded-lg shadow p-6">
-          <h3 className="text-lg font-medium text-text mb-6">Submit New Product</h3>
+          <h3 className="text-lg font-medium text-text mb-2">Submit New Product</h3>
+          <p className="text-muted mb-6">You earn {VENDOR_SHARE_PERCENT}% of your price each time one sells. It goes into your Wallet.</p>
 
           <form onSubmit={handleSubmitProduct} className="space-y-6">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -863,102 +878,73 @@ const VendorDashboard: React.FC = () => {
 
       {/* Analytics Tab */}
       {selectedTab === 'analytics' && (
-        <div className="space-y-6">
-          <div className="bg-card rounded-lg shadow p-6">
-            <h3 className="text-lg font-medium text-text mb-6">Sales Performance</h3>
+        <div className="bg-card rounded-lg shadow p-6">
+          <h3 className="text-lg font-medium text-text mb-6">Sales Performance</h3>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
-              <div className="bg-gradient-to-r from-green-400 to-blue-500 rounded-lg p-6 text-white shadow-lg">
-                <h4 className="text-lg font-semibold mb-2">Revenue This Month</h4>
-                <p className="text-3xl font-bold">${analytics.thisMonth.toFixed(2)}</p>
-                <p className="text-sm opacity-90">+23% from last month</p>
+          {payouts ? (
+            <>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
+                <div className="bg-gradient-to-r from-green-400 to-blue-500 rounded-lg p-6 text-white shadow-lg">
+                  <h4 className="text-lg font-semibold mb-2">Sales This Month</h4>
+                  <p className="text-3xl font-bold">{formatCents(thisMonthCents)}</p>
+                  <p className="text-sm opacity-90">Last month: {formatCents(lastMonthCents)}</p>
+                </div>
+
+                <div className="bg-gradient-to-r from-purple-400 to-pink-500 rounded-lg p-6 text-white shadow-lg">
+                  <h4 className="text-lg font-semibold mb-2">Products Sold</h4>
+                  <p className="text-3xl font-bold">{unitsSold}</p>
+                  <p className="text-sm opacity-90">
+                    {unitsSold === 0 ? 'No sales yet' : `Across ${sold.length} ${sold.length === 1 ? 'product' : 'products'}`}
+                  </p>
+                </div>
               </div>
 
-              <div className="bg-gradient-to-r from-purple-400 to-pink-500 rounded-lg p-6 text-white shadow-lg">
-                <h4 className="text-lg font-semibold mb-2">Products Sold</h4>
-                <p className="text-3xl font-bold">47</p>
-                <p className="text-sm opacity-90">Across {products.filter(p => p.approved).length} products</p>
-              </div>
-            </div>
-
-            <div className="border card-border rounded-lg p-4">
-              <h4 className="font-semibold text-text mb-4">Top Performing Products</h4>
-              <div className="space-y-3">
-                {products.filter(p => p.approved).length > 0 ? (
-                  products.filter(p => p.approved).map((product) => (
-                    <div key={product.id} className="flex items-center justify-between p-3 bg-bg/30 rounded border card-border">
-                      <div className="flex items-center">
-                        <img src={product.images[0] || 'https://via.placeholder.com/50'} alt={product.title} className="w-12 h-12 object-cover rounded mr-3" />
-                        <div>
-                          <p className="font-medium text-text">{product.title}</p>
-                          <p className="text-sm text-muted">${product.price}</p>
+              <div className="border card-border rounded-lg p-4">
+                <h4 className="font-semibold text-text mb-4">Sales by Product</h4>
+                <div className="space-y-3">
+                  {productSales.length > 0 ? (
+                    productSales.map(({ id, name, quantity, salesCents, product }) => (
+                      <div key={id ?? name} className="flex items-center justify-between gap-3 p-3 bg-bg/30 rounded border card-border">
+                        <div className="flex min-w-0 items-center">
+                          {product?.images[0] ? (
+                            <img src={product.images[0]} alt="" className="w-12 h-12 shrink-0 object-cover rounded mr-3" />
+                          ) : (
+                            <span className="mr-3 flex h-12 w-12 shrink-0 items-center justify-center rounded bg-border text-muted">
+                              <Package className="h-6 w-6" aria-hidden="true" />
+                            </span>
+                          )}
+                          <div className="min-w-0">
+                            <p className="font-medium text-text">{name}</p>
+                            {product && <p className="text-sm text-muted">{formatCents(Math.round(product.price * 100))}</p>}
+                          </div>
+                        </div>
+                        <div className="shrink-0 text-right">
+                          <p className={`font-semibold tabular-nums ${quantity > 0 ? 'text-green-600' : 'text-muted'}`}>{formatCents(salesCents)}</p>
+                          <p className="text-sm text-muted">{quantity} sold</p>
                         </div>
                       </div>
-                      <div className="text-right">
-                        <p className="font-semibold text-green-600">$67.89</p>
-                        <p className="text-sm text-muted">23 sold</p>
-                      </div>
-                    </div>
-                  ))
-                ) : (
-                  <p className="text-center text-muted py-4">No sales data available yet.</p>
-                )}
+                    ))
+                  ) : (
+                    <p className="text-center text-muted py-4">No products to show yet.</p>
+                  )}
+                </div>
               </div>
-            </div>
-          </div>
+            </>
+          ) : (
+            <p className="text-muted">{salesFailed ? 'Your sales did not load. Use Try again above.' : 'Adding up your sales'}</p>
+          )}
         </div>
       )}
 
       {/* Payouts Tab */}
       {selectedTab === 'payouts' && (
         <div className="bg-card rounded-lg shadow p-6">
-          <h3 className="text-lg font-medium text-text mb-6">Payout Management</h3>
-
-          <div className="mb-6 p-4 bg-yellow-50 border border-yellow-200 rounded-md">
-            <div className="flex">
-              <svg className="w-5 h-5 text-yellow-600 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L4.082 15.5c-.77.833.192 2.5 1.732 2.5z" />
-              </svg>
-              <div>
-                <h4 className="text-sm font-medium text-yellow-900">Stripe Account Required</h4>
-                <p className="text-sm text-yellow-700">Connect your Stripe account to receive automatic payouts.</p>
-              </div>
-            </div>
-          </div>
-
-          <div className="space-y-4">
-            <div className="border card-border rounded-lg p-4">
-              <div className="flex justify-between items-center mb-2">
-                <h4 className="font-semibold text-text">Pending Payout</h4>
-                <span className="text-2xl font-bold text-green-600">${analytics.pendingPayout.toFixed(2)}</span>
-              </div>
-              <p className="text-sm text-muted mb-4">Available for payout on next billing cycle</p>
-              <button className="bg-purple-600 hover:bg-purple-700 text-white px-4 py-2 rounded shadow-md transition-colors">
-                Request Payout
-              </button>
-            </div>
-
-            <div className="border card-border rounded-lg p-4">
-              <h4 className="font-semibold text-text mb-4">Payout History</h4>
-              <div className="space-y-3">
-                {[
-                  { date: '2025-01-01', amount: 145.67, status: 'Completed' },
-                  { date: '2024-12-01', amount: 234.12, status: 'Completed' },
-                  { date: '2024-11-01', amount: 178.93, status: 'Completed' }
-                ].map((payout, index) => (
-                  <div key={index} className="flex justify-between items-center p-3 bg-bg/30 rounded border card-border">
-                    <div>
-                      <p className="font-medium text-text">${payout.amount.toFixed(2)}</p>
-                      <p className="text-sm text-muted">{payout.date}</p>
-                    </div>
-                    <span className="px-2 py-1 text-xs font-semibold rounded-full bg-green-100 text-green-800">
-                      {payout.status}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
+          <h3 className="text-lg font-medium text-text mb-2">Payouts</h3>
+          <p className="text-muted mb-6 max-w-prose">
+            When a product you submitted sells, {VENDOR_SHARE_PERCENT}% of your price goes into your Wallet. If the order is refunded, it comes back out.
+            Every sale and what you earned from it is on your payouts page.
+          </p>
+          <Link to="/vendor/payouts" className="btn-primary">See my payouts</Link>
         </div>
       )}
 

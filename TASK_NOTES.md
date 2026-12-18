@@ -67,6 +67,128 @@ Decisions:
   opened with no signature, deleted after. NOT live: needs the Fly API and worker together, then
   E:/memory/watchtower/assets/8d33af00/kit (list-signed.mjs, clean-new.mts). No new signed public link since 12/17 so far.
 
+## Current request (2026-12-17) — A refunded store order takes the vendor's share back (task 3b8636bd, dr-dill)
+
+The admin refund paid the buyer $57.80 and left the vendor their $45.00, so ITP covered both. Built on ec08de2a, because
+Vendor Payouts' rule for a partial refund lives there. The refund itself is its own commit and applies to main alone.
+
+Decisions:
+- Both `reverse_transfer` and `refund_application_fee`, for orders with metadata.vendor_store only. Stripe sends the vendor the
+  WHOLE charge and takes ITP's fee back out of it, so `reverse_transfer` alone would pull $57.80 from a vendor who kept $45.00.
+- A partial refund is Stripe's own proportion on both sides: $10.00 of $57.80 is $7.79 from the vendor, $2.21 from ITP.
+- A vendor whose balance is too low: Stripe carries it as their debt (Express: ITP is liable after 180 days). If Stripe refuses
+  instead, nothing is refunded and the admin is told; ITP never covers the vendor's share without a person choosing it.
+- Stripe repeats a refusal for 24 hours under one idempotency key, so a store order counts refusals and puts the count in the key.
+
+### File shortlist (approved scope — 2026-12-17 store refund)
+- `backend/routes/stripe.ts` (the admin refund route), `backend/lib/vendor-store-refund.ts` (new), `backend/services/order-refunds.ts`
+- `backend/services/vendor-earnings.ts`, `src/pages/VendorPayouts.tsx` (one sentence), `TASK_NOTES.md`
+- `backend/routes/stripe.store-refund.test.ts` (new), `backend/routes/vendor-payouts.test.ts`
+- `src/pages/OrderManagement.tsx` (added after the walk: the toast cut the refusal off after a few words, so the refund window shows it whole)
+
+### Work log (append-only)
+- 2026-12-17 (dr-dill): built; 16 deliberate breaks, all caught. Stripe's real test mode has NOT been run: ITP has no test key.
+- 2026-12-17 (dr-dill): walked admin refunds (partial, full, refused) and Vendor Payouts at 390 and 1400 against a Stripe stand-in, 21 of 21; a
+  normal order's refund request is byte-identical to ec08de2a's. Real Stripe test mode waits on APPROVE 73e323cd.
+
+## Current request (2026-12-17) — The vendor dashboard shows only the vendor's own numbers (task f4f07053, dr-dill)
+
+The Analytics tab told every vendor 47 products sold, up 23%, and $67.89 from 23 sales of each product. Built on 54c55e35, which
+already made the Payouts tab a link to /vendor/payouts.
+
+Decisions:
+- The whole page reads GET /api/vendor/payouts, the top cards too. They read /api/vendor/analytics, which counts submitted
+  products only: a vendor with their own store would have seen $0.00 above real sales.
+- /api/vendor/analytics stays for now: the live page calls it until the new one is out.
+- A product with no sales is listed at $0.00 and 0 sold, under what did sell. "+23%" became last month's real figure.
+- topProducts is every product that sold, told apart by product id, not the top five by name: the dashboard adds them up and
+  puts each beside its product. The payouts page still shows five.
+- A read that fails says so with Try again; it used to show $0.00.
+- Phone: the six tabs ran off the screen, so Analytics and Payouts were cut off. They are two rows of three now.
+- The Analytics button on each product did nothing. It opens the tab.
+- `src/utils/vendor-analytics.ts` deleted: nothing imported it, and it made its events up.
+
+### File shortlist (approved scope — 2026-12-17 vendor dashboard)
+- `src/pages/VendorDashboard.tsx` (+ test), `src/utils/vendor-payouts.ts` (+ test), `src/types/index.ts`
+- `backend/services/vendor-earnings.ts` (+ `backend/routes/vendor-payouts.test.ts`), `src/pages/VendorPayouts.tsx` (+ test): topProducts only
+- `src/utils/vendor-analytics.ts` (deleted), `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-17 (dr-dill): built. Full run 283 files / 3,924 tests green, 20 deliberate breaks all caught (one needed a sharper test).
+- 2026-12-17 (dr-dill): walked on a local build with the database in memory, 131 of 131
+  (E:/memory/watchtower/assets/f4f07053/walk.mjs): no sales, one sale, own store, failed read, refund. 390 and 1400. NOT live.
+
+## Current request (2026-12-17) — A product a vendor submitted pays them, and one rate says so (task 0368f0db, dr-dill)
+
+Nothing paid a vendor for a product they submitted (products.vendor_id). The dashboard said 25%, the old payouts page took
+10.5% off, and the new one read "Not paid yet" for good.
+
+Decisions:
+- The rate is 25% of the vendor's listed price (option A on the card, picked by the agent; David can change it).
+  `backend/shared/vendor-share.ts` is the only place it is written: a $25.00 shirt pays $6.25.
+- Paid the way a designer already is: a user_product_royalties row (unique per order and product) plus a Wallet credit of
+  type 'earned', so it can be cashed out, and the refund path that reverses designers reverses this too.
+- Priced from the product row and capped at what the order really charged, never from order_items.unit_price: that column is
+  the browser's own copy of the price.
+- Not paid: an order in a vendor's own store (Stripe already split it), a product that is also somebody's design (the
+  designer lane owns it), an unpaid order. A store can no longer list a product another vendor submitted: it would sell there
+  and pay that vendor nothing.
+- Anything that goes wrong leaves the order paid and puts a "Vendor share needs a look" row in admin notifications.
+- A partial refund takes nothing back and a cancelled order keeps the share until it is refunded, the same as designers.
+
+### File shortlist (approved scope — 2026-12-17 vendor share)
+- new `backend/shared/vendor-share.ts`, `backend/services/vendor-share.ts` (+ test), `src/pages/VendorDashboard.test.tsx`
+- `backend/services/order-payment.ts` (card orders), `backend/routes/wallet.ts` (all-ITC orders): one call each (+ test)
+- `backend/services/vendor-earnings.ts`, `backend/routes/vendor-analytics.ts` (+ test): read the credits, not a guess
+- `backend/routes/vendor-store.ts` (+ test): the offer guard
+- `backend/routes/user-products.ts`, `backend/routes/admin/user-product-approvals.ts`: a vendor share is not a design earning
+- `src/pages/VendorDashboard.tsx`, `src/pages/VendorPayouts.tsx` (+ test), `src/pages/Wallet.tsx`, `src/pages/AdminDashboard.tsx`,
+  `src/utils/vendor-payouts.ts`, `src/types/index.ts`, `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-17 (dr-dill): built. Full run 283 files / 3,909 tests green, 17 deliberate breaks all caught (one needed a new test).
+- 2026-12-17 (dr-dill): walked on a local build with the database in memory, 90 of 90
+  (E:/memory/watchtower/assets/0368f0db/walk.mjs): real checkout, signed Stripe webhook, Wallet 500 -> 1,125 ITC; refund back
+  to 500; each sent twice and counted once. 390 and 1400. NOT live: page and API ship together.
+
+## Current request (2026-12-17) — Vendor Payouts shows real money or zero, never a fixed list (task deb5fa17, dr-dill)
+
+/vendor/payouts read a fixed list: a brand new vendor saw $439.87 earned and $219.27 "available". Request Payout wrote a
+console line, waited a second and said it worked.
+
+Where a vendor's money really is (live, read-only, 12/17: 2 vendors, 0 vendor sales, vendor_payouts and payout_requests empty):
+- Their own store (vendor_storefronts): Stripe sends their share to their Stripe account at the sale. Nothing to request.
+- Creator products (user_product_royalties): credited to their Wallet; cashed out on Wallet > Cash Out (Stripe Connect,
+  itc_cashout_requests), which is what the admin Cash Out tab lists.
+- The store's referral link (orders.metadata.store_referral.cut): sent to the store's Stripe account.
+- Catalogue products (products.vendor_id): nothing pays these today, and vendor_payouts has no writer.
+
+Decisions:
+- Request Payout is gone. The button opens Wallet > Cash Out, the one lane that moves money and that admins can see. NOT
+  payout_requests: no admin screen reads that table, so a request there would sit unseen.
+- "Available for withdrawal" = getCashableItc (earned, less reversed, less already cashed out), the number the cash-out checks.
+- A catalogue sale counts at 25%, the rate the vendor dashboard already states, and reads "Not paid yet" until a
+  vendor_payouts row says paid. The old page's 7% + 3.5% matched nothing.
+- Refunded and disputed sales are listed and count for nothing. A partial refund reverses no share, so it still counts. A
+  cancelled order stays 'paid' until it is refunded: a catalogue sale on it counts for nothing (here and on the dashboard),
+  the other lanes go by the money that moved.
+- A read that fails is an error with Try again, never zeros.
+
+### File shortlist (approved scope — 2026-12-17 vendor payouts)
+- `backend/services/vendor-earnings.ts` (new), `backend/routes/vendor-analytics.ts` (+ `vendor-payouts.test.ts`, new):
+  GET /api/vendor/payouts. Same file, one word: /analytics selected order_items.total, a column that does not exist live.
+- `src/pages/VendorPayouts.tsx` (+ test, new), `src/utils/vendor-payouts.ts` (+ test, new), `src/types/index.ts`
+- `src/pages/Wallet.tsx`: /wallet?tab=cashout opens the Cash Out tab, so the button lands on it
+- `backend/services/store-reminders.ts`: one word, `export` on payoutsReady, so the page asks Stripe the way the store's own
+  reminders do instead of a fourth copy of that check
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-17 (dr-dill): scope filed after reading the three cash-out lanes and the live rows.
+- 2026-12-17 (dr-dill): server read + page built. 36 tests; 17 deliberate breaks, every one caught (one needed a new test: a
+  designer's sale inside their own store counted twice). Run read-only on the live database, both real vendors read $0.00.
+- 2026-12-17 (dr-dill): walked on a local build at 390 and 1400 as three throwaway vendors, 115 of 115
+  (E:/memory/watchtower/assets/deb5fa17/walk.mjs). Full run 3,870 tests green. NOT live: the page and the API ship together.
 ## Current request (2026-12-16) — I AM may sell its partners a shirt at ITP's own price (task ac55c053, amelia-chan)
 
 David 12/15 (ITW card c2d08c17, option A): partners stay at $12 a shirt, and I AM pays ITP's 3% out of its own pocket.

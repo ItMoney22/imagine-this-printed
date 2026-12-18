@@ -8,6 +8,7 @@ import { requireAuth } from '../middleware/supabaseAuth.js'
 import { getPrediction, GHOST_MANNEQUIN_SUPPORTED_CATEGORIES, GHOST_MANNEQUIN_SUPPORTED_PRODUCT_TYPES } from '../services/replicate.js'
 import { sendEmail } from '../utils/email.js'
 import { isCreatorProductMeta } from '../shared/creator-product.js'
+import { isVendorShare } from '../shared/vendor-share.js'
 import { scrubEngineErrors, scrubEngineText } from '../middleware/engine-error-scrub.js'
 
 const router = Router()
@@ -882,10 +883,12 @@ router.get('/my-earnings', requireAuth, async (req: Request, res: Response): Pro
     // user_id); status lifecycle is pending -> credited (ITC auto-credited to
     // the wallet on sale). The old code queried a nonexistent `creator_royalties`
     // table by `creator_id` filtering status 'paid' — so earnings always read $0.
-    const { data: royalties } = await supabase
+    const { data: earnings } = await supabase
       .from('user_product_royalties')
       .select('*')
       .eq('user_id', userId)
+    // Products they submitted as a vendor are paid through the same table, and are not design earnings.
+    const royalties = earnings?.filter(r => !isVendorShare(r))
 
     const totalEarnings = royalties?.reduce((sum, r) => sum + (r.amount_cents || 0), 0) || 0
     const pendingEarnings = royalties?.filter(r => r.status === 'pending').reduce((sum, r) => sum + (r.amount_cents || 0), 0) || 0
