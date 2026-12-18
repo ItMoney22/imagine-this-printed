@@ -4,6 +4,7 @@ import { useAuth } from '../context/SupabaseAuthContext'
 import { useToast } from '../hooks/useToast'
 import { apiFetch } from '../lib/api'
 import { wasEverPaid as paymentEverLanded } from '../lib/order-payment-truth'
+import { readOrderAddress } from '../lib/order-address'
 import LiveTrackingPanel from '../components/orders/LiveTrackingPanel'
 import AdminStandOrders, { type StandOrderSummary } from '../components/qr-stand/AdminStandOrders'
 import { QR_STAND } from '../../backend/shared/qr-stand'
@@ -23,6 +24,7 @@ interface DBOrder {
   total: number
   status: string
   payment_status: string
+  payment_method?: string | null
   fulfillment_status: string
   shipping_address: any
   tracking_number: string | null
@@ -151,6 +153,9 @@ type AdminOrder = Order & {
   printStatus?: { status?: string; railStatus?: string; printer?: string; updatedAt?: string } | null
   metadata?: any
   paymentStatus?: string
+  /** orders.payment_method: 'vendor_prepaid' is an order another site already took payment for. */
+  paymentMethod?: string | null
+  shippingAmount?: number
 }
 
 /** One download chip. Renders nothing when the file doesn't exist. */
@@ -291,6 +296,8 @@ const OrderManagement: React.FC = () => {
         total: dbOrder.total || 0,
         status: dbOrder.status as Order['status'],
         paymentStatus: dbOrder.payment_status,
+        paymentMethod: dbOrder.payment_method ?? null,
+        shippingAmount: Number(dbOrder.shipping_amount) || 0,
         createdAt: dbOrder.created_at,
         updatedAt: dbOrder.updated_at,
         trackingNumber: dbOrder.tracking_number || undefined,
@@ -298,10 +305,7 @@ const OrderManagement: React.FC = () => {
         shippingLabelUrl: dbOrder.shipping_label_url || undefined,
         shippingAddress: dbOrder.shipping_address ? {
           name: dbOrder.customer_name || (dbOrder.shipping_address.firstName + ' ' + dbOrder.shipping_address.lastName) || '',
-          address1: dbOrder.shipping_address.address || '',
-          city: dbOrder.shipping_address.city || '',
-          state: dbOrder.shipping_address.state || '',
-          zip: dbOrder.shipping_address.zipCode || '',
+          ...readOrderAddress(dbOrder.shipping_address),
           country: dbOrder.shipping_address.country || 'US',
           email: dbOrder.customer_email || dbOrder.shipping_address.email || '',
           phone: dbOrder.shipping_address.phone
@@ -1447,6 +1451,16 @@ const OrderManagement: React.FC = () => {
                             )}
                           </p>
                         )}
+                      </>
+                    ) : selectedOrder.paymentMethod === 'vendor_prepaid' ? (
+                      // Another site (I AM, ZenTress) sold it and sends no choice: these always ship.
+                      <>
+                        <p className="text-lg font-bold text-text">Ships to the customer</p>
+                        <p className="text-sm text-muted mt-1">
+                          {Number(selectedOrder.shippingAmount) > 0
+                            ? `Customer paid $${Number(selectedOrder.shippingAmount).toFixed(2)} shipping`
+                            : 'No shipping charge'}
+                        </p>
                       </>
                     ) : (
                       <p className="text-sm text-muted">

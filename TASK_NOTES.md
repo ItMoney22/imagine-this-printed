@@ -64,6 +64,24 @@ Decisions:
   auth, 12 red first; 13 deliberate breaks all caught, a literal /variations copy turns 12 red. verify green: 244 files,
   3212 tests. Sizing query NOT run on prod: Sifu refused the only key that reaches it, so it went to Nine on a card.
 
+## Current request (2026-12-18) — Manage shows the whole address and says a prepaid order ships (task f3b9756a, levi-james)
+
+Orders from I AM and ZenTress carry line2 and zip; the order screen read only address and zipCode, so a label typed
+from it lost the apartment. The same orders wrongly said their fulfilment "predates" tracking.
+
+Decisions:
+- The screen reads every spelling toShippoAddress (backend/routes/orders.ts) reads, in the same order. A test reads both
+  files and fails when the lists differ. The API did not change, so this ships with the website alone.
+- vendor_prepaid with no recorded choice says "Ships to the customer" and the shipping paid. A recorded choice still wins.
+
+### File shortlist (approved scope — 2026-12-18 Manage address)
+- `src/pages/OrderManagement.tsx`, `src/pages/OrderManagement.manage.test.tsx` (new)
+- `src/lib/order-address.ts` (+ test, new), `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-18 (levi-james): 12 of the 16 page tests red on the old screen, 24/24 with the fix; full suite 279 files, 3,856 pass;
+  typecheck 0. Walked the built page and the real API on an in-memory database at 1400 and 390.
+
 ## Current request (2026-11-05) — give the ITC back when a paid image job fails in the worker (task f6d2643f, marcus-wolfe)
 
 fec7dda5 (SHIP 40785280; this branch carries it, so either can land first) covers failures inside POST /create. A job that queues fine and
