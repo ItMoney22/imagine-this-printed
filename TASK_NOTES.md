@@ -64,6 +64,24 @@ Decisions:
   auth, 12 red first; 13 deliberate breaks all caught, a literal /variations copy turns 12 red. verify green: 244 files,
   3212 tests. Sizing query NOT run on prod: Sifu refused the only key that reaches it, so it went to Nine on a card.
 
+## Current request (2026-12-18): no style follows the phone's dark mode (task 47f27833, levi-james)
+
+The site is light only, but tailwind.config.js set no darkMode, so every "dark:" style followed the visitor's phone. On a
+phone set to dark, Manage had dark words on dark buttons.
+
+Decisions:
+- darkMode: 'class'. The dark: styles stay in the 13 files and wait for .dark on <html>, which ThemeProvider already adds and
+  removes. Nothing turns it on today (ThemeToggle is on no page). They look meant for a dark theme, so they were not deleted.
+
+### File shortlist (approved scope, 2026-12-18 dark mode)
+- `tailwind.config.js`
+- `src/styles/dark-mode.test.ts` (new)
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-18 (levi-james): built on 02f043fd. 92 rules in the stylesheet followed the phone, now 0; every other rule and every script is the same. Opened 45 screens across the 13 files at 390 and at 1400: light phone and dark phone match on every element and every dot, and light matches the old build. The kit from 331b09b0 passes 157 of 157 on this build. Six dark: strings are on no screen: RoleRoute answers before four of them, and nothing sets the error the other two need. Evidence E:/memory/watchtower/assets/47f27833/.
+- 2026-12-18 (levi-james): Tailwind reads test files too. A class name written in a test ships in the stylesheet, so the new test names none.
+
 ## Current request (2026-12-18): ITP Manage order: buttons fit at 390, right Fulfilment box for Etsy and coin-paid orders (task 331b09b0, sal-moretti)
 
 ### File shortlist (approved scope, 2026-12-18 button row + fulfilment box)
