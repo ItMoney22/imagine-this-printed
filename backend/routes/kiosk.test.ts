@@ -5,6 +5,7 @@ import { describe, it, expect, vi, beforeAll } from 'vitest'
 // coupons.test.ts / order-status.test.ts.
 process.env.SUPABASE_URL ||= 'https://test-project.supabase.co'
 process.env.SUPABASE_SERVICE_ROLE_KEY ||= 'test-service-role-key'
+process.env.SUPABASE_JWT_SECRET ||= 'test-jwt-secret'
 
 // The first import of kiosk.ts loads its graph cold (express, supabase-js,
 // requireKioskSession), which ran past vitest's 5 s testTimeout under a

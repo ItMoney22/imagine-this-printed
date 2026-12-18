@@ -255,13 +255,6 @@ const Navbar: React.FC = () => {
                         >
                           Payouts
                         </Link>
-                        <Link
-                          to="/admin/kiosk-analytics"
-                          onClick={closeAccountMenu}
-                          className="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"
-                        >
-                          Kiosk Analytics
-                        </Link>
                       </>
                     )}
 
@@ -341,13 +334,6 @@ const Navbar: React.FC = () => {
                               className="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"
                             >
                               Kiosk Management
-                            </Link>
-                            <Link
-                              to="/admin/kiosk-analytics"
-                              onClick={closeAccountMenu}
-                              className="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"
-                            >
-                              Kiosk Analytics
                             </Link>
                             <Link
                               to="/admin/social-content"

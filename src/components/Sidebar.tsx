@@ -10,7 +10,6 @@ import {
   User,
   LayoutDashboard,
   Package,
-  BarChart3,
   Sparkles,
   TrendingUp,
   FileText,
@@ -306,14 +305,6 @@ export function Sidebar() {
               label="Payouts"
               isCollapsed={isCollapsed}
               isActive={isActive('/vendor/payouts')}
-              onClick={closeMobile}
-            />
-            <NavItem
-              to="/admin/kiosk-analytics"
-              icon={<BarChart3 className="w-5 h-5" />}
-              label="Kiosk Analytics"
-              isCollapsed={isCollapsed}
-              isActive={isActive('/admin/kiosk-analytics')}
               onClick={closeMobile}
             />
           </Section>

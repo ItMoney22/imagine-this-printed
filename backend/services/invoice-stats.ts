@@ -6,8 +6,9 @@
  * standalone, without a database or a running server.
  *
  * The founder-share rule these numbers roll up is documented in
- * `backend/routes/invoices.ts` (the canonical source) and mirrored on the
- * frontend in `src/utils/founder-earnings.ts`.
+ * `backend/routes/invoices.ts` (the canonical source). Import-free also lets
+ * the Founder Earnings page (`src/pages/FounderEarnings.tsx`) add up its rows
+ * with this same code.
  */
 
 /**
@@ -17,7 +18,6 @@
  */
 export const FOUNDER_PERCENTAGE = 35
 
-/** Mirrors `src/utils/founder-earnings.ts` → `calculateFounderShareCents()`. */
 export function calculateFounderShareCents(
   subtotalCents: number,
   founderPercentage: number = FOUNDER_PERCENTAGE

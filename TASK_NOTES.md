@@ -279,6 +279,41 @@ set's one charge. Shooting it again is a new buy at the Redo price. Pictures the
 - 2026-12-17 (marcus-wolfe): server done. Every paid studio step puts its charge on the jobs it queues, and the worker tick pays the failed share back once, named. Recording a set's charge no longer wipes the photo cards. Final tests on the old source: 52 red; on the fix: green.
 - 2026-12-17 (marcus-wolfe): page done. Failed cards and a failed design say where the ITC is; both balances on the page follow it.
 - 2026-12-17 (marcus-wolfe): walked a production build at 390 and 1400 with every picture made to fail, on a real Postgres: 8 charges, 8 refunds, wallet back to 200 each time. The walk found and fixed three more: a dead Retry button on a failed design, a stale balance in the side menu, and phones left at the page footer after Generate. Full suite 3,910 passed, typecheck clean. Evidence: E:/memory/watchtower/assets/b913e6d5/.
+## Current request (2026-12-17) — Founder Earnings and Kiosk Analytics show only real numbers (task 8f3d1131, dr-dill)
+
+/founder/earnings showed every founder the same three made-up earnings, a $101,400 projection and a payout button that did nothing.
+/admin/kiosk-analytics showed two made-up kiosks and orders from a "John Doe".
+
+What the live database holds (read 12/17, read only):
+- founder_invoices: 8 rows, all admin invoices with no founder. No account has the founder role yet. founder_earnings is an empty old table.
+- kiosks: 0 rows, and only id, name, location, user_id, is_active, created_at, updated_at. kiosk_devices, kiosk_sessions and
+  kiosk_orders do not exist (card 31ecb7b9). No order has source 'kiosk'.
+
+Decisions:
+- Founder Earnings stays in the menu: invoices are its real source and they work today. It reads GET /api/invoices, already live,
+  keeps the rows whose founder_id is the signed-in person, and adds them up with buildInvoiceStats, the rule the Founders Dashboard uses.
+- Gone from it, because nothing real is behind them: product costs, top products, categories, growth, projections, Request Payout.
+  A paid invoice already puts the share in the founder's Wallet, so the page links there.
+- Kiosk Analytics leaves every menu: there is no kiosk and no kiosk sale. The address still works and reads the real rows.
+- GET /api/kiosk/report is the one kiosk read. Own kiosks are kiosks.user_id = me. An admin sees all of them; founders and vendors
+  see their own. Sales are added up from the orders, because the live kiosks table has no totals.
+- Kiosk Management shares kiosk-service.ts, so its list is the real one too, and a failed read says so.
+- The kiosk terminal's pretend card and ITC payments are gone. They marked an order paid with no money taken, which would have
+  shown up here as a real sale. Cash works as before. The terminal is switched off on the live site.
+
+### File shortlist (approved scope — 2026-12-17 founder + kiosk numbers)
+- `src/pages/FounderEarnings.tsx` (+ test), `src/utils/founder-earnings.ts`, `backend/services/invoice-stats.ts` (comment only)
+- `src/pages/KioskAnalytics.tsx` (+ test), `src/utils/kiosk-service.ts` (+ test), `src/components/ReportCards.tsx` (new)
+- `backend/services/kiosk-report.ts` (new, + test), `backend/routes/kiosk.ts` (+ test): one new GET
+- `src/pages/KioskManagement.tsx`, `src/pages/KioskInterface.tsx`: only where they used what was removed
+- `src/components/Sidebar.tsx` (+ test), `Header.tsx`, `Navbar.tsx`: the Kiosk Analytics link; `src/types/index.ts`, `TASK_NOTES.md`
+
+### Work log (append-only)
+
+- 2026-12-17: Founder Earnings reads the signed-in founder's own invoices. Kiosk Analytics and Kiosk Management read
+  GET /api/kiosk/report. Kiosk Analytics is out of the sidebar, Header and Navbar. All 3,880 tests pass; 11 deliberate breaks were all caught.
+- 2026-12-17: Walked both pages at 390 and 1400 as a founder with no invoice, one and five, an admin, and a vendor with no kiosk
+  and two, plus both failed reads: 176 checks, 0 failed. Walk, pictures and the after-live check: E:/memory/watchtower/assets/8f3d1131/.
 
 ## Current request (2026-12-16) — I AM may sell its partners a shirt at ITP's own price (task ac55c053, amelia-chan)
 

@@ -1,11 +1,11 @@
 import { supabase } from '../lib/supabase'
-import { API_BASE } from '../lib/api'
+import { API_BASE, apiFetch } from '../lib/api'
 import type {
   Kiosk,
   KioskSettings,
   KioskOrder,
-  KioskAnalytics,
-  StripeTerminalPayment,
+  KioskReport,
+  KioskSale,
   Product,
   CartItem
 } from '../types'
@@ -47,6 +47,41 @@ function mapProductRow(row: any): Product {
 async function parseJsonError(res: Response, fallback: string): Promise<never> {
   const body = await res.json().catch(() => ({}))
   throw new Error(body.error || fallback)
+}
+
+export type KioskListing = Omit<Kiosk, 'kioskUserId' | 'accessUrl' | 'settings'>
+
+const sum = (cents: number[]) => cents.reduce((total, n) => total + n, 0)
+
+/** Sales in groups, keyed by whatever `keyOf` says, in the order each group first appears. */
+function groupSales<K>(sales: KioskSale[], keyOf: (sale: KioskSale) => K): Array<{ key: K; orders: number; cents: number }> {
+  const groups = new Map<K, KioskSale[]>()
+  for (const sale of sales) groups.set(keyOf(sale), [...(groups.get(keyOf(sale)) || []), sale])
+  return [...groups].map(([key, own]) => ({ key, orders: own.length, cents: sum(own.map(sale => sale.totalCents)) }))
+}
+
+/** Every figure on the kiosk pages, added up from the sales themselves. The hour is the viewer's own clock. */
+export function summarizeKioskSales(sales: KioskSale[]) {
+  const totalCents = sum(sales.map(sale => sale.totalCents))
+  const products = new Map<string, { key: string; name: string; quantity: number; cents: number }>()
+  for (const item of sales.flatMap(sale => sale.items)) {
+    const key = item.productId ?? `name:${item.name}`
+    const seen = products.get(key) || { key, name: item.name, quantity: 0, cents: 0 }
+    products.set(key, { ...seen, quantity: seen.quantity + item.quantity, cents: seen.cents + item.cents })
+  }
+  return {
+    totalCents,
+    orders: sales.length,
+    averageCents: sales.length ? Math.round(totalCents / sales.length) : 0,
+    byPayment: groupSales(sales, sale => sale.paymentMethod).sort((a, b) => b.cents - a.cents),
+    byHour: groupSales(sales, sale => new Date(sale.date).getHours()).sort((a, b) => a.key - b.key),
+    topProducts: [...products.values()].sort((a, b) => b.cents - a.cents),
+    split: {
+      vendorCents: sum(sales.map(sale => sale.split.vendorCents)),
+      platformCents: sum(sales.map(sale => sale.split.platformCents)),
+      partnerCents: sum(sales.map(sale => sale.split.partnerCents)),
+    },
+  }
 }
 
 export class KioskService {
@@ -146,42 +181,8 @@ export class KioskService {
     return res.json()
   }
 
-  // ---------------------------------------------------------------------
-  // Payment processing. Cash and ITC wallet are local calculations (kept
-  // as-is from before this task). Card payment is still SIMULATED — wiring
-  // real Stripe Terminal hardware (physical reader registration, the
-  // Terminal SDK, a connection token endpoint) is a separate follow-up; see
-  // the campaign handoff REMAINING section. What changed in THIS task is
-  // that createKioskOrder/completeKioskOrder now persist a real row
-  // regardless of which of these ran, instead of only console.logging.
-
-  async processStripeTerminalPayment(
-    amount: number,
-    terminalId: string,
-    metadata?: Record<string, any>
-  ): Promise<StripeTerminalPayment> {
-    try {
-      // SIMULATED — see comment above. Not a real Stripe Terminal call.
-      const payment: StripeTerminalPayment = {
-        id: `pi_${Math.random().toString(36).substr(2, 9)}`,
-        amount,
-        currency: 'usd',
-        status: Math.random() > 0.1 ? 'succeeded' : 'failed', // 90% success rate
-        paymentMethodId: `pm_${Math.random().toString(36).substr(2, 9)}`,
-        terminalId,
-        receiptUrl: `https://receipt.stripe.com/${Math.random().toString(36).substr(2, 9)}`,
-        metadata
-      }
-
-      await new Promise(resolve => setTimeout(resolve, 2000))
-
-      return payment
-    } catch (error) {
-      console.error('Error processing Stripe Terminal payment:', error)
-      throw new Error('Payment processing failed')
-    }
-  }
-
+  // Cash is the only payment a kiosk can take. Card and ITC used to be pretended here, which marked an order paid with no
+  // money taken; they come back when a real card reader and a real Wallet charge are behind them.
   async processCashPayment(
     amount: number,
     receivedAmount: number,
@@ -206,86 +207,25 @@ export class KioskService {
     }
   }
 
-  async processITCWalletPayment(
-    amount: number,
-    customerEmail: string,
-    kioskId: string
-  ): Promise<{ success: boolean; transactionId: string; newBalance: number }> {
-    try {
-      // Still a placeholder balance check — real ITC wallet debit is out of
-      // scope for this task (kiosk session security + real order
-      // persistence). Flagged under REMAINING in the campaign handoff.
-      const itcAmount = amount * 10 // $1 = 10 ITC tokens
-      const mockCurrentBalance = 1000
-
-      if (mockCurrentBalance < itcAmount) {
-        throw new Error('Insufficient ITC balance')
-      }
-
-      const newBalance = mockCurrentBalance - itcAmount
-      const transactionId = `itc_${kioskId}_${Date.now()}`
-
-      return {
-        success: true,
-        transactionId,
-        newBalance
-      }
-    } catch (error) {
-      console.error('Error processing ITC wallet payment:', error)
-      throw error
-    }
-  }
-
   // ---------------------------------------------------------------------
-  // Admin kiosk-management (KioskManagement.tsx). NOT part of this task's
-  // deliverables (getKiosk / getVendorProducts / createKioskOrder /
-  // completeKioskOrder only) — still mock. Flagged under REMAINING in the
-  // campaign handoff rather than silently left as-is.
+  // What the signed-in person's kiosks sold. Throws when it can't be read: never zeros for a failure.
 
-  async getKioskAnalytics(kioskId: string, period: string = 'week'): Promise<KioskAnalytics> {
-    try {
-      const analytics: KioskAnalytics = {
-        kioskId,
-        period: `Last ${period}`,
-        totalSales: 3240.50,
-        totalOrders: 47,
-        averageOrderValue: 68.95,
-        paymentMethodBreakdown: {
-          card: { count: 32, amount: 2180.75 },
-          cash: { count: 10, amount: 645.25 },
-          itcWallet: { count: 5, amount: 414.50 }
-        },
-        hourlyBreakdown: [
-          { hour: 9, sales: 145.50, orders: 3 },
-          { hour: 10, sales: 289.75, orders: 4 },
-          { hour: 11, sales: 412.25, orders: 6 },
-          { hour: 12, sales: 567.00, orders: 8 },
-          { hour: 13, sales: 434.50, orders: 7 },
-          { hour: 14, sales: 378.25, orders: 5 },
-          { hour: 15, sales: 623.75, orders: 9 },
-          { hour: 16, sales: 389.50, orders: 5 }
-        ],
-        topProducts: [
-          { productId: 'product_1', productName: 'Custom T-Shirt', quantity: 18, revenue: 449.82 },
-          { productId: 'product_3', productName: 'Custom Tumbler', quantity: 12, revenue: 395.88 },
-          { productId: 'product_2', productName: 'DTF Transfer', quantity: 8, revenue: 127.92 },
-          { productId: 'product_4', productName: 'Premium Hoodie', quantity: 5, revenue: 229.95 }
-        ],
-        commission: {
-          vendorEarnings: 2754.43,
-          platformFees: 226.84,
-          partnerCommission: 162.03
-        }
-      }
-
-      return analytics
-    } catch (error) {
-      console.error('Error fetching kiosk analytics:', error)
-      throw new Error('Failed to fetch analytics')
-    }
+  async getReport(): Promise<KioskReport> {
+    const report: KioskReport = await apiFetch('/api/kiosk/report')
+    if (!Array.isArray(report?.kiosks) || !Array.isArray(report.sales)) throw new Error('The kiosk report came back empty')
+    return report
   }
 
-  // Create new kiosk (admin function) — still mock, see note above.
+  /** The kiosks with what each one sold, for KioskManagement.tsx. */
+  async getAllKiosks(): Promise<KioskListing[]> {
+    const { kiosks, sales } = await this.getReport()
+    return kiosks.map(kiosk => {
+      const { totalCents, orders } = summarizeKioskSales(sales.filter(sale => sale.kioskId === kiosk.id))
+      return { ...kiosk, totalSales: totalCents / 100, totalOrders: orders }
+    })
+  }
+
+  // Create new kiosk (admin function) — still mock: nothing is saved (card 31ecb7b9).
   async createKiosk(kioskData: Partial<Kiosk>): Promise<Kiosk> {
     try {
       const kioskId = `kiosk_${Date.now()}`
@@ -298,8 +238,8 @@ export class KioskService {
         kioskUserId,
         location: kioskData.location || '',
         isActive: true,
-        commissionRate: kioskData.commissionRate || 0.15,
-        partnerCommissionRate: kioskData.partnerCommissionRate || 0.05,
+        commissionRate: kioskData.commissionRate,
+        partnerCommissionRate: kioskData.partnerCommissionRate,
         accessUrl: `${window.location.origin}/kiosk/${kioskId}`,
         createdAt: new Date().toISOString(),
         totalSales: 0,
@@ -327,74 +267,7 @@ export class KioskService {
     }
   }
 
-  // Get all kiosks (admin function) — still mock, see note above.
-  async getAllKiosks(): Promise<Kiosk[]> {
-    try {
-      const mockKiosks: Kiosk[] = [
-        {
-          id: 'kiosk_1',
-          name: 'Downtown Print Shop',
-          vendorId: 'vendor_123',
-          kioskUserId: 'kiosk_user_123',
-          location: 'Downtown Print Shop - Main Counter',
-          isActive: true,
-          commissionRate: 0.15,
-          partnerCommissionRate: 0.05,
-          accessUrl: `${window.location.origin}/kiosk/kiosk_1`,
-          createdAt: '2025-01-01T00:00:00Z',
-          lastActivity: new Date().toISOString(),
-          totalSales: 15420.50,
-          totalOrders: 234,
-          settings: {
-            allowCash: true,
-            allowStripeTerminal: true,
-            allowITCWallet: true,
-            requireCustomerInfo: false,
-            touchOptimized: true,
-            kioskMode: true,
-            autoLoginEnabled: true,
-            sessionTimeout: 30,
-            primaryColor: '#6B46C1',
-            welcomeMessage: 'Welcome to Downtown Print Shop!'
-          }
-        },
-        {
-          id: 'kiosk_2',
-          name: 'Mall Kiosk',
-          vendorId: 'vendor_456',
-          kioskUserId: 'kiosk_user_456',
-          location: 'Westfield Mall - Level 2',
-          isActive: true,
-          commissionRate: 0.12,
-          partnerCommissionRate: 0.08,
-          accessUrl: `${window.location.origin}/kiosk/kiosk_2`,
-          createdAt: '2025-01-15T00:00:00Z',
-          lastActivity: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
-          totalSales: 8975.25,
-          totalOrders: 156,
-          settings: {
-            allowCash: false,
-            allowStripeTerminal: true,
-            allowITCWallet: true,
-            requireCustomerInfo: true,
-            touchOptimized: true,
-            kioskMode: true,
-            autoLoginEnabled: true,
-            sessionTimeout: 15,
-            primaryColor: '#EC4899',
-            welcomeMessage: 'Quick custom prints at the mall!'
-          }
-        }
-      ]
-
-      return mockKiosks
-    } catch (error) {
-      console.error('Error fetching all kiosks:', error)
-      return []
-    }
-  }
-
-  // Update kiosk settings (admin function) — still mock, see note above.
+  // Update kiosk settings (admin function) — still mock: nothing is saved (card 31ecb7b9).
   async updateKioskSettings(kioskId: string, settings: Partial<KioskSettings>): Promise<Kiosk> {
     try {
       const updatedKiosk = await this.getKiosk(kioskId)

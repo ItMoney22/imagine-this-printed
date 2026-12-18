@@ -1,226 +1,65 @@
-import React, { useState, useEffect } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
+import { CircleDollarSign, Receipt, ShoppingBag, Store } from 'lucide-react'
 import { useAuth } from '../context/SupabaseAuthContext'
-import { kioskService } from '../utils/kiosk-service'
-import type { Kiosk, KioskAnalytics, KioskOrder } from '../types'
+import { Card, EmptyCard, Figure, ReadFailed, Reading, ReportPage, SELECT, formatCents } from '../components/ReportCards'
+import { kioskService, summarizeKioskSales } from '../utils/kiosk-service'
+import type { KioskReport } from '../types'
+
+// Every number here is added up from the signed-in person's own kiosk orders (GET /api/kiosk/report). It was a fixed list
+// until 2026-12-17 (task 8f3d1131), so a read that fails shows an error, never a number. No menu links here: there is no
+// kiosk yet (card 31ecb7b9).
+
+const DAY = 24 * 60 * 60 * 1000
+const PERIODS = [
+  { id: 'all', label: 'All time', days: Infinity },
+  { id: 'day', label: 'Last 24 hours', days: 1 },
+  { id: 'week', label: 'Last 7 days', days: 7 },
+  { id: 'month', label: 'Last 30 days', days: 30 },
+  { id: 'quarter', label: 'Last 90 days', days: 90 },
+]
+const PAYMENT: Record<string, string> = { card: 'Card', cash: 'Cash', itc_wallet: 'ITC Wallet' }
+
+const orderCount = (n: number) => `${n} order${n === 1 ? '' : 's'}`
+const hourName = (hour: number) => `${hour % 12 || 12} ${hour < 12 ? 'AM' : 'PM'}`
+const saleTime = (iso: string) => new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' })
+
+const Row: React.FC<{ name: string; note?: string; cents: number }> = ({ name, note, cents }) => (
+  <li className="flex justify-between gap-4 py-3 text-sm">
+    <span className="min-w-0">
+      <span className="block text-text break-words">{name}</span>
+      {note && <span className="block text-xs text-muted">{note}</span>}
+    </span>
+    <span className="shrink-0 font-medium text-text tabular-nums">{formatCents(cents)}</span>
+  </li>
+)
 
 const KioskAnalyticsPage: React.FC = () => {
   const { user } = useAuth()
-  const [kiosks, setKiosks] = useState<Kiosk[]>([])
-  const [selectedKiosk, setSelectedKiosk] = useState<string>('all')
-  const [selectedPeriod, setSelectedPeriod] = useState<string>('week')
-  const [analytics, setAnalytics] = useState<KioskAnalytics | null>(null)
-  const [isLoading, setIsLoading] = useState(true)
-  const [recentOrders, setRecentOrders] = useState<KioskOrder[]>([])
+  const [report, setReport] = useState<KioskReport | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [kioskId, setKioskId] = useState('all')
+  const [period, setPeriod] = useState('all')
 
-  // Summary data for all kiosks
-  const [summaryData, setSummaryData] = useState({
-    totalSales: 0,
-    totalOrders: 0,
-    averageOrderValue: 0,
-    activeKiosks: 0,
-    topPerformingKiosk: '',
-    totalCommissions: {
-      platform: 0,
-      vendor: 0,
-      partner: 0
+  const userId = user?.id
+  const allowed = user?.role === 'admin' || user?.role === 'founder' || user?.role === 'vendor'
+
+  const loadData = useCallback(async () => {
+    if (!userId) return
+    setReport(null)
+    setFailed(false)
+    try {
+      setReport(await kioskService.getReport())
+    } catch (error) {
+      console.error('Error loading kiosk sales:', error)
+      setFailed(true)
     }
-  })
+  }, [userId])
 
   useEffect(() => {
-    if (user && (user.role === 'admin' || user.role === 'founder' || user.role === 'vendor')) {
-      loadData()
-    }
-  }, [user, selectedKiosk, selectedPeriod])
+    if (allowed) loadData()
+  }, [allowed, loadData])
 
-  const loadData = async () => {
-    try {
-      setIsLoading(true)
-      
-      // Load kiosks list
-      const kiosksData = await kioskService.getAllKiosks()
-      setKiosks(kiosksData)
-
-      // If vendor, filter to their kiosks only
-      const filteredKiosks = user?.role === 'vendor' 
-        ? kiosksData.filter(k => k.vendorId === user.id)
-        : kiosksData
-
-      // Load analytics for selected kiosk or all kiosks
-      if (selectedKiosk === 'all') {
-        // Calculate summary data for all kiosks
-        const summary = calculateSummaryData(filteredKiosks)
-        setSummaryData(summary)
-        
-        // For "all kiosks" view, create aggregated analytics
-        const aggregatedAnalytics = await createAggregatedAnalytics(filteredKiosks, selectedPeriod)
-        setAnalytics(aggregatedAnalytics)
-      } else {
-        // Load specific kiosk analytics
-        const kioskAnalytics = await kioskService.getKioskAnalytics(selectedKiosk, selectedPeriod)
-        setAnalytics(kioskAnalytics)
-      }
-
-      // Load recent orders (mock data)
-      setRecentOrders(await loadRecentOrders(selectedKiosk))
-
-    } catch (error) {
-      console.error('Error loading analytics data:', error)
-    } finally {
-      setIsLoading(false)
-    }
-  }
-
-  const calculateSummaryData = (kiosksData: Kiosk[]) => {
-    const totalSales = kiosksData.reduce((sum, k) => sum + k.totalSales, 0)
-    const totalOrders = kiosksData.reduce((sum, k) => sum + k.totalOrders, 0)
-    const averageOrderValue = totalOrders > 0 ? totalSales / totalOrders : 0
-    const activeKiosks = kiosksData.filter(k => k.isActive).length
-    
-    const topKiosk = kiosksData.reduce((top, current) => 
-      current.totalSales > top.totalSales ? current : top, 
-      kiosksData[0] || { totalSales: 0, name: 'None' }
-    )
-
-    // Calculate commission breakdown
-    const platformCommission = totalSales * 0.07 // 7% platform fee
-    const vendorCommission = totalSales * 0.78 // Remaining to vendor after fees
-    const partnerCommission = totalSales * 0.15 // 15% to partners
-
-    return {
-      totalSales,
-      totalOrders,
-      averageOrderValue,
-      activeKiosks,
-      topPerformingKiosk: topKiosk.name,
-      totalCommissions: {
-        platform: platformCommission,
-        vendor: vendorCommission,
-        partner: partnerCommission
-      }
-    }
-  }
-
-  const createAggregatedAnalytics = async (kiosksData: Kiosk[], period: string): Promise<KioskAnalytics> => {
-    // Mock aggregated analytics for all kiosks
-    const totalSales = kiosksData.reduce((sum, k) => sum + k.totalSales, 0)
-    const totalOrders = kiosksData.reduce((sum, k) => sum + k.totalOrders, 0)
-
-    return {
-      kioskId: 'all',
-      period: `Last ${period}`,
-      totalSales,
-      totalOrders,
-      averageOrderValue: totalOrders > 0 ? totalSales / totalOrders : 0,
-      paymentMethodBreakdown: {
-        card: { count: Math.floor(totalOrders * 0.7), amount: totalSales * 0.75 },
-        cash: { count: Math.floor(totalOrders * 0.2), amount: totalSales * 0.15 },
-        itcWallet: { count: Math.floor(totalOrders * 0.1), amount: totalSales * 0.1 }
-      },
-      hourlyBreakdown: [
-        { hour: 9, sales: totalSales * 0.08, orders: Math.floor(totalOrders * 0.08) },
-        { hour: 10, sales: totalSales * 0.12, orders: Math.floor(totalOrders * 0.12) },
-        { hour: 11, sales: totalSales * 0.15, orders: Math.floor(totalOrders * 0.15) },
-        { hour: 12, sales: totalSales * 0.18, orders: Math.floor(totalOrders * 0.18) },
-        { hour: 13, sales: totalSales * 0.16, orders: Math.floor(totalOrders * 0.16) },
-        { hour: 14, sales: totalSales * 0.12, orders: Math.floor(totalOrders * 0.12) },
-        { hour: 15, sales: totalSales * 0.11, orders: Math.floor(totalOrders * 0.11) },
-        { hour: 16, sales: totalSales * 0.08, orders: Math.floor(totalOrders * 0.08) }
-      ],
-      topProducts: [
-        { productId: 'product_1', productName: 'Custom T-Shirt', quantity: Math.floor(totalOrders * 0.3), revenue: totalSales * 0.35 },
-        { productId: 'product_3', productName: 'Custom Tumbler', quantity: Math.floor(totalOrders * 0.25), revenue: totalSales * 0.28 },
-        { productId: 'product_2', productName: 'DTF Transfer', quantity: Math.floor(totalOrders * 0.2), revenue: totalSales * 0.22 },
-        { productId: 'product_4', productName: 'Premium Hoodie', quantity: Math.floor(totalOrders * 0.15), revenue: totalSales * 0.15 }
-      ],
-      commission: {
-        vendorEarnings: totalSales * 0.78,
-        platformFees: totalSales * 0.07,
-        partnerCommission: totalSales * 0.15
-      }
-    }
-  }
-
-  const loadRecentOrders = async (kioskId: string): Promise<KioskOrder[]> => {
-    // Mock recent orders data
-    const mockOrders: KioskOrder[] = [
-      {
-        id: 'order_1',
-        kioskId: kioskId === 'all' ? 'kiosk_1' : kioskId,
-        vendorId: 'vendor_123',
-        items: [],
-        total: 89.97,
-        paymentMethod: 'card',
-        paymentStatus: 'completed',
-        customerName: 'John Doe',
-        commission: {
-          vendorAmount: 70.18,
-          platformFee: 6.30,
-          partnerCommission: 13.49
-        },
-        createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
-        completedAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString()
-      },
-      {
-        id: 'order_2',
-        kioskId: kioskId === 'all' ? 'kiosk_2' : kioskId,
-        vendorId: 'vendor_456',
-        items: [],
-        total: 45.98,
-        paymentMethod: 'cash',
-        paymentStatus: 'completed',
-        customerEmail: 'customer@example.com',
-        commission: {
-          vendorAmount: 35.86,
-          platformFee: 3.22,
-          partnerCommission: 6.90
-        },
-        createdAt: new Date(Date.now() - 4 * 60 * 60 * 1000).toISOString(),
-        completedAt: new Date(Date.now() - 4 * 60 * 60 * 1000).toISOString()
-      },
-      {
-        id: 'order_3',
-        kioskId: kioskId === 'all' ? 'kiosk_1' : kioskId,
-        vendorId: 'vendor_123',
-        items: [],
-        total: 24.99,
-        paymentMethod: 'itc_wallet',
-        paymentStatus: 'completed',
-        customerEmail: 'itc.user@example.com',
-        commission: {
-          vendorAmount: 19.49,
-          platformFee: 1.75,
-          partnerCommission: 3.75
-        },
-        createdAt: new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString(),
-        completedAt: new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString()
-      }
-    ]
-
-    return mockOrders
-  }
-
-  const formatCurrency = (amount: number) => {
-    return new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency: 'USD'
-    }).format(amount)
-  }
-
-  const getPaymentMethodColor = (method: string) => {
-    switch (method) {
-      case 'card': return 'text-blue-600 bg-blue-100'
-      case 'cash': return 'text-green-600 bg-green-100'
-      case 'itc_wallet': return 'text-purple-600 bg-purple-100'
-      default: return 'text-muted bg-card'
-    }
-  }
-
-  const getKioskName = (kioskId: string) => {
-    const kiosk = kiosks.find(k => k.id === kioskId)
-    return kiosk ? kiosk.name : kioskId
-  }
-
-  if (!user || (user.role !== 'admin' && user.role !== 'founder' && user.role !== 'vendor')) {
+  if (!allowed) {
     return (
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         <div className="bg-red-50 border border-red-200 rounded-md p-4">
@@ -230,327 +69,111 @@ const KioskAnalyticsPage: React.FC = () => {
     )
   }
 
-  if (isLoading) {
-    return (
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div className="flex items-center justify-center py-12">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-purple-600"></div>
-        </div>
-      </div>
+  const page = (children: React.ReactNode) => <ReportPage title="Kiosk Analytics" about="What your kiosks sold">{children}</ReportPage>
+  if (failed) return page(<ReadFailed message="Your kiosk sales did not load. Nothing about your sales has changed." onRetry={loadData} />)
+  if (!report) return page(<Reading what="Adding up your kiosk sales" />)
+  if (report.kiosks.length === 0) {
+    return page(
+      <EmptyCard title="No kiosks yet">
+        <p className="text-muted max-w-md mx-auto">When a kiosk is set up for you, what it sells shows up here.</p>
+      </EmptyCard>,
     )
   }
 
-  return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-      <div className="mb-6">
-        <h1 className="text-3xl font-bold text-text">Kiosk Analytics</h1>
-        <p className="text-muted">Track kiosk performance and revenue sharing</p>
+  const since = Date.now() - (PERIODS.find(p => p.id === period)?.days ?? Infinity) * DAY
+  const sales = report.sales.filter(sale => (kioskId === 'all' || sale.kioskId === kioskId) && new Date(sale.date).getTime() >= since)
+  const totals = summarizeKioskSales(sales)
+  const kioskName = (id: string) => report.kiosks.find(kiosk => kiosk.id === id)?.name
+  const busiest = Math.max(1, ...totals.byHour.map(hour => hour.cents))
+
+  return page(
+    <div className="space-y-6">
+      <div className="bg-card rounded-lg shadow p-4 grid grid-cols-2 gap-4 sm:flex">
+        <label className="min-w-0 text-sm font-medium text-text">
+          <span className="mb-1 block">Kiosk</span>
+          <select value={kioskId} onChange={(e) => setKioskId(e.target.value)} className={`${SELECT} w-full`}>
+            <option value="all">All kiosks</option>
+            {report.kiosks.map(kiosk => <option key={kiosk.id} value={kiosk.id}>{kiosk.name}</option>)}
+          </select>
+        </label>
+        <label className="min-w-0 text-sm font-medium text-text">
+          <span className="mb-1 block">Period</span>
+          <select value={period} onChange={(e) => setPeriod(e.target.value)} className={`${SELECT} w-full`}>
+            {PERIODS.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+          </select>
+        </label>
       </div>
 
-      {/* Filters */}
-      <div className="bg-card rounded-lg shadow mb-6">
-        <div className="px-6 py-4 border-b card-border">
-          <div className="flex flex-wrap items-center gap-4">
-            <div>
-              <label className="block text-sm font-medium text-text mb-1">Kiosk</label>
-              <select
-                value={selectedKiosk}
-                onChange={(e) => setSelectedKiosk(e.target.value)}
-                className="form-select"
-              >
-                <option value="all">All Kiosks</option>
-                {kiosks
-                  .filter(k => user.role !== 'vendor' || k.vendorId === user.id)
-                  .map(kiosk => (
-                    <option key={kiosk.id} value={kiosk.id}>
-                      {kiosk.name}
-                    </option>
-                  ))}
-              </select>
-            </div>
-            
-            <div>
-              <label className="block text-sm font-medium text-text mb-1">Period</label>
-              <select
-                value={selectedPeriod}
-                onChange={(e) => setSelectedPeriod(e.target.value)}
-                className="form-select"
-              >
-                <option value="day">Last 24 Hours</option>
-                <option value="week">Last Week</option>
-                <option value="month">Last Month</option>
-                <option value="quarter">Last Quarter</option>
-              </select>
-            </div>
-          </div>
-        </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+        <Figure label="Total sales" value={formatCents(totals.totalCents)} icon={CircleDollarSign} />
+        <Figure label="Orders" value={String(totals.orders)} icon={ShoppingBag} />
+        <Figure label="Average order" value={formatCents(totals.averageCents)} icon={Receipt} />
+        <Figure label="Kiosks turned on" value={String(report.kiosks.filter(kiosk => kiosk.isActive).length)} icon={Store} />
       </div>
 
-      {/* Summary Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
-        <div className="bg-card p-6 rounded-lg shadow">
-          <div className="flex items-center">
-            <div className="p-2 bg-blue-100 rounded-lg">
-              <svg className="w-6 h-6 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1" />
-              </svg>
-            </div>
-            <div className="ml-4">
-              <p className="text-sm font-medium text-muted">Total Sales</p>
-              <p className="text-2xl font-bold text-text">
-                {formatCurrency(analytics?.totalSales || summaryData.totalSales)}
-              </p>
-            </div>
-          </div>
-        </div>
+      {sales.length === 0 ? (
+        <EmptyCard title="No sales here yet">
+          <p className="text-muted max-w-md mx-auto">
+            {report.sales.length === 0 ? 'When a kiosk order is paid, it shows up here.' : 'Nothing sold for this kiosk and period. Try All kiosks and All time.'}
+          </p>
+        </EmptyCard>
+      ) : (
+        <>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+            <Card title="How people paid">
+              <ul className="divide-y divide-border">
+                {totals.byPayment.map(({ key, orders, cents }) => <Row key={key} name={PAYMENT[key] ?? key} note={orderCount(orders)} cents={cents} />)}
+              </ul>
+            </Card>
 
-        <div className="bg-card p-6 rounded-lg shadow">
-          <div className="flex items-center">
-            <div className="p-2 bg-green-100 rounded-lg">
-              <svg className="w-6 h-6 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 11V7a4 4 0 00-8 0v4M8 11v6h8v-6M8 11H6a2 2 0 00-2 2v6a2 2 0 002 2h12a2 2 0 002-2v-6a2 2 0 00-2-2h-2" />
-              </svg>
-            </div>
-            <div className="ml-4">
-              <p className="text-sm font-medium text-muted">Total Orders</p>
-              <p className="text-2xl font-bold text-text">
-                {analytics?.totalOrders || summaryData.totalOrders}
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <div className="bg-card p-6 rounded-lg shadow">
-          <div className="flex items-center">
-            <div className="p-2 bg-purple-100 rounded-lg">
-              <svg className="w-6 h-6 text-purple-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
-              </svg>
-            </div>
-            <div className="ml-4">
-              <p className="text-sm font-medium text-muted">Avg Order Value</p>
-              <p className="text-2xl font-bold text-text">
-                {formatCurrency(analytics?.averageOrderValue || summaryData.averageOrderValue)}
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <div className="bg-card p-6 rounded-lg shadow">
-          <div className="flex items-center">
-            <div className="p-2 bg-yellow-100 rounded-lg">
-              <svg className="w-6 h-6 text-yellow-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 17V7m0 10a2 2 0 01-2 2H5a2 2 0 01-2-2V7a2 2 0 012-2h2a2 2 0 012 2m0 10a2 2 0 002 2h2a2 2 0 002-2M9 7a2 2 0 012-2h2a2 2 0 012 2m0 10V7m0 10a2 2 0 002 2h2a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
-              </svg>
-            </div>
-            <div className="ml-4">
-              <p className="text-sm font-medium text-muted">Active Kiosks</p>
-              <p className="text-2xl font-bold text-text">{summaryData.activeKiosks}</p>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Analytics Charts and Data */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">
-        {/* Payment Methods Breakdown */}
-        {analytics && (
-          <div className="bg-card rounded-lg shadow">
-            <div className="px-6 py-4 border-b card-border">
-              <h3 className="text-lg font-medium text-text">Payment Methods</h3>
-            </div>
-            <div className="p-6">
-              <div className="space-y-4">
-                {Object.entries(analytics.paymentMethodBreakdown).map(([method, data]) => (
-                  <div key={method} className="flex items-center justify-between">
-                    <div className="flex items-center">
-                      <span className={`px-2 py-1 text-xs rounded-full ${getPaymentMethodColor(method)} capitalize`}>
-                        {method.replace('_', ' ')}
-                      </span>
-                      <span className="ml-3 text-sm font-medium text-text">
-                        {data.count} orders
-                      </span>
-                    </div>
-                    <span className="text-sm font-bold text-text">
-                      {formatCurrency(data.amount)}
+            <Card title="Sales by hour">
+              <ul className="space-y-3">
+                {totals.byHour.map(({ key, orders, cents }) => (
+                  <li key={key} className="flex items-center gap-3 text-sm">
+                    <span className="w-14 shrink-0 text-muted">{hourName(key)}</span>
+                    <span className="h-2 min-w-0 flex-1 rounded-full bg-border">
+                      <span className="block h-2 rounded-full bg-primary" style={{ width: `${(cents / busiest) * 100}%` }} />
                     </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Hourly Performance */}
-        {analytics && (
-          <div className="bg-card rounded-lg shadow">
-            <div className="px-6 py-4 border-b card-border">
-              <h3 className="text-lg font-medium text-text">Hourly Performance</h3>
-            </div>
-            <div className="p-6">
-              <div className="space-y-3">
-                {analytics.hourlyBreakdown.map((hour) => (
-                  <div key={hour.hour} className="flex items-center justify-between">
-                    <div className="flex items-center">
-                      <span className="text-sm font-medium text-muted w-16">
-                        {hour.hour}:00
-                      </span>
-                      <div className="ml-3">
-                        <div className="w-32 bg-gray-200 rounded-full h-2">
-                          <div 
-                            className="bg-purple-600 h-2 rounded-full"
-                            style={{ 
-                              width: `${(hour.sales / Math.max(...analytics.hourlyBreakdown.map(h => h.sales))) * 100}%` 
-                            }}
-                          ></div>
-                        </div>
-                      </div>
-                    </div>
-                    <div className="text-right">
-                      <p className="text-sm font-medium text-text">{formatCurrency(hour.sales)}</p>
-                      <p className="text-xs text-muted">{hour.orders} orders</p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Top Products and Revenue Share */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">
-        {/* Top Products */}
-        {analytics && (
-          <div className="bg-card rounded-lg shadow">
-            <div className="px-6 py-4 border-b card-border">
-              <h3 className="text-lg font-medium text-text">Top Products</h3>
-            </div>
-            <div className="p-6">
-              <div className="space-y-4">
-                {analytics.topProducts.map((product, index) => (
-                  <div key={product.productId} className="flex items-center justify-between">
-                    <div className="flex items-center">
-                      <span className="w-6 h-6 bg-purple-100 text-purple-600 rounded-full flex items-center justify-center text-xs font-medium">
-                        {index + 1}
-                      </span>
-                      <div className="ml-3">
-                        <p className="text-sm font-medium text-text">{product.productName}</p>
-                        <p className="text-xs text-muted">{product.quantity} sold</p>
-                      </div>
-                    </div>
-                    <span className="text-sm font-bold text-text">
-                      {formatCurrency(product.revenue)}
+                    <span className="shrink-0 text-right">
+                      <span className="block font-medium text-text tabular-nums">{formatCents(cents)}</span>
+                      <span className="block text-xs text-muted">{orderCount(orders)}</span>
                     </span>
-                  </div>
+                  </li>
                 ))}
-              </div>
-            </div>
-          </div>
-        )}
+              </ul>
+            </Card>
 
-        {/* Commission Breakdown */}
-        {analytics && (
-          <div className="bg-card rounded-lg shadow">
-            <div className="px-6 py-4 border-b card-border">
-              <h3 className="text-lg font-medium text-text">Revenue Share</h3>
-            </div>
-            <div className="p-6">
-              <div className="space-y-4">
-                <div className="flex items-center justify-between p-3 bg-blue-50 rounded-lg">
-                  <div>
-                    <p className="text-sm font-medium text-blue-900">Vendor Earnings</p>
-                    <p className="text-xs text-blue-600">After platform and partner fees</p>
-                  </div>
-                  <span className="text-lg font-bold text-blue-900">
-                    {formatCurrency(analytics.commission.vendorEarnings)}
-                  </span>
-                </div>
-                
-                <div className="flex items-center justify-between p-3 bg-purple-50 rounded-lg">
-                  <div>
-                    <p className="text-sm font-medium text-purple-900">Platform Fees</p>
-                    <p className="text-xs text-purple-600">7% platform commission</p>
-                  </div>
-                  <span className="text-lg font-bold text-purple-900">
-                    {formatCurrency(analytics.commission.platformFees)}
-                  </span>
-                </div>
-                
-                <div className="flex items-center justify-between p-3 bg-green-50 rounded-lg">
-                  <div>
-                    <p className="text-sm font-medium text-green-900">Partner Commission</p>
-                    <p className="text-xs text-green-600">Location partner share</p>
-                  </div>
-                  <span className="text-lg font-bold text-green-900">
-                    {formatCurrency(analytics.commission.partnerCommission)}
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
+            <Card title="Top products">
+              <ul className="divide-y divide-border">
+                {totals.topProducts.slice(0, 5).map(({ key, name, quantity, cents }) => <Row key={key} name={name} note={`${quantity} sold`} cents={cents} />)}
+              </ul>
+            </Card>
 
-      {/* Recent Orders */}
-      <div className="bg-card rounded-lg shadow">
-        <div className="px-6 py-4 border-b card-border">
-          <h3 className="text-lg font-medium text-text">Recent Orders</h3>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="min-w-full divide-y divide-gray-200">
-            <thead className="bg-card">
-              <tr>
-                <th className="px-6 py-3 text-left text-xs font-medium text-muted uppercase tracking-wider">
-                  Order ID
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-muted uppercase tracking-wider">
-                  Kiosk
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-muted uppercase tracking-wider">
-                  Customer
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-muted uppercase tracking-wider">
-                  Payment
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-muted uppercase tracking-wider">
-                  Total
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-muted uppercase tracking-wider">
-                  Time
-                </th>
-              </tr>
-            </thead>
-            <tbody className="bg-card divide-y divide-gray-200">
-              {recentOrders.map((order) => (
-                <tr key={order.id}>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-text">
-                    {order.id}
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm text-muted">
-                    {getKioskName(order.kioskId)}
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm text-muted">
-                    {order.customerName || order.customerEmail || 'Guest'}
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap">
-                    <span className={`px-2 py-1 text-xs rounded-full ${getPaymentMethodColor(order.paymentMethod)} capitalize`}>
-                      {order.paymentMethod.replace('_', ' ')}
-                    </span>
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-text">
-                    {formatCurrency(order.total)}
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm text-muted">
-                    {new Date(order.createdAt).toLocaleString()}
-                  </td>
-                </tr>
+            <Card title="How the sales split">
+              <p className="text-sm text-muted">Worked out when each sale was rung up.</p>
+              <ul className="divide-y divide-border">
+                <Row name="Vendor share" cents={totals.split.vendorCents} />
+                <Row name="Platform fee" cents={totals.split.platformCents} />
+                <Row name="Location partner share" cents={totals.split.partnerCents} />
+              </ul>
+            </Card>
+          </div>
+
+          <Card title="Recent orders">
+            <ul className="divide-y divide-border">
+              {sales.slice(0, 10).map(sale => (
+                <Row
+                  key={sale.id}
+                  name={`${sale.customerName || 'Guest'}, ${kioskName(sale.kioskId)}`}
+                  note={`${sale.orderNumber}, ${PAYMENT[sale.paymentMethod] ?? sale.paymentMethod}, ${saleTime(sale.date)}`}
+                  cents={sale.totalCents}
+                />
               ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
+            </ul>
+          </Card>
+        </>
+      )}
+    </div>,
   )
 }
 
