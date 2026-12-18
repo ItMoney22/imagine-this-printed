@@ -19,7 +19,7 @@ export function ToastContainer({ position = 'top-right' }: ToastContainerProps) 
 
   return (
     <div
-      className={`fixed ${positionClasses[position]} z-[100] flex flex-col gap-2`}
+      className={`fixed ${positionClasses[position]} z-[100] max-w-[calc(100vw-2rem)] flex flex-col gap-2`}
       aria-label="Notifications"
     >
       {toasts.map(toast => (

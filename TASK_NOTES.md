@@ -64,6 +64,27 @@ Decisions:
   auth, 12 red first; 13 deliberate breaks all caught, a literal /variations copy turns 12 red. verify green: 244 files,
   3212 tests. Sizing query NOT run on prod: Sifu refused the only key that reaches it, so it went to Nine on a card.
 
+## Current request (2026-12-18): pop-ups, Manage title and tab rows on a phone (task 34514027, sal-moretti)
+
+At 390 a pop-up message ran off the left edge, text slid over the Manage Order title, and the last tabs on Marketing, CRM and
+Social Content could not be reached at all: the page clips them and a finger cannot scroll it.
+
+Decisions:
+- Pop-up words wrap at every width, not only on a phone. A long message is now taller on a desktop; a short one is the same.
+- Mr. Imagine's "added to cart" pop-up had the same fault (10 px off the left), so it is fixed the same way, phone only.
+- Tab rows scroll on their own below 768 and stay as they were above it, so the open tab keeps its full shadow.
+- Social Content swaps itself for a loading screen on every tab change, which put the row back at its left end and hid the open
+  tab. The row now starts at the open tab.
+- Ship and Refund windows needed nothing: Ship does not scroll, Refund's title sits outside the part that does.
+
+### File shortlist (approved scope, 2026-12-18 phone layout)
+- `src/components/Toast.tsx`, `src/components/ToastContainer.tsx`, `src/components/mr-imagine/MrImagineCartNotification.tsx`
+- `src/pages/OrderManagement.tsx` (title bar only), `src/pages/MarketingTools.tsx`, `src/pages/CRM.tsx`, `src/pages/SocialContentManagement.tsx`
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-18 (sal-moretti): built on 9d235f56. Walked the built site on made-up data at 390: old build fails 42 of 150 checks, new passes 162 of 162; also walked at 360 and 320. At 1400 and 768, 61 pictures match the old build dot for dot except 95 dots in the corners of one window, where the old build drew square bits. Kit and pictures: E:/memory/watchtower/assets/34514027/.
+
 ## Current request (2026-12-18): no style follows the phone's dark mode (task 47f27833, levi-james)
 
 The site is light only, but tailwind.config.js set no darkMode, so every "dark:" style followed the visitor's phone. On a

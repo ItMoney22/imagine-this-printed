@@ -551,7 +551,7 @@ const CRM: React.FC = () => {
 
         {/* Tabs */}
         <div className="bg-card rounded-xl shadow-lg border border-purple-500/10 p-2 mb-6">
-          <nav className="flex space-x-2">
+          <nav className="flex space-x-2 overflow-x-auto md:overflow-visible">
             {[
               { id: 'customers', label: 'Customers', icon: 'M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197' },
               { id: 'orders', label: 'Orders', icon: 'M16 11V7a4 4 0 00-8 0v4M5 9h14l1 12H4L5 9z' },
@@ -561,7 +561,7 @@ const CRM: React.FC = () => {
               <button
                 key={tab.id}
                 onClick={() => setSelectedTab(tab.id as any)}
-                className={`flex items-center px-4 py-2.5 rounded-lg font-medium text-sm transition-all ${
+                className={`flex items-center px-4 py-2.5 rounded-lg font-medium text-sm transition-all whitespace-nowrap ${
                   selectedTab === tab.id
                     ? 'bg-gradient-to-r from-purple-600 to-pink-600 text-white shadow-lg shadow-purple-500/25'
                     : 'text-muted hover:text-text hover:bg-gray-100 dark:hover:bg-gray-800'
@@ -726,14 +726,14 @@ const CRM: React.FC = () => {
                 type="date"
                 value={dateRange.start}
                 onChange={(e) => setDateRange(prev => ({ ...prev, start: e.target.value }))}
-                className="px-3 py-2 border card-border rounded-md focus:outline-none focus:ring-2 focus:ring-purple-500"
+                className="max-sm:min-w-0 px-3 py-2 border card-border rounded-md focus:outline-none focus:ring-2 focus:ring-purple-500"
                 placeholder="Start date"
               />
               <input
                 type="date"
                 value={dateRange.end}
                 onChange={(e) => setDateRange(prev => ({ ...prev, end: e.target.value }))}
-                className="px-3 py-2 border card-border rounded-md focus:outline-none focus:ring-2 focus:ring-purple-500"
+                className="max-sm:min-w-0 px-3 py-2 border card-border rounded-md focus:outline-none focus:ring-2 focus:ring-purple-500"
                 placeholder="End date"
               />
             </div>

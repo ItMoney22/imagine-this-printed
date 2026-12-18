@@ -1150,7 +1150,7 @@ const OrderManagement: React.FC = () => {
       {showOrderModal && selectedOrder && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50">
           <div className="bg-card rounded-2xl shadow-2xl max-w-4xl w-full max-h-[90vh] overflow-y-auto border border-purple-500/10">
-            <div className="sticky top-0 bg-card border-b border-purple-500/10 px-6 py-4 flex justify-between items-center">
+            <div className="sticky top-0 z-10 bg-card border-b border-purple-500/10 px-6 py-4 flex justify-between items-center">
               <div>
                 <h3 className="text-xl font-bold text-text">Manage Order</h3>
                 <p className="text-sm text-muted">Order #{selectedOrder.id}</p>
