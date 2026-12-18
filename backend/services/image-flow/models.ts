@@ -88,17 +88,6 @@ export const MODELS: ImageModel[] = [
 
   // --- WORKHORSE ---
   {
-    id: 'google/imagen-4-fast',
-    provider: 'replicate',
-    tier: 'workhorse',
-    label: 'Imagen 4 Fast',
-    costPerImageUsd: 0.02,
-    approxSeconds: 3,
-    strengths: ['photoreal-people', 'photoreal-product'],
-    promptCraft:
-      "Photography-first. Specify camera/lens (e.g. 'shot on 50mm', 'f/1.8'), lighting, and subject detail. Avoid illustrative prose.",
-  },
-  {
     id: 'black-forest-labs/flux-2-pro',
     provider: 'replicate',
     tier: 'workhorse',
@@ -157,17 +146,6 @@ export const MODELS: ImageModel[] = [
     strengths: ['stylized', 'photoreal-product'],
     promptCraft:
       "Premium hero output — full cinematic prose (80–150 words). Specify composition, lighting, materials, mood.",
-  },
-  {
-    id: 'google/imagen-4-ultra',
-    provider: 'replicate',
-    tier: 'hero',
-    label: 'Imagen 4 Ultra',
-    costPerImageUsd: 0.06,
-    approxSeconds: 8,
-    strengths: ['photoreal-people', 'photoreal-product'],
-    promptCraft:
-      "Portrait and product king. Specify subject, lens, lighting, background — in that order. Avoid illustrative language.",
   },
   {
     id: 'black-forest-labs/flux-2-max',
@@ -419,6 +397,39 @@ export const MODELS: ImageModel[] = [
   },
 ]
 
+/**
+ * Engines their vendor has shut down. Everything that CHOOSES an engine reads MODELS
+ * (pickFanOutModels, the router, the admin model lists), so nothing here is ever picked.
+ * getModel() still finds them, because old pictures and jobs store their ids.
+ *
+ * Imagen 4: Google shut it down 2026-08-17. Replicate answers 422 "discontinued by its
+ * provider", and both model pages 404 (read 2026-12-18).
+ */
+export const RETIRED_MODELS: ImageModel[] = [
+  {
+    id: 'google/imagen-4-fast',
+    provider: 'replicate',
+    tier: 'workhorse',
+    label: 'Imagen 4 Fast',
+    costPerImageUsd: 0.02,
+    approxSeconds: 3,
+    strengths: ['photoreal-people', 'photoreal-product'],
+    promptCraft:
+      "Photography-first. Specify camera/lens (e.g. 'shot on 50mm', 'f/1.8'), lighting, and subject detail. Avoid illustrative prose.",
+  },
+  {
+    id: 'google/imagen-4-ultra',
+    provider: 'replicate',
+    tier: 'hero',
+    label: 'Imagen 4 Ultra',
+    costPerImageUsd: 0.06,
+    approxSeconds: 8,
+    strengths: ['photoreal-people', 'photoreal-product'],
+    promptCraft:
+      "Portrait and product king. Specify subject, lens, lighting, background — in that order. Avoid illustrative language.",
+  },
+]
+
 export const COST_GATE_THRESHOLD_USD = 0.1
 
 export const PURPOSE_ENUM = [
@@ -443,7 +454,7 @@ export const PURPOSE_ENUM = [
 export type Purpose = (typeof PURPOSE_ENUM)[number]
 
 export function getModel(id: string): ImageModel | undefined {
-  return MODELS.find((m) => m.id === id)
+  return MODELS.find((m) => m.id === id) ?? RETIRED_MODELS.find((m) => m.id === id)
 }
 
 /**

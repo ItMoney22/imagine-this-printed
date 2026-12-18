@@ -25,7 +25,7 @@ export interface GenerateRequest {
   confirmedCost?: boolean
   /** Provider-specific overrides merged into the model input. */
   extra?: Record<string, unknown>
-  /** Run prompt through Gemini 2.5 Pro enhancer first. */
+  /** Run prompt through the prompt enhancer first. */
   enhance?: boolean
 }
 

@@ -45,6 +45,28 @@ Decisions:
   30 of 30 health checks 200 during the deploy. Live as three throwaway people: 500/500/500 before, not_applied / pending /
   approved after; page walked at 390 and 1400. The page change is NOT live until main ships. Full suite 278 files / 3839 pass.
 
+## Current request (2026-12-18) — standard pictures get a real rewritten prompt, and no retired engine (task 716772c6, sal-moretti)
+
+The rewriter called google/gemini-2.5-pro on OpenRouter, which nobody serves any more. The engine pick still offered
+google/imagen-4-fast, which Google shut down on 2026-08-17. Both failed without a word on the customer's screen.
+
+Decisions:
+- The rewriter is gpt-6-luna at OpenAI direct, thinking off, capped at 600 output tokens (was 2,000). Not another
+  OpenRouter model: that account is empty (402), and David's rule is OpenRouter only when he says so.
+- An empty or cut-off answer is now an error the log shows. It used to pass as a rewrite and fall back in silence.
+- Retired engines live in RETIRED_MODELS. Nothing that chooses an engine reads it; getModel() does, for old rows.
+  imagen-4-ultra went there too: its page 404s, and the admin route still picked it for hero + photoreal.
+- The Ideogram entry and every price are untouched. The mockup fallback still names imagen-4-fast: that is card f50c95fb.
+
+### File shortlist (approved scope — 2026-12-18 standard pictures)
+- `backend/services/image-flow/{prompt-enhancer,models,worker-helpers}.ts`, `api/generate.ts` (one comment)
+- `backend/services/image-flow/{prompt-enhancer,retired-engines}.test.ts` (new), `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-18 (sal-moretti): 7 of 9 new tests red on d0746645, green after; full suite 280 files / 3855 pass; root tsc 0,
+  backend tsc the 6 known TS2742. 80,000 real picks, 0 retired engines. 36 of 36 real rewrites usable on ITP's own key,
+  $0.0001 each, longest 220 tokens. NOT live: needs main + the Fly API and worker.
+
 ## Current request (2026-11-07) — paid admin invoices stayed unpaid, missed Collected, alerted nobody (task 1af37caf, zero-earth019)
 
 David 11/7: "we got a invoice paid from someone on ITP i got no indication ... its not even counted on money collected."
