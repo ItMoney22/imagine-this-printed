@@ -113,21 +113,13 @@ export interface MultiGenerateResult {
  * cost and latency bias so cheaper, faster models win ties — e.g. a generic
  * brief drops the $0.08/30s model in favor of Grok at $0.02/4s.
  */
-// Imagen 4 ULTRA stays out of the design fan-out — its safety filter
-// false-positives hardest on benign design prompts (E005 "flagged as
-// sensitive" / "NSFW content detected"), and a deterministic pick killed half
-// of every batch. Imagen 4 FAST is kept in the rotation with the loosest
-// safety_filter_level (set in input-builder); as just one of a larger
-// randomized pool, a rare block only costs a single slot.
-const FANOUT_EXCLUDE = new Set(['google/imagen-4-ultra'])
-
 export function pickFanOutModels(prompt: string, imageStyle?: string): string[] {
   const p = prompt.toLowerCase()
   const wantsText = /"[^"]+"|\b(says?|text|typography|lettering|font|quote|slogan|wording)\b/.test(p)
   const wantsCartoon = imageStyle === 'cartoon' || /\b(cartoon|anime|chibi|illustrat\w*|comic|kawaii|mascot|sticker)\b/.test(p)
   const wantsPhotoreal = imageStyle === 'realistic' || /\b(photo\w*|realistic|photoreal\w*|portrait|cinematic)\b/.test(p)
 
-  const candidates = MODELS.filter((m) => ['workhorse', 'hero', 'text-in-image'].includes(m.tier) && !FANOUT_EXCLUDE.has(m.id))
+  const candidates = MODELS.filter((m) => ['workhorse', 'hero', 'text-in-image'].includes(m.tier))
   const scored = candidates.map((m) => {
     let score = m.tier === 'hero' ? 2 : 1
     if (wantsText && m.strengths.includes('text-in-image')) score += 3
@@ -209,7 +201,8 @@ export async function runImageFlowMultiGenerate(opts: {
       if (!model || opts.skipEnhance || opts.rawPrompt) return opts.prompt
       try {
         const r = await enhancePrompt({ prompt: opts.prompt, purpose: 'product', model })
-        return r.enhanced?.trim() || opts.prompt
+        console.log(`[image-flow] ✍️ prompt rewritten for ${id} (${r.inputTokens} in, ${r.outputTokens} out, $${r.costUsd.toFixed(5)})`)
+        return r.enhanced
       } catch (e: any) {
         console.warn('[image-flow] ⚠️ prompt enhance failed for', id, '—', e.message)
         return opts.prompt
@@ -788,7 +781,7 @@ export async function runImageFlowMockup(opts: RunMockupOpts): Promise<{ url: st
       inputImages,
       // 5 = most permissive. Garment mockups are benign commercial product
       // shots; the stricter default has a history of false-positiving on this
-      // exact content (the Imagen E005 problem documented in FANOUT_EXCLUDE).
+      // exact content (Imagen 4 refused benign designs with E005).
       extra: { safety_tolerance: 5 },
     })
     console.log(

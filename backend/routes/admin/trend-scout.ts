@@ -3,7 +3,7 @@ import OpenAI from 'openai'
 import { randomUUID } from 'crypto'
 import { supabase } from '../../lib/supabase.js'
 import { requireAuth, requireRole } from '../../middleware/supabaseAuth.js'
-import { OPENROUTER_TEXT_MODEL } from '../../lib/chat-model-routing.js'
+import { BRAIN_MODEL } from '../../lib/openai-brain.js'
 
 /**
  * Mr Imagine's Trend Scout — the admin-facing half of the mascot.
@@ -17,8 +17,7 @@ import { OPENROUTER_TEXT_MODEL } from '../../lib/chat-model-routing.js'
  *
  * Env: WATCHTOWER_INTERNAL_SECRET (or CRON_SECRET / JIMMY_DASHBOARD_INTERNAL_SECRET)
  *      WATCHTOWER_BASE_URL (default https://davidtrinidad.com)
- *      TREND_SCOUT_MODEL (default OpenRouter text model with the :online web
- *      plugin so pitches reflect what's actually happening this week)
+ *      TREND_SCOUT_MODEL (default BRAIN_MODEL; it needs OpenAI's web search)
  */
 
 const router = Router()
@@ -27,17 +26,6 @@ router.use(requireAuth)
 router.use(requireRole(['admin']))
 
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
-const openrouter = new OpenAI({
-  apiKey: process.env.OPENROUTER_API_KEY,
-  baseURL: 'https://openrouter.ai/api/v1',
-  defaultHeaders: {
-    'HTTP-Referer': 'https://imaginethisprinted.com',
-    'X-Title': 'Mr. Imagine - Trend Scout',
-  },
-})
-
-const OPENAI_TEXT_MODEL = process.env.OPENAI_TEXT_MODEL || 'gpt-5.4-nano'
-const isReasoningModel = (m: string) => /^(o[1-9]|gpt-5)/.test(m)
 
 const WATCHTOWER_BASE_URL = process.env.WATCHTOWER_BASE_URL || 'https://davidtrinidad.com'
 const WATCHTOWER_SOURCE = 'itp-mr-imagine'
@@ -153,29 +141,20 @@ router.post('/generate', async (req: Request, res: Response): Promise<any> => {
       ...(existing || []).map(s => s.title),
     ]
 
-    // Web-grounded when OpenRouter is available: the :online suffix runs the
-    // web plugin, so "what the world is going through" is this week's news,
-    // not the model's training data. Plain OpenAI fallback still works but is
-    // calendar-grounded only.
-    const useOpenRouter = !!process.env.OPENROUTER_API_KEY
-    const model = process.env.TREND_SCOUT_MODEL
-      || (useOpenRouter ? `${OPENROUTER_TEXT_MODEL}:online` : OPENAI_TEXT_MODEL)
-    const client = useOpenRouter ? openrouter : openai
-
-    const completion = await client.chat.completions.create({
+    // He searches the web first, so "what the world is going through" is this
+    // week's news and not the model's training data. OpenAI bills a cent a search.
+    const model = process.env.TREND_SCOUT_MODEL || BRAIN_MODEL
+    const reply = await openai.responses.create({
       model,
-      messages: [
-        { role: 'system', content: TREND_SCOUT_SYSTEM_PROMPT },
-        { role: 'user', content: trendScoutUserPrompt(avoid) },
-      ],
-      // Gemini spends part of the budget on hidden reasoning (see
-      // mr-imagine-chat.ts); 5 structured pitches need real headroom.
-      ...(!useOpenRouter && isReasoningModel(model)
-        ? { max_completion_tokens: 3000 }
-        : { temperature: 0.9, max_tokens: 3000 }),
+      instructions: TREND_SCOUT_SYSTEM_PROMPT,
+      input: trendScoutUserPrompt(avoid),
+      tools: [{ type: 'web_search' }],
+      tool_choice: 'required',
+      max_output_tokens: 6000,
     })
 
-    const raw = completion.choices[0]?.message?.content || ''
+    // Sources come back as [site](address); the pitch card shows plain text.
+    const raw = reply.output_text.replace(/\[([^[\]]+)\]\(https?:[^)]*\)/g, '$1')
     const drafts = parseSuggestions(raw)
     if (drafts.length === 0) return res.status(502).json({ error: 'Mr Imagine came back empty-handed — try again' })
 

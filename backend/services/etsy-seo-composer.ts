@@ -15,34 +15,20 @@
 // sale David runs in Shop Manager (Etsy has no API for sales events), so a tee
 // listing shows ~~$25~~ $15 and a hoodie ~~$40~~ $24.
 //
-// Model: ETSY_SEO_MODEL, default gpt-5.6-terra (gpt-4o is retired — hard
-// shutdown 2026-10-23 for the gpt-4 family). This deliberately steps above
-// the cost-first cheap-tier rule because bad copy is exactly what killed
-// batch 1, volume is one call per opted-in product, and the delta is ~a
-// cent a listing.
+// Model: ETSY_SEO_MODEL, default BRAIN_MODEL (lib/openai-brain.ts).
 // ---------------------------------------------------------------------------
 import OpenAI from 'openai'
 import { supabase } from '../lib/supabase.js'
+import { BRAIN_MODEL, brainSettings, withoutBold } from '../lib/openai-brain.js'
 import { MAX_TAGS, MAX_TITLE_LEN, toEtsyTag, toEtsyTags, toEtsyTitle } from './etsy-listing-fields.js'
 import { METAL_ART_SIZES, METAL_ART_SUBSTRATE, METAL_ART_MOUNTING_COPY, ETSY_SIZE_KEYS } from '../shared/metal-art.js'
 import { COLORS, type ColorId } from '../shared/catalog-capability.js'
 import { resolvedKindOf, toKindStamp, type ProductKind } from '../shared/product-kind.js'
 import { resolveProductKind } from './product-kind-jev.js'
 
-// OpenRouter-first since 2026-08-20 (David's cost pass): copy is a text job
-// Gemini Flash handles for ~nothing, and it rides a SEPARATE wallet — the
-// first Mrs. Imagine batch saw OpenAI credits hit zero mid-run, which on this
-// client would silently degrade every pack to the mechanical fallback.
-// ETSY_SEO_MODEL still overrides on either client (use an OpenRouter slug,
-// e.g. "google/gemini-2.5-flash", when OPENROUTER_API_KEY is set).
-const USE_OPENROUTER = !!process.env.OPENROUTER_API_KEY
 // Exported so the repair pass (services/etsy-copy-repair.ts) runs on the SAME
 // model and wallet rather than growing a second config that drifts from this one.
-export const COMPOSER_MODEL = process.env.ETSY_SEO_MODEL || (USE_OPENROUTER ? 'google/gemini-2.5-flash' : 'gpt-5.6-terra')
-// gpt-5.x/o-series reasoning models reject the legacy `max_tokens` param —
-// verified live during the sibling design-assistant.ts migration (see
-// handoff-joshua-knight-1785113728792.json).
-const isReasoningModel = /^(o[1-9]|gpt-5)/.test(COMPOSER_MODEL)
+export const COMPOSER_MODEL = process.env.ETSY_SEO_MODEL || BRAIN_MODEL
 export const ETSY_ANCHOR_PRICE = Number(process.env.ETSY_ANCHOR_PRICE || 25)
 /**
  * A hoodie is not a tee and must not be listed like one. David set the anchors
@@ -87,15 +73,9 @@ export function etsyAnchorPriceFor(
   return kind === 'hoodie' ? ETSY_HOODIE_ANCHOR_PRICE : ETSY_ANCHOR_PRICE
 }
 
-const openai = USE_OPENROUTER
-  ? new OpenAI({
-      apiKey: process.env.OPENROUTER_API_KEY,
-      baseURL: 'https://openrouter.ai/api/v1',
-      defaultHeaders: { 'HTTP-Referer': 'https://imaginethisprinted.com', 'X-Title': 'ITP Etsy Composer' },
-    })
-  : process.env.OPENAI_API_KEY ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY }) : null
+const openai = process.env.OPENAI_API_KEY ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY }) : null
 
-/** The configured client, or null when neither wallet has a key. Same
+/** The configured client, or null when there is no key. Same
  *  instance the composer itself uses. */
 export const composerClient = (): OpenAI | null => openai
 
@@ -267,7 +247,7 @@ const METAL_SYSTEM_PROMPT =
 // publisher enforces, backfilling tags from existing keywords if it came up short.
 function sanitizePack(raw: any, product: any): { title: string, tags: string[], description: string } | null {
   const title = String(raw?.title || '').replace(/\s+/g, ' ').trim().slice(0, MAX_TITLE_LEN)
-  const description = String(raw?.description || '').trim()
+  const description = withoutBold(String(raw?.description || '')).trim()
   if (!title || !description) return null
 
   const seen = new Set<string>()
@@ -319,7 +299,7 @@ export async function composeEtsyPack(productId: string): Promise<EtsyPack> {
       const completion = await openai.chat.completions.create({
         model: COMPOSER_MODEL,
         response_format: { type: 'json_object' },
-        ...(isReasoningModel ? { max_completion_tokens: 900 } : { max_tokens: 900 }),
+        ...brainSettings(COMPOSER_MODEL, { maxTokens: 900 }),
         messages: [
           { role: 'system', content: kind === 'metal' ? METAL_SYSTEM_PROMPT : composerPromptFor(kind) },
           {
@@ -336,7 +316,7 @@ export async function composeEtsyPack(productId: string): Promise<EtsyPack> {
         ]
       })
       const rawText = completion.choices[0]?.message?.content
-      // Gemini via OpenRouter sometimes fences JSON despite response_format.
+      // A model can fence JSON despite response_format.
       const unfenced = rawText?.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```\s*$/, '')
       if (unfenced) fields = sanitizePack(JSON.parse(unfenced), product)
     } catch (err: any) {

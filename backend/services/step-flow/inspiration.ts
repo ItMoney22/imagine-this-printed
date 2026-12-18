@@ -12,10 +12,8 @@
 // Etsy copyright gate's denylist (etsy-copyright-gate.ts), same as
 // phrases.ts does for Mrs. Imagine's phrase pitches.
 //
-// Same cost-first writing-brain pattern as brief.ts/phrases.ts: OpenRouter
-// gemini-2.5-flash (vision-capable) when configured, OPENAI_VISION_MODEL
-// otherwise (the same vision-call shape as ai-product.ts's
-// describeDesignForProduct). The analysis call never throws — a
+// BRAIN_MODEL looks at the photo, VISION_FALLBACK_MODEL if that fails
+// (lib/openai-brain.ts). The analysis call never throws — a
 // failed/unusable reply resolves to a deterministic, stats-based fallback
 // breakdown so the step always has something to show. Decode/validate/
 // upload failures DO throw (InspirationValidationError), same contract as
@@ -24,6 +22,7 @@ import sharp from 'sharp'
 import OpenAI from 'openai'
 import { LONG_LINK_TTL_MINUTES, linkForStoredFile, storePrivateFile } from '../private-files.js'
 import { runCopyrightGate } from '../etsy-copyright-gate.js'
+import { BRAIN_MODEL, VISION_FALLBACK_MODEL, brainSettings } from '../../lib/openai-brain.js'
 
 /** Thrown for expected, user-facing validation failures — the route maps this to 400 (mirrors StepFlowValidationError in shots.ts). */
 export class InspirationValidationError extends Error {}
@@ -329,32 +328,13 @@ export function buildInspirationQuestions(breakdown: InspirationBreakdown): Insp
 }
 
 // ---------------------------------------------------------------------------
-// Vision call — OpenRouter gemini-2.5-flash first (cost-first, same pattern
-// as brief.ts/phrases.ts), OPENAI_VISION_MODEL fallback (the same model
-// ai-product.ts's describeDesignForProduct uses). Never throws — resolves to
+// Vision call — BRAIN_MODEL first, VISION_FALLBACK_MODEL second
+// (lib/openai-brain.ts). Never throws — resolves to
 // null on total failure so the caller falls back to the stats-based
 // breakdown above.
 // ---------------------------------------------------------------------------
 
-const USE_OPENROUTER = !!process.env.OPENROUTER_API_KEY
-
-const openrouterClient = USE_OPENROUTER
-  ? new OpenAI({
-      apiKey: process.env.OPENROUTER_API_KEY,
-      baseURL: 'https://openrouter.ai/api/v1',
-      defaultHeaders: {
-        'HTTP-Referer': 'https://imaginethisprinted.com',
-        'X-Title': 'Imagine Studio - Step Flow Inspiration',
-      },
-    })
-  : null
-const openaiClient = new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
-
-const OPENROUTER_VISION_MODEL = 'google/gemini-2.5-flash'
-const OPENAI_VISION_MODEL = process.env.OPENAI_VISION_MODEL || 'gpt-5.6-terra'
-// gpt-5.x/o-series reasoning models reject a non-default `temperature` and
-// the legacy `max_tokens` param — see brief.ts/ai-product.ts for the same guard.
-const isReasoningModel = (m: string) => /^(o[1-9]|gpt-5)/.test(m)
+const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
 
 const SYSTEM_PROMPT = `You are Mrs. Imagine, Imagine This Printed's in-house designer and art director. You will be shown a REFERENCE image an admin uploaded for INSPIRATION ONLY — never a reproduction target. Break it down like a design critique.
 
@@ -392,10 +372,10 @@ function parseJsonLoose(raw: string | null | undefined): any {
   }
 }
 
-async function callVisionModel(client: OpenAI, model: string, dataUrl: string): Promise<any> {
+async function callVisionModel(model: string, dataUrl: string): Promise<any> {
   const completion = await client.chat.completions.create({
     model,
-    ...(isReasoningModel(model) ? { max_completion_tokens: 900 } : { max_tokens: 900, temperature: 0.6 }),
+    ...brainSettings(model, { maxTokens: 900, temperature: 0.6 }),
     messages: [
       { role: 'system', content: SYSTEM_PROMPT },
       {
@@ -411,22 +391,17 @@ async function callVisionModel(client: OpenAI, model: string, dataUrl: string): 
   return parseJsonLoose(raw)
 }
 
-/** Never throws — resolves to null when both the OpenRouter and OpenAI vision calls fail, so the caller falls back to the stats-based breakdown. */
+/** Never throws — resolves to null when both vision calls fail, so the caller falls back to the stats-based breakdown. */
 async function requestBreakdownFromModel(dataUrl: string): Promise<any> {
-  if (openrouterClient) {
+  for (const model of [BRAIN_MODEL, VISION_FALLBACK_MODEL]) {
     try {
-      const parsed = await callVisionModel(openrouterClient, OPENROUTER_VISION_MODEL, dataUrl)
+      const parsed = await callVisionModel(model, dataUrl)
       if (parsed) return parsed
     } catch (err: any) {
-      console.warn('[step-flow/inspiration] OpenRouter vision call failed, falling back to OpenAI:', err?.message || err)
+      console.warn(`[step-flow/inspiration] vision call failed on ${model}:`, err?.message || err)
     }
   }
-  try {
-    return await callVisionModel(openaiClient, OPENAI_VISION_MODEL, dataUrl)
-  } catch (err: any) {
-    console.warn('[step-flow/inspiration] OpenAI vision call failed:', err?.message || err)
-    return null
-  }
+  return null
 }
 
 // ---------------------------------------------------------------------------

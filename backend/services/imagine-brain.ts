@@ -10,38 +10,17 @@
 //      handful of suggestions (the old behaviour was Math.random() over a
 //      hardcoded 8-item array).
 //
-// Brain = Gemini 2.5 Flash via OpenRouter (same default as routes/ai/chat.ts —
-// cheap, fast, 1M context). Falls back to OPENAI_TEXT_MODEL if no OPENROUTER
-// key (gpt-4o is retired — gpt-4 family hard shutdown 2026-10-23).
+// Brain = BRAIN_MODEL, the same as routes/ai/chat.ts (lib/openai-brain.ts).
 
 import OpenAI from 'openai'
 import { searchTrends } from './serpapi-search.js'
+import { BRAIN_MODEL, brainSettings } from '../lib/openai-brain.js'
 
-const USE_OPENROUTER = !!process.env.OPENROUTER_API_KEY
-
-const client = new OpenAI(
-  USE_OPENROUTER
-    ? {
-        apiKey: process.env.OPENROUTER_API_KEY,
-        baseURL: 'https://openrouter.ai/api/v1',
-        defaultHeaders: {
-          'HTTP-Referer': 'https://imaginethisprinted.com',
-          'X-Title': 'Mr. Imagine - Studio Brain',
-        },
-      }
-    : { apiKey: process.env.OPENAI_API_KEY }
-)
-
-const MODEL = USE_OPENROUTER ? 'google/gemini-2.5-flash' : (process.env.OPENAI_TEXT_MODEL || 'gpt-5.4-nano')
-// gpt-5.x/o-series reasoning models reject a non-default `temperature` and
-// the legacy `max_tokens` param (verified live during the sibling
-// design-assistant.ts migration — see
-// handoff-joshua-knight-1785113728792.json).
-const isReasoningModel = /^(o[1-9]|gpt-5)/.test(MODEL)
+const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
 
 // Rotating "trend lenses" — each call picks one at random so the idea pool is
 // effectively unbounded and feels current, instead of cycling 8 fixed strings.
-// These are broad enough that Gemini still invents a specific concept inside
+// These are broad enough that the model still invents a specific concept inside
 // each, but varied enough that two taps almost never collide.
 const TREND_LENSES = [
   'streetwear / hype graphics',
@@ -156,9 +135,9 @@ export async function brainstormDesign(turns: BrainstormTurn[], mode: 'dtf' | 'w
   const systemPrompt = mode === 'wall-art' ? WALL_ART_BRAINSTORM_SYSTEM_PROMPT : BRAINSTORM_SYSTEM_PROMPT
 
   const completion = await client.chat.completions.create({
-    model: MODEL,
+    model: BRAIN_MODEL,
     messages: [{ role: 'system', content: systemPrompt }, ...history],
-    ...(isReasoningModel ? { max_completion_tokens: 500 } : { temperature: 0.8, max_tokens: 500 }),
+    ...brainSettings(BRAIN_MODEL, { maxTokens: 500, temperature: 0.8 }),
   })
 
   const raw = completion.choices[0]?.message?.content || ''
@@ -190,8 +169,8 @@ export async function randomDesignIdea(seed?: string): Promise<string> {
   }
 
   const completion = await client.chat.completions.create({
-    model: MODEL,
-    ...(isReasoningModel ? { max_completion_tokens: 90 } : { temperature: 1.0, max_tokens: 90 }),
+    model: BRAIN_MODEL,
+    ...brainSettings(BRAIN_MODEL, { maxTokens: 90, temperature: 1 }),
     messages: [
       {
         role: 'system',

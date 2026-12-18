@@ -8,9 +8,7 @@
 // later rembg pass clean; a "transparent-looking" checkerboard render bakes a
 // painted pattern into the art instead of real transparency.
 //
-// Same OpenRouter-or-OpenAI client pattern as services/imagine-brain.ts:
-// gemini-2.5-flash via OpenRouter when available (cheap text job, separate
-// wallet from the OpenAI image budget), OPENAI_TEXT_MODEL otherwise.
+// Written by BRAIN_MODEL (lib/openai-brain.ts).
 //
 // Phrase step (design doc §11, David 2026-09-02): "add a phrase to this
 // design then a agent thinks of catchy phrase based on the design before gpt
@@ -35,6 +33,7 @@
 import OpenAI from 'openai'
 import { normalizeGarment, type GarmentId } from '../../shared/catalog-capability.js'
 import { runCopyrightGate } from '../etsy-copyright-gate.js'
+import { BRAIN_MODEL, brainSettings } from '../../lib/openai-brain.js'
 import {
   getLetteringStyle,
   isLetteringStyleId,
@@ -277,25 +276,7 @@ function withInspiration(brief: StepBrief, inspiration: StepFlowInspiration): St
   }
 }
 
-const USE_OPENROUTER = !!process.env.OPENROUTER_API_KEY
-
-const client = new OpenAI(
-  USE_OPENROUTER
-    ? {
-        apiKey: process.env.OPENROUTER_API_KEY,
-        baseURL: 'https://openrouter.ai/api/v1',
-        defaultHeaders: {
-          'HTTP-Referer': 'https://imaginethisprinted.com',
-          'X-Title': 'Imagine Studio - Step Flow Brief',
-        },
-      }
-    : { apiKey: process.env.OPENAI_API_KEY }
-)
-
-const MODEL = USE_OPENROUTER ? 'google/gemini-2.5-flash' : (process.env.OPENAI_TEXT_MODEL || 'gpt-5.4-nano')
-// gpt-5.x/o-series reasoning models reject a non-default `temperature` and the
-// legacy `max_tokens` param — see imagine-brain.ts for the same guard.
-const isReasoningModel = /^(o[1-9]|gpt-5)/.test(MODEL)
+const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
 
 const SYSTEM_PROMPT = `You are a DTF (direct-to-film) transfer art director. Given a one-line design idea, write the single best image-generation prompt for a print-ready graphic, and pick the background that will contrast best with the art.
 
@@ -492,12 +473,12 @@ export async function writeStepBrief(
       userContent = `${userContent}\n\n${buildInspirationUserContent(inspiration)}`
     }
     const completion = await client.chat.completions.create({
-      model: MODEL,
+      model: BRAIN_MODEL,
       messages: [
         { role: 'system', content: isMetal ? METAL_SYSTEM_PROMPT : SYSTEM_PROMPT },
         { role: 'user', content: userContent },
       ],
-      ...(isReasoningModel ? { max_completion_tokens: 500 } : { temperature: 0.7, max_tokens: 500 }),
+      ...brainSettings(BRAIN_MODEL, { maxTokens: 500, temperature: 0.7 }),
     })
     const raw = completion.choices[0]?.message?.content || ''
     const parsed = parseJsonLoose(raw)

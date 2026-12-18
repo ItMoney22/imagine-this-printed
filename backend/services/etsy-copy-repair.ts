@@ -25,6 +25,7 @@
 // materials, shipping promises or sizes.
 // ---------------------------------------------------------------------------
 import { supabase } from '../lib/supabase.js'
+import { brainSettings } from '../lib/openai-brain.js'
 import { MAX_TAGS, MAX_TAG_LEN, MAX_TITLE_LEN, toEtsyTag, toEtsyTags } from './etsy-listing-fields.js'
 import {
   COMPOSER_MODEL,
@@ -490,7 +491,7 @@ async function modelRepair(subject: CopySubject, objections: string[]): Promise<
     const completion = await client.chat.completions.create({
       model: COMPOSER_MODEL,
       response_format: { type: 'json_object' },
-      ...(/^(o[1-9]|gpt-5)/.test(COMPOSER_MODEL) ? { max_completion_tokens: 900 } : { max_tokens: 900 }),
+      ...brainSettings(COMPOSER_MODEL, { maxTokens: 900 }),
       messages: [
         { role: 'system', content: REPAIR_SYSTEM },
         {

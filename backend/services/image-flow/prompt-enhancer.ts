@@ -1,10 +1,18 @@
-// Prompt enhancer — runs Money's raw prompt through Gemini 2.5 Pro via OpenRouter,
-// using the target model's promptCraft playbook so the rewritten prompt fits that model.
+// Prompt enhancer — runs the raw prompt through a small text model at OpenAI, using the
+// target model's promptCraft playbook so the rewritten prompt fits that model.
 // Ported from david-trinidad-com (Watchtower) at src/modules/image-flow/lib/prompt-enhancer.ts.
 
 import type { ImageModel, Purpose } from './models.js'
 
-const ENHANCER_MODEL = 'google/gemini-2.5-pro'
+// Was Gemini 2.5 Pro on OpenRouter, which nobody serves any more (0 endpoints,
+// read 2026-12-18). OpenAI direct, on the key the house designs already use.
+const ENHANCER_MODEL = 'gpt-6-luna'
+// USD per million tokens, OpenAI's pricing page 2026-12-18.
+const ENHANCER_PRICE = { in: 0.1, out: 0.5 }
+// The longest playbook asks for 150 words, about 250 tokens with the JSON around it.
+const ENHANCER_MAX_TOKENS = 600
+// A picture never waits longer than this for its rewrite.
+const ENHANCER_TIMEOUT_MS = 20_000
 
 export interface EnhanceResult {
   enhanced: string
@@ -51,9 +59,9 @@ export async function enhancePrompt(opts: {
   purpose: Purpose
   model?: ImageModel
 }): Promise<EnhanceResult> {
-  const apiKey = process.env.OPENROUTER_API_KEY
+  const apiKey = process.env.OPENAI_API_KEY
   if (!apiKey) {
-    throw new Error('OPENROUTER_API_KEY not set — cannot enhance prompts')
+    throw new Error('OPENAI_API_KEY not set — cannot enhance prompts')
   }
 
   const hint = PURPOSE_HINT[opts.purpose] ?? ''
@@ -79,22 +87,22 @@ Purpose: ${opts.purpose} — ${hint}
 
 ${modelBlock}`
 
-  const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+  const res = await fetch('https://api.openai.com/v1/chat/completions', {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${apiKey}`,
       'Content-Type': 'application/json',
-      'HTTP-Referer': 'https://imaginethisprinted.com',
-      'X-Title': 'ITP Image Flow Prompt Enhancer',
     },
+    signal: AbortSignal.timeout(ENHANCER_TIMEOUT_MS),
     body: JSON.stringify({
       model: ENHANCER_MODEL,
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: opts.prompt },
       ],
-      max_tokens: 2000,
-      temperature: 0.6,
+      // Thinking is billed as output and counts against the cap, so it stays off.
+      reasoning_effort: 'none',
+      max_completion_tokens: ENHANCER_MAX_TOKENS,
       response_format: { type: 'json_object' },
     }),
   })
@@ -104,19 +112,24 @@ ${modelBlock}`
     throw new Error(`enhancer ${res.status}: ${err.slice(0, 300)}`)
   }
   const data = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string } }>
+    choices?: Array<{ message?: { content?: string }; finish_reason?: string }>
     usage?: { prompt_tokens?: number; completion_tokens?: number }
   }
   const raw = data.choices?.[0]?.message?.content?.trim() ?? ''
   const inputTokens = data.usage?.prompt_tokens ?? 0
   const outputTokens = data.usage?.completion_tokens ?? 0
 
+  // An empty or cut-off answer is a failure, not a rewrite: the caller logs it and draws
+  // from the customer's own words.
+  const finish = data.choices?.[0]?.finish_reason ?? 'no finish reason'
   const parsed = tryParseEnhancerJson(raw)
+  if (!parsed.enhanced.trim() || finish === 'length') {
+    throw new Error(`enhancer returned no usable rewrite (${finish})`)
+  }
 
-  // Gemini 2.5 Pro pricing on OpenRouter: $1.25/M in, $10/M out (approx).
-  const costUsd = (inputTokens / 1_000_000) * 1.25 + (outputTokens / 1_000_000) * 10
+  const costUsd = (inputTokens * ENHANCER_PRICE.in + outputTokens * ENHANCER_PRICE.out) / 1_000_000
   return {
-    enhanced: parsed.enhanced,
+    enhanced: parsed.enhanced.trim(),
     rationale: parsed.rationale,
     inputTokens,
     outputTokens,

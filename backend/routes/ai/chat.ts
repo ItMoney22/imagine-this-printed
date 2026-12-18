@@ -8,6 +8,7 @@ import { optionalAuth } from '../../middleware/supabaseAuth.js'
 import { pingChristinaAboutTicket } from '../../services/support-ping.js'
 import { startLiveChat } from '../../services/live-chat.js'
 import { scrubEngineErrors } from '../../middleware/engine-error-scrub.js'
+import { BRAIN_MODEL, brainSettings, withoutBold } from '../../lib/openai-brain.js'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -15,26 +16,6 @@ dotenv.config()
 
 const router = Router()
 router.use(scrubEngineErrors)
-
-// Server-controlled allowlist. Mr. Imagine intentionally serves anonymous
-// visitors, but we cannot let the client pick the model — that's a wide-open
-// cost vector (e.g. someone passing 'o1-pro' on every request).
-//
-// Cost decision (2026-06-12): Mr. Imagine's brain defaults to Gemini 2.5
-// Flash via OpenRouter (~94% cheaper than gpt-4o, 1M context, low latency).
-// OpenRouter speaks the OpenAI SDK dialect and normalizes tool calling, so
-// the function-calling flow below runs unchanged. If OPENROUTER_API_KEY is
-// missing we fall back to direct OpenAI. Legacy clients that still send
-// 'gpt-4o' simply fall through the allowlist onto the cheap default.
-const USE_OPENROUTER = !!process.env.OPENROUTER_API_KEY
-// gpt-4o / gpt-4o-mini / gpt-4.1-mini are retired from OpenAI's current
-// model + pricing pages (gpt-4 family hard shutdown 2026-10-23). The direct-
-// OpenAI fallback default is now env-configurable via OPENAI_TEXT_MODEL.
-const OPENAI_TEXT_MODEL = process.env.OPENAI_TEXT_MODEL || 'gpt-5.4-nano'
-const ALLOWED_MODELS = USE_OPENROUTER
-  ? new Set(['google/gemini-2.5-flash', 'google/gemini-2.5-pro', 'google/gemini-2.5-flash-lite'])
-  : new Set([OPENAI_TEXT_MODEL])
-const DEFAULT_MODEL = USE_OPENROUTER ? 'google/gemini-2.5-flash' : OPENAI_TEXT_MODEL
 
 // Per-IP rate limit for anonymous callers. Authenticated users are
 // rate-limited at a higher tier (their JWT also gives us an audit trail).
@@ -66,22 +47,22 @@ if (!supabase) {
     console.warn('[chat] Supabase credentials missing given env. Ticket creation will happen in-memory/mock.')
 }
 
-const openai = new OpenAI(
-    USE_OPENROUTER
-        ? { apiKey: process.env.OPENROUTER_API_KEY, baseURL: 'https://openrouter.ai/api/v1' }
-        : { apiKey: process.env.OPENAI_API_KEY }
-)
+const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
+
+// The server picks the model. Anyone can call this route signed out, so a `model` in the body
+// is ignored: honouring it would let a visitor bill the shop for any model they like.
+const CHAT_SETTINGS = { model: BRAIN_MODEL, ...brainSettings(BRAIN_MODEL, { temperature: 0.7 }) }
 
 /**
  * POST /api/ai/chat
- * Generate conversational AI response using GPT-4o with Tool Calling.
+ * Generate conversational AI response with Tool Calling.
  * optionalAuth: works for anonymous browsing visitors (Mr. Imagine on the
  * landing page) AND authenticated users; the body-supplied userId is ONLY
  * trusted when there's no authenticated session.
  */
 router.post('/', optionalAuth, async (req: Request, res: Response): Promise<any> => {
     try {
-        const { message, context, systemPrompt, model, history, userId: bodyUserId, userEmail: providedEmail } = req.body
+        const { message, context, systemPrompt, history, userId: bodyUserId, userEmail: providedEmail } = req.body
 
         if (!message) {
             return res.status(400).json({ error: 'Message is required' })
@@ -102,16 +83,6 @@ router.post('/', optionalAuth, async (req: Request, res: Response): Promise<any>
         // already requires the user to confirm their email).
         const userId = req.user?.sub ?? bodyUserId ?? null
 
-        // Resolve model: only allow values from the server-side allowlist.
-        // Anything else (including a missing/invalid client-supplied value)
-        // falls back to DEFAULT_MODEL. Closes the cost-vector hole.
-        const requestedModel = typeof model === 'string' ? model : ''
-        const resolvedModel = ALLOWED_MODELS.has(requestedModel) ? requestedModel : DEFAULT_MODEL
-        // gpt-5.x/o-series reasoning models reject a non-default `temperature`
-        // (verified live during the sibling design-assistant.ts migration —
-        // see handoff-joshua-knight-1785113728792.json).
-        const isReasoningModel = /^(o[1-9]|gpt-5)/.test(resolvedModel)
-
         console.log('[chat] 💬 Processing message:', message.substring(0, 50) + '...')
 
         // Define tools
@@ -120,7 +91,7 @@ router.post('/', optionalAuth, async (req: Request, res: Response): Promise<any>
                 type: 'function',
                 function: {
                     name: 'create_support_ticket',
-                    description: 'Create a support ticket when a user reports a specific issue (order, billing, bugs) OR when no human agent is available. Always ask for the user\'s email if not already known.',
+                    description: 'Send the shop a problem with an order, a payment or the website, once you know what went wrong. Never call it again for a problem this chat already sent.',
                     parameters: {
                         type: 'object',
                         properties: {
@@ -154,19 +125,8 @@ router.post('/', optionalAuth, async (req: Request, res: Response): Promise<any>
             {
                 type: 'function',
                 function: {
-                    name: 'check_agent_availability',
-                    description: 'Check if a human support agent is currently online to take over the chat. Use this when user explicitly requests to speak to a human.',
-                    parameters: {
-                        type: 'object',
-                        properties: {},
-                    },
-                },
-            },
-            {
-                type: 'function',
-                function: {
                     name: 'request_live_chat',
-                    description: 'Request a live chat handoff to a human agent. Use this after confirming an agent is available.',
+                    description: 'Hand this chat to a person at the shop. Call it as soon as the user asks for a person or says yes to one, never only because they asked a question. It answers whether someone is there.',
                     parameters: {
                         type: 'object',
                         properties: {
@@ -204,11 +164,10 @@ router.post('/', optionalAuth, async (req: Request, res: Response): Promise<any>
 
         // First API call
         const completion = await openai.chat.completions.create({
-            model: resolvedModel,
+            ...CHAT_SETTINGS,
             messages,
             tools,
             tool_choice: 'auto',
-            ...(isReasoningModel ? {} : { temperature: 0.7 }),
         })
 
         const responseMessage = completion.choices[0].message
@@ -223,7 +182,14 @@ router.post('/', optionalAuth, async (req: Request, res: Response): Promise<any>
             for (const toolCall of responseMessage.tool_calls as any[]) {
                 let toolOutput = ''
 
-                if (toolCall.function.name === 'create_support_ticket') {
+                if (toolCall.function.name === 'create_support_ticket' && !userId && !providedEmail && !JSON.parse(toolCall.function.arguments).user_email) {
+                    // Filed now, nobody could answer it, and the shopper's email would file it a second time.
+                    toolOutput = JSON.stringify({
+                        success: false,
+                        message: 'Not sent yet: ask for their email so the shop can answer, then send it. If they would rather not give one, offer to connect them with a person here.'
+                    })
+                }
+                else if (toolCall.function.name === 'create_support_ticket') {
                     const args = JSON.parse(toolCall.function.arguments)
                     console.log('[chat] 🎫 Creating ticket:', args)
 
@@ -329,28 +295,6 @@ router.post('/', optionalAuth, async (req: Request, res: Response): Promise<any>
                         message: `Ticket created successfully. Reference: ${ticketId.slice(0, 8).toUpperCase()}. Our team has been notified and will respond soon.`
                     })
                 }
-                else if (toolCall.function.name === 'check_agent_availability') {
-                    try {
-                        // Check from database
-                        const availability = await checkAgentAvailability()
-
-                        if (availability.available) {
-                            meta.agent_available = true
-                            meta.agent_count = availability.count
-                        }
-
-                        toolOutput = JSON.stringify({
-                            available: availability.available,
-                            count: availability.count,
-                            message: availability.available
-                                ? `${availability.count} support agent(s) are online! I can connect you with a human agent.`
-                                : "No agents are currently online. I can create a support ticket for you instead."
-                        })
-                    } catch (e) {
-                        console.error('[chat] Error checking availability:', e)
-                        toolOutput = JSON.stringify({ available: false, error: "Could not check availability" })
-                    }
-                }
                 else if (toolCall.function.name === 'request_live_chat') {
                     const args = JSON.parse(toolCall.function.arguments)
 
@@ -399,18 +343,15 @@ router.post('/', optionalAuth, async (req: Request, res: Response): Promise<any>
 
             // Second API call
             const secondResponse = await openai.chat.completions.create({
-                model: resolvedModel,
+                ...CHAT_SETTINGS,
                 messages,
-                tools: [],
-                ...(isReasoningModel ? {} : { temperature: 0.7 }),
             })
 
-            const finalContent = secondResponse.choices[0].message.content
-            return res.json({ response: finalContent, meta })
+            return res.json({ response: withoutBold(secondResponse.choices[0].message.content ?? ''), meta })
         }
 
         // No tool called
-        return res.json({ response: responseMessage.content })
+        return res.json({ response: withoutBold(responseMessage.content ?? '') })
 
     } catch (error: any) {
         console.error('[chat] ❌ Error generating chat response:', error)
