@@ -4,7 +4,7 @@
 
 import type { ImageModel, Purpose } from './models.js'
 
-// Was google/gemini-2.5-pro on OpenRouter, which nobody serves any more (0 endpoints,
+// Was Gemini 2.5 Pro on OpenRouter, which nobody serves any more (0 endpoints,
 // read 2026-12-18). OpenAI direct, on the key the house designs already use.
 const ENHANCER_MODEL = 'gpt-6-luna'
 // USD per million tokens, OpenAI's pricing page 2026-12-18.

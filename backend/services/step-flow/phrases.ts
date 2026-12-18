@@ -9,14 +9,14 @@
 // see worker/mrs-imagine-daily.ts for the other half of that change (her
 // daily autonomous batch is off unless explicitly re-enabled).
 //
-// Same OpenRouter-or-OpenAI writing-brain pattern as ./brief.ts: cheap
-// gemini-2.5-flash via OpenRouter when available, OPENAI_TEXT_MODEL
-// otherwise. Never throws — a failed/unusable call resolves to a
-// deterministic fallback so the phrase step always has something to show.
+// Written by BRAIN_MODEL, as ./brief.ts is (lib/openai-brain.ts). Never
+// throws — a failed/unusable call resolves to a deterministic fallback so the
+// phrase step always has something to show.
 
 import OpenAI from 'openai'
 import sharp from 'sharp'
 import { runCopyrightGate } from '../etsy-copyright-gate.js'
+import { BRAIN_MODEL, VISION_FALLBACK_MODEL, brainSettings } from '../../lib/openai-brain.js'
 import { isLetteringStyleId, type LetteringStyleId } from '../../shared/lettering-styles.js'
 import type { StepBrief, PhrasePlacement } from './brief.js'
 
@@ -71,25 +71,7 @@ function clampCount(count: unknown): number {
   return Math.max(1, Math.min(MAX_COUNT, n))
 }
 
-const USE_OPENROUTER = !!process.env.OPENROUTER_API_KEY
-
-const client = new OpenAI(
-  USE_OPENROUTER
-    ? {
-        apiKey: process.env.OPENROUTER_API_KEY,
-        baseURL: 'https://openrouter.ai/api/v1',
-        defaultHeaders: {
-          'HTTP-Referer': 'https://imaginethisprinted.com',
-          'X-Title': 'Imagine Studio - Step Flow Phrases',
-        },
-      }
-    : { apiKey: process.env.OPENAI_API_KEY }
-)
-
-const MODEL = USE_OPENROUTER ? 'google/gemini-2.5-flash' : (process.env.OPENAI_TEXT_MODEL || 'gpt-5.4-nano')
-// gpt-5.x/o-series reasoning models reject a non-default `temperature` and the
-// legacy `max_tokens` param — see imagine-brain.ts / brief.ts for the same guard.
-const isReasoningModel = /^(o[1-9]|gpt-5)/.test(MODEL)
+const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
 
 const SYSTEM_PROMPT = `You are Mrs. Imagine, Imagine This Printed's in-house designer — playful, confident, and print-savvy. Given a design idea (and sometimes the finished art-direction prompt for it), pitch short phrases that would look great printed alongside the artwork.
 
@@ -230,12 +212,12 @@ function buildUserContent(idea: string, brief: StepBrief | undefined, count: num
 async function requestPhrasesFromBrain(idea: string, brief: StepBrief | undefined, count: number): Promise<MrsImaginePhrase[]> {
   try {
     const completion = await client.chat.completions.create({
-      model: MODEL,
+      model: BRAIN_MODEL,
       messages: [
         { role: 'system', content: SYSTEM_PROMPT },
         { role: 'user', content: buildUserContent(idea, brief, count) },
       ],
-      ...(isReasoningModel ? { max_completion_tokens: 700 } : { temperature: 0.9, max_tokens: 700 }),
+      ...brainSettings(BRAIN_MODEL, { maxTokens: 700, temperature: 0.9 }),
     })
     const raw = completion.choices[0]?.message?.content || ''
     return coercePhrases(parseJsonLoose(raw))
@@ -293,10 +275,10 @@ export async function pitchPhrases(idea: string, brief?: StepBrief, count?: numb
 // because lettering a second line onto art that already carries one is how a
 // shirt ends up with two competing slogans on it.
 //
-// Same cost-first brain order as inspiration.ts: OpenRouter gemini-2.5-flash
-// (vision-capable) first, OPENAI_VISION_MODEL second. Never throws — a dead
-// call falls back to the deterministic idea-derived set, exactly as the
-// text-only pitch does, with `saw: null` so the caller can say so.
+// Same order as inspiration.ts: BRAIN_MODEL first, VISION_FALLBACK_MODEL
+// second (lib/openai-brain.ts). Never throws — a dead call falls back to the
+// deterministic idea-derived set, exactly as the text-only pitch does, with
+// `saw: null` so the caller can say so.
 // ---------------------------------------------------------------------------
 
 /** What Mrs. Imagine pitched after actually looking at the finished artwork. */
@@ -306,22 +288,6 @@ export interface DesignPhrasesResult extends PhrasesResult {
   /** Words already drawn INTO the artwork, spelled as seen, or null when it carries none. */
   existingText: string | null
 }
-
-const openrouterVisionClient = USE_OPENROUTER
-  ? new OpenAI({
-      apiKey: process.env.OPENROUTER_API_KEY,
-      baseURL: 'https://openrouter.ai/api/v1',
-      defaultHeaders: {
-        'HTTP-Referer': 'https://imaginethisprinted.com',
-        'X-Title': 'Imagine Studio - Step Flow Phrases (vision)',
-      },
-    })
-  : null
-const openaiVisionClient = new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
-
-const OPENROUTER_VISION_MODEL = 'google/gemini-2.5-flash'
-const OPENAI_VISION_MODEL = process.env.OPENAI_VISION_MODEL || 'gpt-5.6-terra'
-const isVisionReasoningModel = (m: string) => /^(o[1-9]|gpt-5)/.test(m)
 
 /** Her line above the chips once she has actually seen the art — deliberately different from MRS_IMAGINE_INTRO so the two pitches are told apart on sight. */
 export const MRS_IMAGINE_DESIGN_INTRO = 'I looked at your design. These are the lines that fit what is actually on it.'
@@ -349,10 +315,10 @@ Respond with STRICT JSON and nothing else, in exactly this shape:
 - "suggestedStyle": the ONE lettering style (from the list above) that suits both this phrase and the art style you can see.`
 
 /** One vision call. Throws on transport failure so the caller can fall through to the next brain. */
-async function callPhraseVisionModel(client: OpenAI, model: string, imageUrl: string, userText: string): Promise<any> {
+async function callPhraseVisionModel(model: string, imageUrl: string, userText: string): Promise<any> {
   const completion = await client.chat.completions.create({
     model,
-    ...(isVisionReasoningModel(model) ? { max_completion_tokens: 900 } : { max_tokens: 900, temperature: 0.9 }),
+    ...brainSettings(model, { maxTokens: 900, temperature: 0.9 }),
     messages: [
       { role: 'system', content: VISION_SYSTEM_PROMPT },
       {
@@ -367,22 +333,17 @@ async function callPhraseVisionModel(client: OpenAI, model: string, imageUrl: st
   return parseJsonLoose(completion.choices[0]?.message?.content || '')
 }
 
-/** OpenRouter first, OpenAI second, null when both are unreachable. Never throws. */
+/** The shop's model first, the dearer one second, null when both fail. Never throws. */
 async function requestDesignPhrasesFromBrain(imageUrl: string, userText: string): Promise<any> {
-  if (openrouterVisionClient) {
+  for (const model of [BRAIN_MODEL, VISION_FALLBACK_MODEL]) {
     try {
-      const parsed = await callPhraseVisionModel(openrouterVisionClient, OPENROUTER_VISION_MODEL, imageUrl, userText)
+      const parsed = await callPhraseVisionModel(model, imageUrl, userText)
       if (parsed) return parsed
     } catch (err: any) {
-      console.warn('[step-flow/phrases] OpenRouter vision pitch failed, falling back to OpenAI:', err?.message || err)
+      console.warn(`[step-flow/phrases] vision pitch failed on ${model}:`, err?.message || err)
     }
   }
-  try {
-    return await callPhraseVisionModel(openaiVisionClient, OPENAI_VISION_MODEL, imageUrl, userText)
-  } catch (err: any) {
-    console.warn('[step-flow/phrases] OpenAI vision pitch failed:', err?.message || err)
-    return null
-  }
+  return null
 }
 
 // Longest edge handed to the vision model. A design is drawn at 1024 anyway;

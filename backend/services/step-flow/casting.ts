@@ -35,11 +35,10 @@
 // outright (see manualCast). The mismatch note survives only for a listing
 // that genuinely sells no youth size — where the old warning is still true.
 //
-// Same cost-first writing-brain pattern as brief.ts / phrases.ts /
-// inspiration.ts: OpenRouter gemini-2.5-flash (vision) when configured,
-// OPENAI_VISION_MODEL otherwise. The call NEVER throws — every failure path
-// resolves to the deterministic keyword match below, so a casting outage
-// degrades to the old keyword behaviour instead of blocking a shoot.
+// Same order as phrases.ts / inspiration.ts: BRAIN_MODEL first,
+// VISION_FALLBACK_MODEL second (lib/openai-brain.ts). The call NEVER throws —
+// every failure path resolves to the deterministic keyword match below, so a
+// casting outage degrades to the old keyword behaviour instead of blocking a shoot.
 //
 // JEV IN FRONT (David 2026-09-23). The keyword list below guesses, and the
 // vision call guesses in prose. Jev (services/jev.ts) reads the listing's
@@ -65,6 +64,7 @@ import {
   type GarmentAudience,
   type GarmentId,
 } from '../../shared/catalog-capability.js'
+import { BRAIN_MODEL, VISION_FALLBACK_MODEL, brainSettings } from '../../lib/openai-brain.js'
 import { listShotSubjects, type ShotSubject } from '../etsy-model-shots.js'
 import { askJev, readChoice, type JevChoiceQuestion, type JevResult } from '../jev.js'
 
@@ -123,25 +123,8 @@ export interface CastingDecision {
 // anything in that chain loads without a key set, which is a silly way for a
 // route (or a unit test) to die. No key simply means no vision pass, and
 // castForDesign falls through to the keyword match.
-const openrouterClient = (): OpenAI | null =>
-  process.env.OPENROUTER_API_KEY
-    ? new OpenAI({
-        apiKey: process.env.OPENROUTER_API_KEY,
-        baseURL: 'https://openrouter.ai/api/v1',
-        defaultHeaders: {
-          'HTTP-Referer': 'https://imaginethisprinted.com',
-          'X-Title': 'Imagine Studio - Step Flow Casting',
-        },
-      })
-    : null
-
 const openaiClient = (): OpenAI | null =>
   process.env.OPENAI_API_KEY ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY }) : null
-
-const OPENROUTER_VISION_MODEL = 'google/gemini-2.5-flash'
-const OPENAI_VISION_MODEL = process.env.OPENAI_VISION_MODEL || 'gpt-5.6-terra'
-/** gpt-5.x/o-series reject a non-default temperature and legacy max_tokens — same guard as brief.ts/inspiration.ts. */
-const isReasoningModel = (m: string) => /^(o[1-9]|gpt-5)/.test(m)
 
 // ---------------------------------------------------------------------------
 // Deterministic keyword match — the fallback, and the tie-breaker the model's
@@ -423,7 +406,7 @@ async function callVisionModel(
 ): Promise<any> {
   const completion = await client.chat.completions.create({
     model,
-    ...(isReasoningModel(model) ? { max_completion_tokens: 500 } : { max_tokens: 500, temperature: 0.4 }),
+    ...brainSettings(model, { maxTokens: 500, temperature: 0.4 }),
     messages: [
       { role: 'system', content: systemPrompt(subjects, bands, garmentLabel) },
       {
@@ -446,23 +429,17 @@ async function requestCastFromModel(
   bands: GarmentAudience[],
   garmentLabel: string
 ): Promise<any> {
-  const viaOpenRouter = openrouterClient()
-  if (viaOpenRouter) {
+  const client = openaiClient()
+  if (!client) return null
+  for (const model of [BRAIN_MODEL, VISION_FALLBACK_MODEL]) {
     try {
-      const parsed = await callVisionModel(viaOpenRouter, OPENROUTER_VISION_MODEL, imageUrl, context, subjects, bands, garmentLabel)
+      const parsed = await callVisionModel(client, model, imageUrl, context, subjects, bands, garmentLabel)
       if (parsed) return parsed
     } catch (err: any) {
-      console.warn('[step-flow/casting] OpenRouter vision call failed, falling back to OpenAI:', err?.message || err)
+      console.warn(`[step-flow/casting] vision call failed on ${model}:`, err?.message || err)
     }
   }
-  const viaOpenAI = openaiClient()
-  if (!viaOpenAI) return null
-  try {
-    return await callVisionModel(viaOpenAI, OPENAI_VISION_MODEL, imageUrl, context, subjects, bands, garmentLabel)
-  } catch (err: any) {
-    console.warn('[step-flow/casting] OpenAI vision call failed:', err?.message || err)
-    return null
-  }
+  return null
 }
 
 // ---------------------------------------------------------------------------

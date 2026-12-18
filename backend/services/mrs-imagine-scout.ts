@@ -35,6 +35,7 @@
 
 import OpenAI from 'openai'
 import { supabase } from '../lib/supabase.js'
+import { BRAIN_MODEL, brainSettings } from '../lib/openai-brain.js'
 import { runCopyrightGate } from './etsy-copyright-gate.js'
 import {
   searchActiveListings,
@@ -364,28 +365,13 @@ export function coercePicks(parsed: any, proven: ProvenListing[], count = PICK_C
 
 // --- The writing brain (names the themes; never touches the evidence) --------
 
-const USE_OPENROUTER = !!process.env.OPENROUTER_API_KEY
-const MODEL = USE_OPENROUTER ? 'google/gemini-2.5-flash' : process.env.OPENAI_TEXT_MODEL || 'gpt-5.4-nano'
-const isReasoningModel = /^(o[1-9]|gpt-5)/.test(MODEL)
-
 // Lazy, for the reason services/mrs-imagine.ts documents: `new OpenAI()` with
 // no key throws at construction, which would break importing this module (and
 // its pure exports) in any environment without one — a bare test run included.
 let _brain: OpenAI | null = null
 function brain(): OpenAI {
   if (_brain) return _brain
-  _brain = new OpenAI(
-    USE_OPENROUTER
-      ? {
-          apiKey: process.env.OPENROUTER_API_KEY,
-          baseURL: 'https://openrouter.ai/api/v1',
-          defaultHeaders: {
-            'HTTP-Referer': 'https://imaginethisprinted.com',
-            'X-Title': 'Mrs. Imagine - Scout',
-          },
-        }
-      : { apiKey: process.env.OPENAI_API_KEY }
-  )
+  _brain = new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
   return _brain
 }
 
@@ -552,12 +538,12 @@ export async function runScout(onProgress?: ScoutProgressFn): Promise<ScoutResul
   let picks: ScoutPick[] = []
   try {
     const completion = await brain().chat.completions.create({
-      model: MODEL,
+      model: BRAIN_MODEL,
       messages: [
         { role: 'system', content: SYSTEM_PROMPT },
         { role: 'user', content: buildUserContent(shortlist.slice(0, 25)) },
       ],
-      ...(isReasoningModel ? { max_completion_tokens: 1600 } : { temperature: 0.8, max_tokens: 1600 }),
+      ...brainSettings(BRAIN_MODEL, { maxTokens: 1600, temperature: 0.8 }),
     })
     picks = coercePicks(parseJsonLoose(completion.choices[0]?.message?.content), shortlist.slice(0, 25))
   } catch (e: any) {

@@ -25,6 +25,7 @@ import { FORWARD_LINK_TTL_MINUTES, storePrivateFile, withAttachmentLinks } from 
 import { listSuppressions, recordSuppression } from '../services/email-suppression.js';
 import { sortByReplyUrgency, triageEmails, wantsSummary, type EmailTriage } from '../lib/jev-triage.js';
 import { decideInboundFiling, bodyForTriage, type InboundFiling } from '../lib/inbound-spam.js';
+import { BRAIN_MODEL, brainSettings } from '../lib/openai-brain.js';
 
 const router = Router();
 
@@ -586,9 +587,8 @@ router.post('/send', requireAuth, async (req: Request, res: Response) => {
 
 // ---------------------------------------------------------------------------
 // Mr. Imagine email assistant (summarize / catch-up / draft replies)
-// Gemini 2.5 Flash via OpenRouter — chosen over DeepSeek for latency,
-// existing integration (OPENROUTER_API_KEY already provisioned), 1M-token
-// context for long threads, and US-hosted processing of employee email.
+// BRAIN_MODEL direct at OpenAI (lib/openai-brain.ts): 1M-token context for long
+// threads, and US-hosted processing of employee email.
 // ---------------------------------------------------------------------------
 
 const assistantRateLimit = new Map<string, { count: number; resetAt: number }>();
@@ -719,8 +719,8 @@ router.post('/assistant', requireAuth, async (req: Request, res: Response) => {
       res.status(429).json({ error: 'Mr. Imagine needs a breather — try again in a minute.' });
       return;
     }
-    if (!process.env.OPENROUTER_API_KEY) {
-      res.status(503).json({ error: 'Assistant is not configured (missing OPENROUTER_API_KEY)' });
+    if (!process.env.OPENAI_API_KEY) {
+      res.status(503).json({ error: 'Assistant is not configured (missing OPENAI_API_KEY)' });
       return;
     }
 
@@ -790,15 +790,11 @@ router.post('/assistant', requireAuth, async (req: Request, res: Response) => {
     }
 
     const { default: OpenAI } = await import('openai');
-    const openrouter = new OpenAI({
-      apiKey: process.env.OPENROUTER_API_KEY,
-      baseURL: 'https://openrouter.ai/api/v1',
-    });
+    const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 
-    const completion = await openrouter.chat.completions.create({
-      model: 'google/gemini-2.5-flash',
-      temperature: 0.6,
-      max_tokens: 700,
+    const completion = await openai.chat.completions.create({
+      model: BRAIN_MODEL,
+      ...brainSettings(BRAIN_MODEL, { maxTokens: 700, temperature: 0.6 }),
       messages: [
         { role: 'system', content: MR_IMAGINE_SYSTEM_PROMPT },
         // The email context is established once as the first user turn so the
@@ -857,7 +853,7 @@ router.get('/featured-products', requireAuth, async (req: Request, res: Response
 // Mr. Imagine compose assistant — writes / polishes a high-end HTML email.
 // POST /api/email/compose-assist { mailbox_id, instruction, draft?, recipient?,
 //   tone?, products?: [{name, price, url, image}] } -> { subject, html }
-// Gemini 2.5 Flash via OpenRouter. Returns an on-brand HTML content fragment
+// Same model as the assistant above. Returns an on-brand HTML content fragment
 // (no signature — that's appended at send time).
 // ---------------------------------------------------------------------------
 
@@ -894,8 +890,8 @@ router.post('/compose-assist', requireAuth, async (req: Request, res: Response) 
       res.status(429).json({ error: 'Mr. Imagine needs a breather — try again in a minute.' });
       return;
     }
-    if (!process.env.OPENROUTER_API_KEY) {
-      res.status(503).json({ error: 'Compose assist is not configured (missing OPENROUTER_API_KEY)' });
+    if (!process.env.OPENAI_API_KEY) {
+      res.status(503).json({ error: 'Compose assist is not configured (missing OPENAI_API_KEY)' });
       return;
     }
 
@@ -922,15 +918,11 @@ router.post('/compose-assist', requireAuth, async (req: Request, res: Response) 
     ].filter(Boolean);
 
     const { default: OpenAI } = await import('openai');
-    const openrouter = new OpenAI({
-      apiKey: process.env.OPENROUTER_API_KEY,
-      baseURL: 'https://openrouter.ai/api/v1',
-    });
+    const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 
-    const completion = await openrouter.chat.completions.create({
-      model: 'google/gemini-2.5-flash',
-      temperature: 0.7,
-      max_tokens: 2000,
+    const completion = await openai.chat.completions.create({
+      model: BRAIN_MODEL,
+      ...brainSettings(BRAIN_MODEL, { maxTokens: 2000, temperature: 0.7 }),
       messages: [
         { role: 'system', content: COMPOSE_SYSTEM_PROMPT },
         { role: 'user', content: userParts.join('\n\n') },

@@ -45,6 +45,33 @@ Decisions:
   30 of 30 health checks 200 during the deploy. Live as three throwaway people: 500/500/500 before, not_applied / pending /
   approved after; page walked at 390 and 1400. The page change is NOT live until main ships. Full suite 278 files / 3839 pass.
 
+## Current request (2026-12-18) — OUTAGE: the store chat answers again, and nothing calls a shut-down model (task bb494625, rico-fernandez)
+
+Every message to the store chat came back as an error: google/gemini-2.5-flash has no provider left on OpenRouter. The
+same two dead models (flash and pro) sat behind 14 more lanes.
+
+Decisions:
+- One model, named in one place: gpt-6-luna at OpenAI direct (`backend/lib/openai-brain.ts`). It reads pictures and calls
+  tools. It refuses tools and temperature unless thinking is off, so every chat call goes through brainSettings().
+- Picture lanes try gpt-5.6-terra second. The flash-or-pro routing is gone: the same model does words and pictures.
+- The trend scout now uses OpenAI's own web search (about a cent a search) in place of OpenRouter's ":online".
+- Chat tools: the availability check is folded into request_live_chat. With two tools the new model checked, said
+  "I'll connect you" and never did. A guest's report waits for an email, or it was filed twice and one had no reply address.
+- OPENROUTER_API_KEY stays on Fly: Jev and the design assistant (gemini-2.5-flash-lite, still served) use it.
+
+### File shortlist (approved scope — 2026-12-18 store chat outage)
+- `backend/lib/openai-brain.ts` + test (new), `backend/routes/ai/chat.test.ts` (new), `backend/lib/chat-model-routing.*` (removed)
+- `backend/routes/ai/{chat,mr-imagine-chat}.ts`, `backend/routes/email.ts`, `backend/routes/admin/trend-scout.ts`
+- `backend/services/{ai-product,etsy-seo-composer,etsy-copy-repair,imagine-brain,mrs-imagine,mrs-imagine-scout}.ts`
+- `backend/services/step-flow/{brief,phrases,inspiration,casting}.ts` + casting.test.ts, `image-flow/prompt-enhancer.ts` (comment)
+- `backend/.env.example`, `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-18 (rico-fernandez): live chat proven dead (HTTP 500 + the Fly log line). Built on 3c0ef384 (SHIP 2063cd44), which
+  had already fixed the picture rewriter. Real model through the real code: 21 of 21 store chat calls and all 19 other
+  lanes answered, pictures included. Chat window walked in a browser. Full suite 281 files / 3855 pass, five fixes broken
+  on purpose and all five caught. NOT live: needs main + the Fly API and worker.
+
 ## Current request (2026-12-18) — standard pictures get a real rewritten prompt, and no retired engine (task 716772c6, sal-moretti)
 
 The rewriter called google/gemini-2.5-pro on OpenRouter, which nobody serves any more. The engine pick still offered

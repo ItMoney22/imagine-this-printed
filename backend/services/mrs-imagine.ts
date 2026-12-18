@@ -32,6 +32,7 @@
 import sharp from 'sharp'
 import OpenAI from 'openai'
 import { supabase } from '../lib/supabase.js'
+import { BRAIN_MODEL, brainSettings } from '../lib/openai-brain.js'
 import { runOpenAIImage } from './image-flow/providers/openai-image.js'
 import { submitForQa, checkGate } from './design-qa-gate.js'
 import { composeEtsyPack } from './etsy-seo-composer.js'
@@ -54,15 +55,8 @@ import {
 // local polo-inclusive lists this file used to carry.
 import { GARMENTS, GARMENT_IDS, getGarment, type GarmentId } from '../shared/catalog-capability.js'
 
-// Writing brain rides OpenRouter when available (David 2026-08-20 cost pass:
-// OpenAI is for the design ART; briefs and copy are text jobs Gemini Flash
-// does for ~nothing, on a SEPARATE wallet — the first live batch saw OpenAI
-// credits hit zero mid-run, which killed research and copy along with
-// generation). MRS_IMAGINE_BRAIN_MODEL overrides on either client; use an
-// OpenRouter slug when OPENROUTER_API_KEY is set.
-const USE_OPENROUTER = !!process.env.OPENROUTER_API_KEY
 // Lazy singleton, not a module-scope `new OpenAI(...)`: the SDK throws
-// synchronously at construction when neither key is set ("Missing
+// synchronously at construction when no key is set ("Missing
 // credentials"), which would crash this module on *import* alone in any
 // environment without those env vars (a bare test run included) — the same
 // bug the mockup-qa.ts / etsy-model-shots.ts clients avoid by guarding their
@@ -71,23 +65,13 @@ const USE_OPENROUTER = !!process.env.OPENROUTER_API_KEY
 let _brain: OpenAI | null = null
 function getBrain(): OpenAI {
   if (_brain) return _brain
-  _brain = new OpenAI(
-    USE_OPENROUTER
-      ? {
-          apiKey: process.env.OPENROUTER_API_KEY,
-          baseURL: 'https://openrouter.ai/api/v1',
-          defaultHeaders: { 'HTTP-Referer': 'https://imaginethisprinted.com', 'X-Title': 'Mrs. Imagine' },
-        }
-      : { apiKey: process.env.OPENAI_API_KEY }
-  )
+  _brain = new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
   return _brain
 }
 
-const BRAIN_MODEL =
-  process.env.MRS_IMAGINE_BRAIN_MODEL ||
-  (USE_OPENROUTER ? 'google/gemini-2.5-flash' : process.env.OPENAI_VISION_MODEL || 'gpt-5.6-terra')
+const MRS_IMAGINE_MODEL = process.env.MRS_IMAGINE_BRAIN_MODEL || BRAIN_MODEL
 
-/** Gemini via OpenRouter sometimes fences JSON despite response_format. */
+/** A model can fence JSON despite response_format. */
 function parseJsonLoose(s: string | null | undefined): any {
   const t = (s ?? '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```\s*$/, '')
   return JSON.parse(t || '{}')
@@ -183,7 +167,8 @@ export async function writeBriefs(
   counts: { garments: number; metal: number }
 ): Promise<DesignBrief[]> {
   const res = await getBrain().chat.completions.create({
-    model: BRAIN_MODEL,
+    model: MRS_IMAGINE_MODEL,
+    ...brainSettings(MRS_IMAGINE_MODEL),
     messages: [
       {
         role: 'system',
@@ -275,7 +260,8 @@ const GARMENT_NOUN: Record<GarmentType, string> = Object.fromEntries(
 async function writeCopy(brief: DesignBrief): Promise<{ title: string; description: string; tags: string[] }> {
   const productNoun = brief.kind === 'metal' ? 'metal wall-art print' : GARMENT_NOUN[brief.garment ?? 'tshirt']
   const res = await getBrain().chat.completions.create({
-    model: BRAIN_MODEL,
+    model: MRS_IMAGINE_MODEL,
+    ...brainSettings(MRS_IMAGINE_MODEL),
     messages: [
       {
         role: 'system',

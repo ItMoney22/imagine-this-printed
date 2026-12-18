@@ -51,8 +51,8 @@ beforeEach(() => {
   jevFetch.mockReset()
   jevFetch.mockRejectedValue(new Error('offline'))
   delete process.env.STEP_FLOW_CASTING_JEV
-  process.env.OPENROUTER_API_KEY = 'test-key'
-  delete process.env.OPENAI_API_KEY
+  process.env.OPENROUTER_API_KEY = 'test-key' // Jev
+  process.env.OPENAI_API_KEY = 'test-key' // the vision pass
 })
 
 afterEach(() => {
