@@ -49,6 +49,7 @@ import { canActivate, requiredShortEdgePx } from '../../services/design-library-
 import { ensurePrintResolution, measureArtwork, upscaleArtwork } from '../../services/step-flow/print-resolution.js'
 import { stepFlowStage, STAGE_LABELS } from '../../services/step-flow/progress.js'
 import {
+  askedShotKeys,
   queueStepShots,
   redoShot,
   addModelShot,
@@ -1495,11 +1496,7 @@ router.post('/:id/step/sizes', requireAuth, requireStudioAccess, async (req: Req
 router.post('/:id/step/shots', requireAuth, requireStudioAccess, rateLimitAI(10), async (req: Request, res: Response): Promise<any> => {
   try {
     const { id } = req.params
-    const { keys } = req.body || {}
-    const requestedKeys = Array.isArray(keys)
-      ? (keys.filter((k: unknown): k is string => typeof k === 'string') as ShotKey[])
-      : undefined
-    const result = await queueStepShots(id, actorId(req), requestedKeys)
+    const result = await queueStepShots(id, actorId(req), askedShotKeys(req.body), (req as any).meteredShots)
     res.json(result)
   } catch (err: any) {
     if (err instanceof StepFlowValidationError) return res.status(400).json({ error: err.message })
@@ -1522,7 +1519,7 @@ router.post('/:id/step/shots/:key/redo', requireAuth, requireStudioAccess, rateL
     if (req.body?.engine !== undefined && !engine) {
       return res.status(400).json({ error: `Unknown engine "${String(req.body.engine)}"` })
     }
-    const result = await redoShot(id, actorId(req), key as ShotKey, subjectId, engine)
+    const result = await redoShot(id, actorId(req), key as ShotKey, subjectId, engine, (req as any).itcStamp)
     res.json(result)
   } catch (err: any) {
     if (err instanceof StepFlowValidationError) return res.status(400).json({ error: err.message })
@@ -1538,7 +1535,7 @@ router.post('/:id/step/shots/model', requireAuth, requireStudioAccess, rateLimit
   try {
     const { id } = req.params
     const subjectId = typeof req.body?.subjectId === 'string' && req.body.subjectId.trim() ? req.body.subjectId.trim() : undefined
-    const result = await addModelShot(id, actorId(req), subjectId)
+    const result = await addModelShot(id, actorId(req), subjectId, (req as any).itcStamp)
     res.json(result)
   } catch (err: any) {
     if (err instanceof StepFlowValidationError) return res.status(400).json({ error: err.message })

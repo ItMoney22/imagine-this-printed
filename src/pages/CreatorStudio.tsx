@@ -33,7 +33,9 @@ interface StudioPricing {
 }
 
 export default function CreatorStudio() {
-  const { user } = useAuth()
+  const { user, refreshProfile } = useAuth()
+  // The id, not the object: reading the balance again hands back a new user.
+  const userId = user?.id
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const [creatorChecked, setCreatorChecked] = useState(false)
@@ -45,7 +47,7 @@ export default function CreatorStudio() {
   // rather than an error. Same check the voice lane makes.
   useEffect(() => {
     let cancelled = false
-    if (!user) return
+    if (!userId) return
     apiFetch('/api/creators/me')
       .then((me: any) => {
         if (cancelled) return
@@ -58,7 +60,16 @@ export default function CreatorStudio() {
     return () => {
       cancelled = true
     }
-  }, [user, navigate])
+  }, [userId, navigate])
+
+  // The balance is read again whenever the build spends ITC or gets some back, here and in the side menu.
+  const [itcMovedCount, setItcMovedCount] = useState(0)
+  const onItcMoved = useCallback(() => {
+    setItcMovedCount((n) => n + 1)
+    refreshProfile().catch(() => {
+      /* the menu keeps its last number */
+    })
+  }, [refreshProfile])
 
   // What the flow charges, shown up front — "not enough ITC" should never be
   // a surprise three steps in.
@@ -76,7 +87,7 @@ export default function CreatorStudio() {
     return () => {
       cancelled = true
     }
-  }, [creatorChecked, productId])
+  }, [creatorChecked, productId, itcMovedCount])
 
   const openBuild = useCallback(
     (id: string) => {
@@ -136,7 +147,7 @@ export default function CreatorStudio() {
           {/* Mid-build the strip is just noise above the step you're on. */}
           {!productId && <ResumeBuilds onResume={openBuild} />}
 
-          <StepFlowBuilder productId={productId} lane={customerLane} />
+          <StepFlowBuilder productId={productId} lane={customerLane} onItcMoved={onItcMoved} />
         </div>
       </div>
     </StudioLaneProvider>

@@ -294,6 +294,24 @@ async function mergeStepFlow(
   return next
 }
 
+/**
+ * Record that the customer paid for this build's photo set. It lives beside step_flow in the same
+ * column, so it goes through the same lock: written from a snapshot taken before the shots were
+ * queued, it put the empty shots back over them, and the page queued the whole set again.
+ */
+export async function recordShotsCharge(productId: string, chargeId: string | null): Promise<void> {
+  await withStepFlowLock(productId, async () => {
+    const { metadata } = await loadProductRow(productId)
+    const studio_billing = {
+      ...(metadata?.studio_billing || {}),
+      shots: new Date().toISOString(),
+      ...(chargeId ? { shots_charge_id: chargeId } : {}),
+    }
+    const { error } = await supabase.from('products').update({ metadata: { ...(metadata || {}), studio_billing } }).eq('id', productId)
+    if (error) throw new Error(error.message)
+  })
+}
+
 /** The default shot set for a garment/colors pick: one full set on the primary color + one product render per extra. */
 export function defaultShotKeys(
   colors: { primary: ColorId; extras: ColorId[] },
@@ -447,6 +465,10 @@ async function withMockupRenderSlot<T>(productId: string, fn: () => Promise<T>):
 // Per-key job builders
 // ---------------------------------------------------------------------------
 
+/** Goes on a job the customer paid for, so its ITC can come back: chargeStamp in
+ *  services/itc-charge-refund.ts. Empty on the admin lane, which pays nothing. */
+type ChargeStamp = Record<string, string | number>
+
 async function queueMockupJob(
   product: ProductRow,
   garment: GarmentId,
@@ -457,7 +479,8 @@ async function queueMockupJob(
    *  why a card could read flux-2-pro with no explanation; when the admin
    *  presses "Retry with Flare" they are asking for that specific engine, so
    *  not getting it has to be an answer, not a shrug. */
-  engine?: ForcedShotEngine
+  engine?: ForcedShotEngine,
+  stamp: ChargeStamp = {}
 ): Promise<{ jobId: string; status: ShotState['status'] }> {
   const meta = product.metadata || {}
   const printPlacement = meta.print_placement || 'front-center'
@@ -528,6 +551,7 @@ async function queueMockupJob(
         stepKey: key,
         ...(engine ? { engine } : {}),
         nonce: randomNonce(),
+        ...stamp,
       },
     })
     .select()
@@ -570,7 +594,11 @@ async function queueMockupJob(
  * category error, not a defect (see that module's own comment on the exact
  * false-failure this was already fixed for at the listing-QA layer).
  */
-async function queueMetalSceneJob(product: ProductRow, key: ShotKey): Promise<{ jobId: string; status: ShotState['status'] }> {
+async function queueMetalSceneJob(
+  product: ProductRow,
+  key: ShotKey,
+  stamp: ChargeStamp = {}
+): Promise<{ jobId: string; status: ShotState['status'] }> {
   const sizeKey = key.slice('scene:'.length) as MetalArtSizeKey
   const template: 'metal_shelf' | 'metal_wall' = sizeKey === '8x10' ? 'metal_wall' : 'metal_shelf'
   const mockupRole = `mockup_metal_${sizeKey}`
@@ -589,6 +617,7 @@ async function queueMetalSceneJob(product: ProductRow, key: ShotKey): Promise<{ 
         printPlacement: 'not-applicable',
         stepKey: key,
         nonce: randomNonce(),
+        ...stamp,
       },
     })
     .select()
@@ -811,7 +840,8 @@ async function queueModelShot(
   /** The admin's explicit model pick (David 2026-09-08) — validated against
    *  this garment's castable subjects BEFORE any job is created, so a bad id
    *  fails fast as a 400 instead of burning a paid render first. */
-  subjectOverride?: string
+  subjectOverride?: string,
+  stamp: ChargeStamp = {}
 ): Promise<{ jobId: string; status: ShotState['status'] }> {
   if (subjectOverride && !manualCast(subjectOverride, garment)) {
     throw new StepFlowValidationError(`"${subjectOverride}" isn't a castable model for this garment`)
@@ -823,7 +853,7 @@ async function queueModelShot(
       product_id: product.id,
       type: 'step_flow_model_shot', // bookkeeping only — pre-claimed as 'running' so the worker never touches it
       status: 'running',
-      input: { stepKey: key, shirtColor: primaryColor, garment, nonce },
+      input: { stepKey: key, shirtColor: primaryColor, garment, nonce, ...stamp },
     })
     .select()
     .single()
@@ -950,7 +980,8 @@ async function buildShotJob(
   /** The admin's explicit model pick — only meaningful for `key === 'model'`. */
   subjectOverride?: string,
   /** The admin's explicit engine pick — only meaningful for a garment mockup. */
-  engine?: ForcedShotEngine
+  engine?: ForcedShotEngine,
+  stamp?: ChargeStamp
 ): Promise<{ jobId: string | null; status: ShotState['status'] }> {
   if (isMetalStepFlow(stepFlow)) {
     const sizes = stepFlow.sizes || []
@@ -969,7 +1000,7 @@ async function buildShotJob(
     }
 
     if (key.startsWith('scene:')) {
-      return queueMetalSceneJob(product, key)
+      return queueMetalSceneJob(product, key, stamp)
     }
 
     throw new StepFlowValidationError(`Unknown shot key "${key}" for a metal product`)
@@ -987,7 +1018,7 @@ async function buildShotJob(
     // shootOneModelShot REPLACES it in metadata.etsy_shots.images instead of
     // appending another take for the Etsy uploader to potentially pick up.
     const previousUrl = mode === 'redo' ? stepFlow.shots[key]?.url : undefined
-    return queueModelShot(product, key, garment, colors.primary, userId, previousUrl, subjectOverride)
+    return queueModelShot(product, key, garment, colors.primary, userId, previousUrl, subjectOverride, stamp)
   }
 
   if (key === 'details') {
@@ -1000,19 +1031,20 @@ async function buildShotJob(
     return { jobId: null, status: patch.status as ShotState['status'] }
   }
 
-  return queueMockupJob(product, garment, colors, key, engine)
+  return queueMockupJob(product, garment, colors, key, engine, stamp)
 }
 
 // ---------------------------------------------------------------------------
 // Public API — router calls these directly
 // ---------------------------------------------------------------------------
 
-export async function queueStepShots(
-  productId: string,
-  userId: string,
-  requestedKeys?: ShotKey[]
-): Promise<{ jobs: { key: ShotKey; jobId: string | null }[] }> {
-  const product = await loadProductRow(productId)
+/** The `keys` of a /shots request body, when it names any. */
+export function askedShotKeys(body: any): ShotKey[] | undefined {
+  return Array.isArray(body?.keys) ? body.keys.filter((k: unknown) => typeof k === 'string') : undefined
+}
+
+/** The shots a /shots call starts. Throws what the customer has to fix first. */
+export function planStepShots(product: ProductRow, requestedKeys?: ShotKey[]): ShotKey[] {
   const stepFlow = getStepFlow(product)
 
   let allKeys: ShotKey[]
@@ -1047,20 +1079,41 @@ export async function queueStepShots(
     })
   }
 
-  if (targetKeys.length === 0) {
-    // Nothing NEW to queue isn't an error when everything's already in
-    // flight or finished — only an explicit (and invalid) keys[] request
-    // should surface as a validation error.
-    if (!explicit) return { jobs: [] }
+  // Nothing NEW to queue isn't an error when everything's already in
+  // flight or finished — only an explicit (and invalid) keys[] request
+  // should surface as a validation error.
+  if (targetKeys.length === 0 && explicit) {
     throw new StepFlowValidationError('No valid shot keys for the approved garment/colors')
   }
+  return targetKeys
+}
+
+/** What the customer lane's meter settled before the step ran (routes/studio-flow.ts). */
+export interface MeteredShots {
+  /** Start exactly these. Planning again could pick up a shot that failed since, uncharged. */
+  keys: ShotKey[]
+  /** The ones this request's charge pays for. The rest are already covered. */
+  paidKeys: ShotKey[]
+  stamp: ChargeStamp
+}
+
+export async function queueStepShots(
+  productId: string,
+  userId: string,
+  requestedKeys?: ShotKey[],
+  metered?: MeteredShots
+): Promise<{ jobs: { key: ShotKey; jobId: string | null }[] }> {
+  const product = await loadProductRow(productId)
+  const stepFlow = getStepFlow(product)
+  const targetKeys = metered ? metered.keys : planStepShots(product, requestedKeys)
 
   const results: { key: ShotKey; jobId: string | null }[] = []
   for (const key of targetKeys) {
     // Each builder persists its OWN key's state internally (see
     // patchShotState's comment) — no accumulate-then-save-once here, which
     // would risk clobbering the model shot's completion if it lands first.
-    const { jobId } = await buildShotJob(product, stepFlow, key, userId, 'queue')
+    const stamp = metered?.paidKeys.includes(key) ? metered.stamp : undefined
+    const { jobId } = await buildShotJob(product, stepFlow, key, userId, 'queue', undefined, undefined, stamp)
     results.push({ key, jobId })
   }
 
@@ -1081,7 +1134,8 @@ export async function redoShot(
    *  full-bleed metal panel. Asking for it elsewhere is refused rather than
    *  silently ignored — a button that looks like it worked and did nothing is
    *  the same lie as a mislabelled card. */
-  engine?: ForcedShotEngine
+  engine?: ForcedShotEngine,
+  stamp?: ChargeStamp
 ): Promise<{ job: { id: string | null; key: ShotKey; status: ShotState['status'] } }> {
   const product = await loadProductRow(productId)
   const stepFlow = getStepFlow(product)
@@ -1121,7 +1175,7 @@ export async function redoShot(
   // patchShotState merges onto the existing state, so assetId/url survive
   // for product/hanger/color/model keys; details replaces immediately since
   // its render is synchronous.
-  const { jobId, status } = await buildShotJob(product, stepFlow, key, userId, 'redo', subjectOverride, engine)
+  const { jobId, status } = await buildShotJob(product, stepFlow, key, userId, 'redo', subjectOverride, engine, stamp)
   return { job: { id: jobId, key, status } }
 }
 
@@ -1159,7 +1213,8 @@ export function modelShotKeys(stepFlow: StepFlowMeta): ShotKey[] {
 export async function addModelShot(
   productId: string,
   userId: string,
-  subjectId?: string
+  subjectId?: string,
+  stamp?: ChargeStamp
 ): Promise<{ job: { id: string | null; key: ShotKey; status: ShotState['status'] } }> {
   const product = await loadProductRow(productId)
   const stepFlow = getStepFlow(product)
@@ -1182,7 +1237,7 @@ export async function addModelShot(
   }
   const key = `model:${slot}` as ShotKey
 
-  const { jobId, status } = await queueModelShot(product, key, garment, colors.primary, userId, undefined, subjectId)
+  const { jobId, status } = await queueModelShot(product, key, garment, colors.primary, userId, undefined, subjectId, stamp)
   return { job: { id: jobId, key, status } }
 }
 

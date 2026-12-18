@@ -346,9 +346,37 @@ const FLOW_JOB_TYPES = new Set([
   'step_flow_model_shot',
 ])
 
-/** True while any job or shot is still in flight — the poll loop's condition. */
+/**
+ * Where the ITC for a failed picture is: 'coming' until the server has settled
+ * the charge, then 'back'. Null when none was taken for it (the admin lane), or
+ * when the server could not tell. A refund waits for every picture the same
+ * charge paid for, so a failed card can read 'coming' while the rest render.
+ */
+export function failedPictureRefund(job: StepFlowJob | undefined): 'coming' | 'back' | null {
+  if (job?.status !== 'failed' || !job.input?.itc_charge_id) return null
+  const outcome = job.input.itc_charge_settled?.outcome
+  if (!outcome) return 'coming'
+  return outcome === 'refunded' || outcome === 'already_refunded' ? 'back' : null
+}
+
+/** Changes whenever this build spends ITC or gets some back. */
+export function itcMoves(jobs: StepFlowJob[]): string {
+  return jobs
+    .filter((j) => j.input?.itc_charge_id)
+    .map((j) => `${j.id}${j.input?.itc_charge_settled ? ':settled' : ''}`)
+    .sort()
+    .join()
+}
+
+/** A refund lands within seconds. Past this the page stops asking, so one that
+ *  cannot land does not keep it polling for as long as the tab is open. */
+const REFUND_WAIT_MS = 10 * 60 * 1000
+
+/** True while any job or shot is still in flight, or a failed one's ITC is on
+ *  its way back — the poll loop's condition. */
 export function hasNonTerminalWork(state: Pick<StepFlowState, 'stepFlow' | 'assets' | 'jobs'>): boolean {
   if (state.jobs.some((j) => FLOW_JOB_TYPES.has(j.type) && (j.status === 'queued' || j.status === 'running'))) return true
+  if (state.jobs.some((j) => failedPictureRefund(j) === 'coming' && Date.now() - Date.parse(j.updated_at) < REFUND_WAIT_MS)) return true
   const shots = getShots(state)
   // `details` is rendered synchronously by the server once the `product`
   // shot lands an asset (see plan "Job conventions") — it has no job row of

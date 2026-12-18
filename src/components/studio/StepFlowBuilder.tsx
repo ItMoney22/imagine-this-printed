@@ -7,6 +7,7 @@ import {
   canReachStep,
   hasNonTerminalWork,
   initialStateFor,
+  itcMoves,
   stepFlowReducer,
 } from './stepFlowReducer'
 import { adminLane, StudioLaneProvider, useStudioLane, type StudioLane } from './lane'
@@ -28,18 +29,21 @@ interface StepFlowBuilderProps {
   /** Which lane this builder runs (components/studio/lane.tsx). Defaults to
    *  the staff lane, so the admin page keeps working untouched. */
   lane?: StudioLane
+  /** Called when this build has spent ITC or been given some back, so the page
+   *  around it can show the new balance. */
+  onItcMoved?: () => void
 }
 
-const StepFlowBuilder: React.FC<StepFlowBuilderProps> = ({ productId, lane = adminLane }) => (
+const StepFlowBuilder: React.FC<StepFlowBuilderProps> = ({ productId, lane = adminLane, onItcMoved }) => (
   <StudioLaneProvider lane={lane}>
-    <StepFlowBody productId={productId} />
+    <StepFlowBody productId={productId} onItcMoved={onItcMoved} />
   </StudioLaneProvider>
 )
 
 /** Split from the exported component so every step below — and the loader
  *  itself — reads the lane through the same hook the steps use, rather than
  *  half the tree taking it as a prop and the other half from context. */
-const StepFlowBody: React.FC<{ productId?: string | null }> = ({ productId }) => {
+const StepFlowBody: React.FC<Pick<StepFlowBuilderProps, 'productId' | 'onItcMoved'>> = ({ productId, onItcMoved }) => {
   const lane = useStudioLane()
   const [state, dispatch] = useReducer(stepFlowReducer, lane.steps, initialStateFor)
   const stateRef = useRef(state)
@@ -159,6 +163,23 @@ const StepFlowBody: React.FC<{ productId?: string | null }> = ({ productId }) =>
     return () => clearInterval(interval)
   }, [state.productId, pollActive, refresh])
 
+  const moves = itcMoves(state.jobs)
+  useEffect(() => {
+    if (moves) onItcMoved?.()
+  }, [moves, onItcMoved])
+
+  // A new step is often shorter than the last one, which on a phone left the
+  // reader at the page footer, under the progress bar and any failure message.
+  // Instant, because the site's smooth scroll stops short when the step loads.
+  const topRef = useRef<HTMLDivElement>(null)
+  const shownStep = useRef(state.step)
+  useEffect(() => {
+    if (shownStep.current === state.step) return
+    shownStep.current = state.step
+    const top = topRef.current
+    if (top && top.getBoundingClientRect().top < 0) top.scrollIntoView({ block: 'start', behavior: 'instant' })
+  }, [state.step])
+
   // "after this step there should be make another button so i can keep
   // going" (David, 2026-09-09). Both lanes dead-ended on their success
   // screen: the flow was finished, but the only way to start the next one was
@@ -179,7 +200,7 @@ const StepFlowBody: React.FC<{ productId?: string | null }> = ({ productId }) =>
   const isMetal = state.productKind === 'metal'
 
   return (
-    <div className="space-y-6">
+    <div ref={topRef} className="space-y-6 scroll-mt-20">
       <HexTracker
         step={state.step}
         canReach={canReach}

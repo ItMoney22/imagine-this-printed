@@ -17,7 +17,7 @@ import {
   type StepFlowMeta,
   type StepFlowState,
 } from './stepFlowReducer'
-import { ApproveButton, BusyDot, EngineLine, InlineError, SecondaryButton, StepCard } from './shared'
+import { ApproveButton, BusyDot, EngineLine, InlineError, RefundNote, SecondaryButton, StepCard } from './shared'
 import ProgressBar from './ProgressBar'
 
 // Per-shot expected render time — used when the job hasn't reported real
@@ -577,6 +577,7 @@ const MockupStep: React.FC<MockupStepProps> = ({ state, dispatch, refresh }) => 
                       ? <p className="text-[10px] text-red-400 truncate" title={shot.error}>{shot.error}</p>
                       : <p className="text-[10px] text-red-400">This one did not finish. Press Redo to try again.</p>
                   )}
+                  {!lane.showTeamTools && <RefundNote job={job} what="it" />}
                   {shot.note && shot.status !== 'failed' && (
                     <p className="text-[10px] text-amber-400 line-clamp-2" title={shot.note}>{shot.note}</p>
                   )}
