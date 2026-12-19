@@ -354,12 +354,12 @@ const MarketingTools: React.FC = () => {
 
         {/* Tabs */}
         <div className="bg-card rounded-xl shadow-lg border border-purple-500/10 p-2 mb-6">
-          <nav className="flex space-x-2">
+          <nav className="flex space-x-2 overflow-x-auto md:overflow-visible">
             {tabs.map((tab) => (
               <button
                 key={tab.id}
                 onClick={() => setSelectedTab(tab.id as any)}
-                className={`flex items-center px-4 py-2.5 rounded-lg font-medium text-sm transition-all ${
+                className={`flex items-center px-4 py-2.5 rounded-lg font-medium text-sm transition-all whitespace-nowrap ${
                   selectedTab === tab.id
                     ? 'bg-gradient-to-r from-purple-600 to-pink-600 text-white shadow-lg shadow-purple-500/25'
                     : 'text-muted hover:text-text hover:bg-bg'

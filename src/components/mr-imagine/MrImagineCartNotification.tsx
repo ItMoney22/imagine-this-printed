@@ -57,7 +57,7 @@ export const MrImagineCartNotification: React.FC = () => {
   if (!isVisible || !lastAddedItem) return null
 
   return (
-    <div className="fixed bottom-4 right-4 z-50 animate-in slide-in-from-right-full fade-in duration-300">
+    <div className="fixed bottom-4 right-4 z-50 max-w-[calc(100vw-2rem)] animate-in slide-in-from-right-full fade-in duration-300">
       <div className="relative max-w-sm bg-gradient-to-br from-purple-900/95 via-indigo-900/95 to-purple-800/95 backdrop-blur-xl rounded-2xl shadow-2xl border border-purple-500/30 overflow-hidden">
         {/* Glow effect */}
         <div className="absolute inset-0 bg-gradient-to-r from-purple-500/10 via-pink-500/10 to-purple-500/10 animate-pulse" />
@@ -70,7 +70,7 @@ export const MrImagineCartNotification: React.FC = () => {
           <X className="w-4 h-4" />
         </button>
 
-        <div className="relative p-4 flex gap-4">
+        <div className="relative p-4 max-sm:p-3 flex gap-4 max-sm:gap-3">
           {/* Mr. Imagine Avatar */}
           <div className="flex-shrink-0">
             <MrImagineAvatar
@@ -85,7 +85,7 @@ export const MrImagineCartNotification: React.FC = () => {
           {/* Content */}
           <div className="flex-1 min-w-0">
             {/* Speech bubble */}
-            <div className="relative mb-3">
+            <div className="relative mb-3 max-sm:mr-5">
               <div className="absolute left-0 top-3 w-0 h-0 border-t-8 border-t-transparent border-r-8 border-r-white/90 border-b-8 border-b-transparent -ml-2" />
               <div className="bg-white/90 backdrop-blur-sm rounded-xl rounded-tl-none px-3 py-2 shadow-inner">
                 <p className="text-sm font-medium text-purple-900">{currentMessage}</p>
@@ -104,7 +104,7 @@ export const MrImagineCartNotification: React.FC = () => {
                 </div>
               )}
               <div className="min-w-0">
-                <p className="text-sm font-semibold text-white truncate">
+                <p className="text-sm font-semibold text-white break-words sm:truncate">
                   {lastAddedItem.product.name}
                 </p>
                 <p className="text-xs text-purple-200">
@@ -125,7 +125,7 @@ export const MrImagineCartNotification: React.FC = () => {
               <Link
                 to="/cart"
                 onClick={() => setIsVisible(false)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-green-500 to-emerald-600 hover:from-green-400 hover:to-emerald-500 text-white text-xs font-bold rounded-lg shadow-lg shadow-green-500/30 transition-all hover:scale-105"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 whitespace-nowrap bg-gradient-to-r from-green-500 to-emerald-600 hover:from-green-400 hover:to-emerald-500 text-white text-xs font-bold rounded-lg shadow-lg shadow-green-500/30 transition-all hover:scale-105"
               >
                 View Cart
                 <ArrowRight className="w-3 h-3" />

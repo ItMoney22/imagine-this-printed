@@ -4,6 +4,7 @@ import { useAuth } from '../context/SupabaseAuthContext'
 import { useToast } from '../hooks/useToast'
 import { apiFetch } from '../lib/api'
 import { wasEverPaid as paymentEverLanded } from '../lib/order-payment-truth'
+import { readOrderAddress } from '../lib/order-address'
 import LiveTrackingPanel from '../components/orders/LiveTrackingPanel'
 import AdminStandOrders, { type StandOrderSummary } from '../components/qr-stand/AdminStandOrders'
 import { QR_STAND } from '../../backend/shared/qr-stand'
@@ -23,6 +24,7 @@ interface DBOrder {
   total: number
   status: string
   payment_status: string
+  payment_method?: string | null
   fulfillment_status: string
   shipping_address: any
   tracking_number: string | null
@@ -139,6 +141,35 @@ interface ShippingChoice {
   pickup_appointment?: { date?: string | null; time?: string | null; notes?: string | null } | null
 }
 
+/** The coin checkout saves these as the browser sent them, so anything but text is dropped, not rendered. */
+const plainText = (value: unknown) => (typeof value === 'string' && value.trim()) || null
+
+/**
+ * The choice on an order, or null when none was recorded. An order paid in full with coins
+ * (backend/routes/wallet.ts) has the same answer under other names: metadata.shipping_type,
+ * shipping_method and pickup_appointment, with the cost in shipping_amount.
+ */
+const readShippingChoice = (order: DBOrder): ShippingChoice | null => {
+  const m = order.metadata
+  if (m?.shipping) return m.shipping
+  if (order.payment_method !== 'itc_full' || !(m?.shipping_type || m?.shipping_method)) return null
+  const type = plainText(m.shipping_type)?.toLowerCase() ?? 'shipping'
+  return {
+    type,
+    method: plainText(m.shipping_method)
+      ?? (type === 'pickup' ? 'Local Pickup' : type === 'delivery' ? 'Local Delivery' : 'Standard Shipping'),
+    amount: Number(order.shipping_amount) || 0,
+    pickup_appointment: {
+      date: plainText(m.pickup_appointment?.date),
+      time: plainText(m.pickup_appointment?.time),
+      notes: plainText(m.pickup_appointment?.notes)
+    }
+  }
+}
+
+/** Sold and paid for on another site (I AM, ZenTress, Etsy), which sends no choice: these always ship. */
+const SHIPS_WITHOUT_A_CHOICE = ['vendor_prepaid', 'etsy']
+
 type AdminOrder = Order & {
   /** orders.id — `id` above is the friendly order number. */
   orderId?: string
@@ -151,6 +182,9 @@ type AdminOrder = Order & {
   printStatus?: { status?: string; railStatus?: string; printer?: string; updatedAt?: string } | null
   metadata?: any
   paymentStatus?: string
+  /** orders.payment_method: see SHIPS_WITHOUT_A_CHOICE. */
+  paymentMethod?: string | null
+  shippingAmount?: number
 }
 
 /** One download chip. Renders nothing when the file doesn't exist. */
@@ -292,6 +326,8 @@ const OrderManagement: React.FC = () => {
         total: dbOrder.total || 0,
         status: dbOrder.status as Order['status'],
         paymentStatus: dbOrder.payment_status,
+        paymentMethod: dbOrder.payment_method ?? null,
+        shippingAmount: Number(dbOrder.shipping_amount) || 0,
         createdAt: dbOrder.created_at,
         updatedAt: dbOrder.updated_at,
         trackingNumber: dbOrder.tracking_number || undefined,
@@ -299,17 +335,14 @@ const OrderManagement: React.FC = () => {
         shippingLabelUrl: dbOrder.shipping_label_url || undefined,
         shippingAddress: dbOrder.shipping_address ? {
           name: dbOrder.customer_name || (dbOrder.shipping_address.firstName + ' ' + dbOrder.shipping_address.lastName) || '',
-          address1: dbOrder.shipping_address.address || '',
-          city: dbOrder.shipping_address.city || '',
-          state: dbOrder.shipping_address.state || '',
-          zip: dbOrder.shipping_address.zipCode || '',
+          ...readOrderAddress(dbOrder.shipping_address),
           country: dbOrder.shipping_address.country || 'US',
           email: dbOrder.customer_email || dbOrder.shipping_address.email || '',
           phone: dbOrder.shipping_address.phone
         } : undefined,
         customerNotes: dbOrder.notes || '',
         internalNotes: dbOrder.internal_notes || '',
-        shippingChoice: (dbOrder.metadata?.shipping as ShippingChoice | undefined) ?? null,
+        shippingChoice: readShippingChoice(dbOrder),
         printStatus: dbOrder.metadata?.print ?? null,
         metadata: dbOrder.metadata,
         // Prefer the order_items rows; fall back to the orders.metadata.items
@@ -1123,7 +1156,7 @@ const OrderManagement: React.FC = () => {
       {showOrderModal && selectedOrder && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50">
           <div className="bg-card rounded-2xl shadow-2xl max-w-4xl w-full max-h-[90vh] overflow-y-auto border border-purple-500/10">
-            <div className="sticky top-0 bg-card border-b border-purple-500/10 px-6 py-4 flex justify-between items-center">
+            <div className="sticky top-0 z-10 bg-card border-b border-purple-500/10 px-6 py-4 flex justify-between items-center">
               <div>
                 <h3 className="text-xl font-bold text-text">Manage Order</h3>
                 <p className="text-sm text-muted">Order #{selectedOrder.id}</p>
@@ -1454,6 +1487,15 @@ const OrderManagement: React.FC = () => {
                           </p>
                         )}
                       </>
+                    ) : SHIPS_WITHOUT_A_CHOICE.includes(selectedOrder.paymentMethod || '') ? (
+                      <>
+                        <p className="text-lg font-bold text-text">Ships to the customer</p>
+                        <p className="text-sm text-muted mt-1">
+                          {Number(selectedOrder.shippingAmount) > 0
+                            ? `Customer paid $${Number(selectedOrder.shippingAmount).toFixed(2)} shipping`
+                            : 'No shipping charge'}
+                        </p>
+                      </>
                     ) : (
                       <p className="text-sm text-muted">
                         Not recorded — this order predates fulfilment-choice tracking (2026-08-07).
@@ -1590,7 +1632,8 @@ const OrderManagement: React.FC = () => {
                 </div>
               </div>
 
-              <div className="flex space-x-3">
+              {/* On a phone three buttons don't fit on one line, so Refund Order takes its own. */}
+              <div className="flex flex-wrap gap-3">
                 {user?.role === 'admin' &&
                   (selectedOrder.status as string) !== 'refunded' &&
                   selectedOrder.paymentStatus !== 'refunded' &&
@@ -1605,7 +1648,7 @@ const OrderManagement: React.FC = () => {
                       setRefundError('')
                       setShowRefundModal(true)
                     }}
-                    className="flex-1 bg-red-100 hover:bg-red-200 dark:bg-red-900/30 dark:hover:bg-red-900/50 text-red-600 dark:text-red-400 py-3 px-6 rounded-xl font-medium transition-all border border-red-200/20"
+                    className="w-full sm:w-auto sm:flex-1 bg-red-100 hover:bg-red-200 dark:bg-red-900/30 dark:hover:bg-red-900/50 text-red-600 dark:text-red-400 py-3 px-6 rounded-xl font-medium transition-all border border-red-200/20"
                   >
                     Refund Order
                   </button>
@@ -1617,13 +1660,13 @@ const OrderManagement: React.FC = () => {
                     const saved = await updateOrderNotes(selectedOrder.id, internalNotes, customerNotes)
                     if (saved) setShowOrderModal(false)
                   }}
-                  className="flex-1 bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700 text-white py-3 px-6 rounded-xl shadow-lg shadow-purple-500/25 font-medium transition-all"
+                  className="flex-1 bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700 text-white py-3 px-4 sm:px-6 rounded-xl shadow-lg shadow-purple-500/25 font-medium transition-all"
                 >
                   Save Changes
                 </button>
                 <button
                   onClick={() => setShowOrderModal(false)}
-                  className="flex-1 bg-gray-200 dark:bg-gray-700 hover:bg-gray-300 dark:hover:bg-gray-600 text-text py-3 px-6 rounded-xl font-medium transition-all"
+                  className="flex-1 bg-gray-200 dark:bg-gray-700 hover:bg-gray-300 dark:hover:bg-gray-600 text-text py-3 px-4 sm:px-6 rounded-xl font-medium transition-all"
                 >
                   Cancel
                 </button>

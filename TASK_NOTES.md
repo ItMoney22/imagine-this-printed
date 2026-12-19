@@ -473,6 +473,74 @@ Decisions:
   auth, 12 red first; 13 deliberate breaks all caught, a literal /variations copy turns 12 red. verify green: 244 files,
   3212 tests. Sizing query NOT run on prod: Sifu refused the only key that reaches it, so it went to Nine on a card.
 
+## Current request (2026-12-18): pop-ups, Manage title and tab rows on a phone (task 34514027, sal-moretti)
+
+At 390 a pop-up message ran off the left edge, text slid over the Manage Order title, and the last tabs on Marketing, CRM and
+Social Content could not be reached at all: the page clips them and a finger cannot scroll it.
+
+Decisions:
+- Pop-up words wrap at every width, not only on a phone. A long message is now taller on a desktop; a short one is the same.
+- Mr. Imagine's "added to cart" pop-up had the same fault (10 px off the left), so it is fixed the same way, phone only.
+- Tab rows scroll on their own below 768 and stay as they were above it, so the open tab keeps its full shadow.
+- Social Content swaps itself for a loading screen on every tab change, which put the row back at its left end and hid the open
+  tab. The row now starts at the open tab.
+- Ship and Refund windows needed nothing: Ship does not scroll, Refund's title sits outside the part that does.
+
+### File shortlist (approved scope, 2026-12-18 phone layout)
+- `src/components/Toast.tsx`, `src/components/ToastContainer.tsx`, `src/components/mr-imagine/MrImagineCartNotification.tsx`
+- `src/pages/OrderManagement.tsx` (title bar only), `src/pages/MarketingTools.tsx`, `src/pages/CRM.tsx`, `src/pages/SocialContentManagement.tsx`
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-18 (sal-moretti): built on 9d235f56. Walked the built site on made-up data at 390: old build fails 42 of 150 checks, new passes 162 of 162; also walked at 360 and 320. At 1400 and 768, 61 pictures match the old build dot for dot except 95 dots in the corners of one window, where the old build drew square bits. Kit and pictures: E:/memory/watchtower/assets/34514027/.
+
+## Current request (2026-12-18): no style follows the phone's dark mode (task 47f27833, levi-james)
+
+The site is light only, but tailwind.config.js set no darkMode, so every "dark:" style followed the visitor's phone. On a
+phone set to dark, Manage had dark words on dark buttons.
+
+Decisions:
+- darkMode: 'class'. The dark: styles stay in the 13 files and wait for .dark on <html>, which ThemeProvider already adds and
+  removes. Nothing turns it on today (ThemeToggle is on no page). They look meant for a dark theme, so they were not deleted.
+
+### File shortlist (approved scope, 2026-12-18 dark mode)
+- `tailwind.config.js`
+- `src/styles/dark-mode.test.ts` (new)
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-18 (levi-james): built on 02f043fd. 92 rules in the stylesheet followed the phone, now 0; every other rule and every script is the same. Opened 45 screens across the 13 files at 390 and at 1400: light phone and dark phone match on every element and every dot, and light matches the old build. The kit from 331b09b0 passes 157 of 157 on this build. Six dark: strings are on no screen: RoleRoute answers before four of them, and nothing sets the error the other two need. Evidence E:/memory/watchtower/assets/47f27833/.
+- 2026-12-18 (levi-james): Tailwind reads test files too. A class name written in a test ships in the stylesheet, so the new test names none.
+
+## Current request (2026-12-18): ITP Manage order: buttons fit at 390, right Fulfilment box for Etsy and coin-paid orders (task 331b09b0, sal-moretti)
+
+### File shortlist (approved scope, 2026-12-18 button row + fulfilment box)
+- `src/pages/OrderManagement.tsx` (the Refund Order / Save Changes / Cancel row, and where the Fulfilment Method box gets its answer)
+- `src/pages/OrderManagement.manage.test.tsx`
+- `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-18 (sal-moretti): built on 9ad25f0a. On a phone Refund Order takes its own line above Save Changes and Cancel; from 640 px up all three share one line as before. An Etsy order says "Ships to the customer" with its shipping_amount as dollars. An order paid in full with coins reads metadata.shipping_type / shipping_method / pickup_appointment, so a pickup shows its appointment and "Customer Address (pickup order)", and a shipped one shows the rate picked. Those fields come straight from the buyer's browser, so anything that is not text is dropped. A coin order with none of them keeps the "predates" warning.
+- 2026-12-18 (sal-moretti): walked the built page at 1400, 390, 360 and 640 with Etsy orders written by the real ingest and coin orders by the real checkout route, on an in-memory database: old screen 46 of 157 checks fail, new screen 0. Evidence E:/memory/watchtower/assets/331b09b0/.
+
+## Current request (2026-12-18) — Manage shows the whole address and says a prepaid order ships (task f3b9756a, levi-james)
+
+Orders from I AM and ZenTress carry line2 and zip; the order screen read only address and zipCode, so a label typed
+from it lost the apartment. The same orders wrongly said their fulfilment "predates" tracking.
+
+Decisions:
+- The screen reads every spelling toShippoAddress (backend/routes/orders.ts) reads, in the same order. A test reads both
+  files and fails when the lists differ. The API did not change, so this ships with the website alone.
+- vendor_prepaid with no recorded choice says "Ships to the customer" and the shipping paid. A recorded choice still wins.
+
+### File shortlist (approved scope — 2026-12-18 Manage address)
+- `src/pages/OrderManagement.tsx`, `src/pages/OrderManagement.manage.test.tsx` (new)
+- `src/lib/order-address.ts` (+ test, new), `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-18 (levi-james): 12 of the 16 page tests red on the old screen, 24/24 with the fix; full suite 279 files, 3,856 pass;
+  typecheck 0. Walked the built page and the real API on an in-memory database at 1400 and 390.
+
 ## Current request (2026-11-05) — give the ITC back when a paid image job fails in the worker (task f6d2643f, marcus-wolfe)
 
 fec7dda5 (SHIP 40785280; this branch carries it, so either can land first) covers failures inside POST /create. A job that queues fine and

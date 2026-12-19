@@ -55,6 +55,12 @@ interface Analytics {
   }
 }
 
+// Every tab change reloads the page, so the tab row starts over at its left end. On a phone that hides the open tab.
+const showOpenTab = (row: HTMLElement | null) => {
+  const open = row?.querySelector<HTMLElement>('[aria-current="true"]')
+  if (row && open) row.scrollLeft = open.offsetLeft - row.offsetLeft
+}
+
 const SocialContentManagement: React.FC = () => {
   const { user } = useAuth()
   const [activeTab, setActiveTab] = useState<'pending' | 'approved' | 'analytics'>('pending')
@@ -402,7 +408,7 @@ const SocialContentManagement: React.FC = () => {
 
         {/* Tabs */}
         <div className="bg-card rounded-xl shadow-lg border border-purple-500/10 p-2 mb-6">
-          <nav className="flex space-x-2">
+          <nav ref={showOpenTab} className="flex space-x-2 overflow-x-auto md:overflow-visible">
             {[
               { id: 'pending', label: 'Pending Review', icon: 'M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z', count: pendingSubmissions.length },
               { id: 'approved', label: 'Approved Posts', icon: 'M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z', count: approvedPosts.length },
@@ -411,7 +417,8 @@ const SocialContentManagement: React.FC = () => {
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id as any)}
-                className={`flex items-center px-4 py-2.5 rounded-lg font-medium text-sm transition-all ${
+                aria-current={activeTab === tab.id}
+                className={`flex items-center px-4 py-2.5 rounded-lg font-medium text-sm transition-all whitespace-nowrap ${
                   activeTab === tab.id
                     ? 'bg-gradient-to-r from-purple-600 to-pink-600 text-white shadow-lg shadow-purple-500/25'
                     : 'text-muted hover:text-text hover:bg-gray-100 dark:hover:bg-gray-800'

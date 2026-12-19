@@ -1,5 +1,8 @@
 /** @type {import('tailwindcss').Config} */
 export default {
+  // The site is light only. Without this, every dark: style follows the visitor's phone and
+  // puts dark boxes behind dark text. Now they need .dark on <html>, which ThemeProvider owns.
+  darkMode: 'class',
   content: [
     "./index.html",
     "./src/**/*.{js,ts,jsx,tsx}",
