@@ -97,13 +97,15 @@ garment URL would let anyone spend our FASHN credits on arbitrary images.
 ## 4. Pricing
 
 1 ITC = $0.01 (`backend/config/itc-pricing.ts` is authoritative). Prices live in
-`imagination_pricing`, so the existing admin panel retunes them without a deploy
-— same pattern as every other AI spend in the app.
+`imagination_pricing`, so the existing admin panel can raise them without a deploy.
+It can't go under the floor: `FLOOR_ITC` in `itc-pricing.ts` holds 14 and 27, the
+fewest ITC that keep 20% at the deepest pack (David 2026-12-19). A lower row, a
+missing row or a live promo all charge the floor.
 
 | Tier | FASHN mode | Samples | Cost to us | Charged |
 |---|---|---|---|---|
-| `tryon_standard` | balanced | 1 | $0.075 | 10 ITC ($0.10) |
-| `tryon_premium` | quality | 2 | $0.150 | 25 ITC ($0.25) |
+| `tryon_standard` | balanced | 1 | $0.075 | 14 ITC ($0.14) |
+| `tryon_premium` | quality | 2 | $0.150 | 27 ITC ($0.27) |
 | daily free | performance | 1 | $0.075 | 0 |
 
 `is_free_trial` is **false** on both rows on purpose. `imagination_free_trials`

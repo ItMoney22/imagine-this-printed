@@ -120,6 +120,7 @@ export function buildInput(model: ImageModel, opts: BuildInputOpts): Record<stri
       base.num_images = 1
       break
     }
+    case 'ideogram-ai/ideogram-v3-turbo':
     case 'ideogram-ai/ideogram-v3-quality': {
       base.aspect_ratio = '1:1'
       break

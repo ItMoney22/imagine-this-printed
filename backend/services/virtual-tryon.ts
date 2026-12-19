@@ -20,6 +20,7 @@
 // (virtual-tryon.test.ts) run with no database at all.
 // ---------------------------------------------------------------------------
 
+import { floorCost } from '../config/itc-pricing.js'
 import { TRYON_TIERS, FREE_TIER, type TryOnTier } from './fashn-tryon.js'
 
 /**
@@ -101,13 +102,11 @@ export interface GateDenied {
 
 export type GateDecision = GateAllowed | GateDenied
 
-/** Effective ITC price for a tier, honouring an active admin promo. */
+/** Effective ITC price for a tier. A live promo charges the floor (14 / 27), never less: see floorCost. */
 export async function priceFor(deps: TryOnDeps, tier: TryOnTier): Promise<number> {
   const pricing = await deps.getPricing(tier.featureKey)
-  if (!pricing) return tier.fallbackItcCost
-  const promoActive = Boolean(pricing.promo_end_time) && new Date(pricing.promo_end_time as string) > deps.now()
-  if (promoActive) return 0
-  return Math.max(0, Number(pricing.current_cost) || 0)
+  const promoActive = Boolean(pricing?.promo_end_time) && new Date(pricing?.promo_end_time as string) > deps.now()
+  return floorCost(tier.featureKey, promoActive ? 0 : pricing?.current_cost)
 }
 
 /**

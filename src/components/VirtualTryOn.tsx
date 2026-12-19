@@ -169,7 +169,7 @@ export default function VirtualTryOn({
   const freeAvailable = config ? !config.freeUsedToday : true
   const tierCost = config?.tiers
     ? (tier === 'premium' ? config.tiers.premium.itcCost : config.tiers.standard.itcCost)
-    : (tier === 'premium' ? 25 : 10)
+    : (tier === 'premium' ? 27 : 14)
   const costNow = freeAvailable ? 0 : tierCost
   const balance = config?.itcBalance ?? 0
   const cannotAfford = !freeAvailable && balance < tierCost
@@ -342,7 +342,7 @@ export default function VirtualTryOn({
           {photoPreview && !result && freeAvailable && (
             <p className="mt-4 text-xs text-muted">
               Today's free try-on renders in Standard. Premium ({config?.tiers?.premium.poses ?? 2} poses)
-              unlocks after that for {config?.tiers?.premium.itcCost ?? 25} ITC.
+              unlocks after that for {config?.tiers?.premium.itcCost ?? 27} ITC.
             </p>
           )}
 
@@ -353,7 +353,7 @@ export default function VirtualTryOn({
                 {(['standard', 'premium'] as Tier[]).map((t) => {
                   const cost = config?.tiers
                     ? (t === 'premium' ? config.tiers.premium.itcCost : config.tiers.standard.itcCost)
-                    : (t === 'premium' ? 25 : 10)
+                    : (t === 'premium' ? 27 : 14)
                   const poses = config?.tiers
                     ? (t === 'premium' ? config.tiers.premium.poses : config.tiers.standard.poses)
                     : (t === 'premium' ? 2 : 1)

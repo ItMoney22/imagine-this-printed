@@ -1,8 +1,12 @@
 import { describe, it, expect } from 'vitest'
 import {
   DEEPEST_PACK_NET_USD_PER_ITC,
+  DEEPEST_PACK_USD_PER_ITC,
   FLOOR_ITC,
   FLOOR_WORST_COST_USD,
+  MIN_MARGIN,
+  floorItc,
+  marginAtDeepestPack,
   noLossItc,
   floorCost,
   voiceLineItc,
@@ -41,8 +45,24 @@ describe('P2-P5 prices', () => {
     expect(FLOOR_ITC.voice_line).toBe(2)
   })
 
-  it('3D model conversion is 89 ITC, not 50 (Tripo $0.50)', () => {
-    expect(FLOOR_ITC['3d_convert']).toBe(89)
+  it('3D model conversion is 90 ITC, not 89 (Tripo $0.50): 89 kept 19.7%, under the 20% rule', () => {
+    expect(marginAtDeepestPack(89, 0.5)).toBeLessThan(MIN_MARGIN)
+    expect(FLOOR_ITC['3d_convert']).toBe(90)
+  })
+
+  it('a try-on is 14 ITC and Premium (2 poses) is 27, not 10 and 25 (FASHN $0.075 a pose)', () => {
+    expect(FLOOR_ITC.tryon_standard).toBe(14)
+    expect(FLOOR_ITC.tryon_premium).toBe(27)
+  })
+
+  it('every floor keeps 20% at the deepest pack, and one ITC less breaks a rule', () => {
+    expect(DEEPEST_PACK_USD_PER_ITC).toBeCloseTo(0.007, 10)
+    for (const cost of [...Object.values(FLOOR_WORST_COST_USD), 0.001, 0.07, 1.37]) {
+      const itc = floorItc(cost)
+      expect(marginAtDeepestPack(itc, cost)).toBeGreaterThanOrEqual(MIN_MARGIN - 1e-9)
+      const oneLess = marginAtDeepestPack(itc - 1, cost) < MIN_MARGIN || itc - 1 < noLossItc(cost)
+      expect(oneLess).toBe(true)
+    }
   })
 
   it('every floor covers its cost x 1.2 at the deepest pack', () => {
@@ -59,7 +79,8 @@ describe('floorCost: a database price or a promo can never go under the floor', 
 
   it('lifts a stale or promo price to the floor', () => {
     expect(floorCost('reimagine_standard', 1)).toBe(7)
-    expect(floorCost('3d_convert', 0)).toBe(89)
+    expect(floorCost('3d_convert', 0)).toBe(90)
+    expect(floorCost('3d_convert', 89)).toBe(90)
     expect(floorCost('room_mockup', null)).toBe(5)
     expect(floorCost('room_mockup', undefined)).toBe(5)
   })

@@ -26,7 +26,7 @@ const supabase = createClient(
 const ITC_COSTS = {
   concept: 20,
   angles: 30,
-  // Tripo costs $0.50 a model; the no-loss floor is 89 (money audit 2026-11-27, P5).
+  // Tripo costs $0.50 a model; the floor is 90 (20% margin at the deepest pack, David 2026-12-19).
   convert: FLOOR_ITC['3d_convert'],
   download_personal: 200,   // Personal use download
   download_commercial: 500  // Commercial use download
