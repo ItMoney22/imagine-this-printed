@@ -54,6 +54,8 @@ export interface ImageModel {
   strengths: Strength[]
   /** True if model accepts both text-only (generate) and image+text (edit) inputs through the same endpoint. */
   unifiedGenAndEdit?: boolean
+  /** Too dear for a customer's 15 ITC picture: pickFanOutModels skips it. An admin can still cast it by id. */
+  adminCastOnly?: boolean
   notes?: string
   promptCraft?: string
   nativeParams?: NativeParam[]
@@ -224,10 +226,25 @@ export const MODELS: ImageModel[] = [
 
   // --- TEXT-IN-IMAGE ---
   {
+    // In for v3 Quality on customer pictures (David 2026-12-19): $0.09 kept 14% of 15 ITC at the
+    // deepest pack, this keeps 71%. On the same five word prompts it spelled 6 of 10 right and
+    // Quality 3 of 5 (task fc7f2a41). Both miss on long phrases.
+    id: 'ideogram-ai/ideogram-v3-turbo',
+    provider: 'replicate',
+    tier: 'text-in-image',
+    label: 'Ideogram v3 Turbo',
+    costPerImageUsd: 0.03,
+    approxSeconds: 8,
+    strengths: ['text-in-image'],
+    promptCraft:
+      "Text king. Put exact headline in double quotes at the top. Then describe the visual. Specify font vibe (serif, sans, script).",
+  },
+  {
     id: 'ideogram-ai/ideogram-v3-quality',
     provider: 'replicate',
     tier: 'text-in-image',
     label: 'Ideogram v3 Quality',
+    adminCastOnly: true,
     costPerImageUsd: 0.09,
     approxSeconds: 8,
     strengths: ['text-in-image'],
@@ -470,6 +487,7 @@ const BRAND_NAMES: Record<string, string> = {
   'xai/grok-imagine-image': 'Imagine Spark',
   'recraft-ai/recraft-v4': 'Imagine Vector',
   'wan-video/wan-2.7-image-pro': 'Imagine HiFi',
+  'ideogram-ai/ideogram-v3-turbo': 'Imagine Type',
   'ideogram-ai/ideogram-v3-quality': 'Imagine Type',
   'bytedance/seedream-4.5': 'Imagine Dream',
   'leonardoai/lucid-origin': 'Imagine Lucid',

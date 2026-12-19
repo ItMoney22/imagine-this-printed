@@ -46,8 +46,6 @@ export interface TryOnTier {
   mode: FashnMode
   /** FASHN bills per output, so this is also the credit count. 1..4. */
   numSamples: number
-  /** Fallback ITC price if the imagination_pricing row is missing. */
-  fallbackItcCost: number
 }
 
 /**
@@ -60,15 +58,13 @@ export const TRYON_TIERS: Record<'standard' | 'premium', TryOnTier> = {
     featureKey: 'tryon_standard',
     label: 'Standard',
     mode: 'balanced',
-    numSamples: 1,
-    fallbackItcCost: 10
+    numSamples: 1
   },
   premium: {
     featureKey: 'tryon_premium',
     label: 'Premium',
     mode: 'quality',
-    numSamples: 2,
-    fallbackItcCost: 25
+    numSamples: 2
   }
 }
 
@@ -83,8 +79,7 @@ export const FREE_TIER: TryOnTier = {
   featureKey: 'tryon_standard',
   label: 'Daily free',
   mode: 'performance',
-  numSamples: 1,
-  fallbackItcCost: 0
+  numSamples: 1
 }
 
 export interface RunTryOnParams {

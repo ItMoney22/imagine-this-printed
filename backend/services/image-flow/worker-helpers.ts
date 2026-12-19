@@ -119,7 +119,7 @@ export function pickFanOutModels(prompt: string, imageStyle?: string): string[] 
   const wantsCartoon = imageStyle === 'cartoon' || /\b(cartoon|anime|chibi|illustrat\w*|comic|kawaii|mascot|sticker)\b/.test(p)
   const wantsPhotoreal = imageStyle === 'realistic' || /\b(photo\w*|realistic|photoreal\w*|portrait|cinematic)\b/.test(p)
 
-  const candidates = MODELS.filter((m) => ['workhorse', 'hero', 'text-in-image'].includes(m.tier))
+  const candidates = MODELS.filter((m) => ['workhorse', 'hero', 'text-in-image'].includes(m.tier) && !m.adminCastOnly)
   const scored = candidates.map((m) => {
     let score = m.tier === 'hero' ? 2 : 1
     if (wantsText && m.strengths.includes('text-in-image')) score += 3

@@ -61,8 +61,9 @@ describe('payThenRun', () => {
 })
 
 describe('featurePrice', () => {
-  it('uses the floor when the price row is missing', async () => {
-    expect(await featurePrice('room_mockup')).toBe(5)
+  it('uses the list price when the price row is missing, or the floor where there is none', async () => {
+    expect(await featurePrice('room_mockup')).toBe(10)
+    expect(await featurePrice('voice_line')).toBe(2)
   })
 
   it('never goes under the floor, even in a promo', async () => {

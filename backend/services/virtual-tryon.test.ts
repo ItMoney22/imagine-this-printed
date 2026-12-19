@@ -44,8 +44,8 @@ function makeDeps(overrides: Partial<Fake['state']> = {}): Fake {
     ledger: [],
     claims: new Map(),
     pricing: new Map([
-      ['tryon_standard', { current_cost: 10, promo_end_time: null }],
-      ['tryon_premium', { current_cost: 25, promo_end_time: null }]
+      ['tryon_standard', { current_cost: 14, promo_end_time: null }],
+      ['tryon_premium', { current_cost: 27, promo_end_time: null }]
     ]),
     clock: new Date('2026-08-16T15:00:00Z'),
     stealBalanceOnce: false,
@@ -139,12 +139,12 @@ describe('the daily free cap', () => {
 
     expect(second.allowed).toBe(true)
     expect((second as GateAllowed).usedFree).toBe(false)
-    expect(second.itcCost).toBe(10)
-    expect(deps.state.balance).toBe(90)
+    expect(second.itcCost).toBe(14)
+    expect(deps.state.balance).toBe(86)
     expect(deps.state.ledger[0]).toMatchObject({
       type: 'debit',
-      amount: -10,
-      balanceAfter: 90,
+      amount: -14,
+      balanceAfter: 86,
       reference: 'virtual_tryon:tryon_standard'
     })
   })
@@ -185,43 +185,52 @@ describe('the daily free cap', () => {
 describe('ITC pricing', () => {
   it('reads the admin-tunable cost out of imagination_pricing', async () => {
     const deps = makeDeps()
-    deps.state.pricing.set('tryon_standard', { current_cost: 7, promo_end_time: null })
+    deps.state.pricing.set('tryon_standard', { current_cost: 20, promo_end_time: null })
     await openGate(deps, { userId: USER, tierName: 'standard' }) // burn the free one
 
     const paid = await openGate(deps, { userId: USER, tierName: 'standard' })
-    expect(paid.itcCost).toBe(7)
-    expect(deps.state.balance).toBe(93)
+    expect(paid.itcCost).toBe(20)
+    expect(deps.state.balance).toBe(80)
   })
 
-  it('falls back to the hard-coded tier price when the pricing row is missing', async () => {
+  it('charges the floor, 14 and 27, when the pricing row is missing', async () => {
     const deps = makeDeps()
     deps.state.pricing.clear()
-    expect(await priceFor(deps, TRYON_TIERS.premium)).toBe(25)
+    expect(await priceFor(deps, TRYON_TIERS.standard)).toBe(14)
+    expect(await priceFor(deps, TRYON_TIERS.premium)).toBe(27)
   })
 
-  it('is free while an admin promo is live', async () => {
+  it('charges the floor when the row still holds the old 10 and 25', async () => {
+    const deps = makeDeps()
+    deps.state.pricing.set('tryon_standard', { current_cost: 10, promo_end_time: null })
+    deps.state.pricing.set('tryon_premium', { current_cost: 25, promo_end_time: null })
+    expect(await priceFor(deps, TRYON_TIERS.standard)).toBe(14)
+    expect(await priceFor(deps, TRYON_TIERS.premium)).toBe(27)
+  })
+
+  it('drops to the floor, never to free, while an admin promo is live', async () => {
     const deps = makeDeps()
     deps.state.pricing.set('tryon_standard', {
-      current_cost: 10,
+      current_cost: 40,
       promo_end_time: '2026-08-20T00:00:00Z'
     })
     await openGate(deps, { userId: USER, tierName: 'standard' })
 
     const paid = await openGate(deps, { userId: USER, tierName: 'standard' })
-    expect(paid.itcCost).toBe(0)
-    expect(deps.state.balance).toBe(100)
+    expect(paid.itcCost).toBe(14)
+    expect(deps.state.balance).toBe(86)
   })
 
   it('ignores an EXPIRED promo', async () => {
     const deps = makeDeps()
     deps.state.pricing.set('tryon_standard', {
-      current_cost: 10,
+      current_cost: 40,
       promo_end_time: '2026-08-01T00:00:00Z'
     })
     await openGate(deps, { userId: USER, tierName: 'standard' })
 
     const paid = await openGate(deps, { userId: USER, tierName: 'standard' })
-    expect(paid.itcCost).toBe(10)
+    expect(paid.itcCost).toBe(40)
   })
 
   it('refuses the render when the balance cannot cover it and deducts nothing', async () => {
@@ -239,7 +248,7 @@ describe('ITC pricing', () => {
     await openGate(deps, { userId: USER, tierName: 'standard' })
 
     const premium = await openGate(deps, { userId: USER, tierName: 'premium' })
-    expect(premium.itcCost).toBe(25)
+    expect(premium.itcCost).toBe(27)
     expect((premium as GateAllowed).tier.numSamples).toBe(2)
   })
 })
@@ -275,14 +284,14 @@ describe('nobody pays for a failed render', () => {
     const deps = makeDeps()
     await openGate(deps, { userId: USER, tierName: 'standard' })
     const paid = (await openGate(deps, { userId: USER, tierName: 'standard' })) as GateAllowed
-    expect(deps.state.balance).toBe(90)
+    expect(deps.state.balance).toBe(86)
 
     await settleFailure(deps, paid)
 
     expect(deps.state.balance).toBe(100)
     expect(deps.state.ledger.at(-1)).toMatchObject({
       type: 'credit',
-      amount: 10,
+      amount: 14,
       balanceAfter: 100,
       reference: 'virtual_tryon_refund:tryon_standard'
     })

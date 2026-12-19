@@ -7,6 +7,20 @@ APPLIED/MISSING claim below comes from a live `information_schema` / `pg_proc`
 from reading file contents and assuming. No migration was applied, no `supabase
 db push`/`db reset` was run, nothing was written to the live database.
 
+## 2026-12-19 — room / wall shot 10 ITC: `20261219230000_room_shot_10_itc.sql` APPLIED + TRACKED (Marcus Wolfe, Watchtower `029fb6f3`)
+
+- **APPLIED LIVE** 2026-12-19 21:40Z on David's yes, dry-run in a rolled-back transaction first, then one transaction with the
+  ledger row inserted into `supabase_migrations.schema_migrations`. One row: `room_mockup` 5 -> 10 (base and current). All 10
+  wallets had the same balances before and after. The live page and API already read this row, so no deploy was needed; the code
+  beside it only moves the fallback for when the row cannot be read. Rollback is in the file header.
+
+## 2026-12-19 — credit prices keep 20%: `20261219221500_credit_prices_keep_20_percent.sql` NOT APPLIED, apply with the ship (Marcus Wolfe, Watchtower `fc7f2a41`)
+
+- Raises three `imagination_pricing` rows to the prices David approved: `3d_convert` 89 -> 90, `tryon_standard` 10 -> 14,
+  `tryon_premium` 25 -> 27. Touches no wallet, ledger or order. Run on a throwaway local Postgres 18 only: first run 3 rows,
+  second run 0, a price an admin set higher stays, every other row and both test wallets unchanged. The code floors the same
+  three prices, so the charge is right before and after it runs. Rollback is in the file header.
+
 ## 2026-10-28 — print bridge paid time: `orders.paid_at` + trigger `on_order_paid_stamp` APPLIED + TRACKED (Zero Pluto, Watchtower `b17dc9f6`)
 
 - `20261028220000_orders_paid_at.sql` — **APPLIED LIVE** 2026-10-28 ~21:45Z, dry-run in a rolled-back transaction

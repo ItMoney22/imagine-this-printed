@@ -315,8 +315,8 @@ export default function MetalArtStudio() {
   const [generatedImages, setGeneratedImages] = useState<GeneratedImage[]>([])
   const [walletBalance, setWalletBalance] = useState<number | null>(null)
   const [itcCost, setItcCost]   = useState<number | null>(null)
-  // The room / wall shot price (imagination_pricing room_mockup, floor 5 ITC; money audit 2026-11-27)
-  const [roomCost, setRoomCost] = useState<number>(5)
+  // The room / wall shot price (imagination_pricing room_mockup, 10 ITC; card 029fb6f3, 2026-12-19)
+  const [roomCost, setRoomCost] = useState<number>(10)
   const [freeTrial, setFreeTrial] = useState(false)
 
   // Mr. Imagine design help (wall-art tuned brainstorm) — he leads the flow.

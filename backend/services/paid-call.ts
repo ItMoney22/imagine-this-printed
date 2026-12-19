@@ -5,7 +5,7 @@
  */
 import { pricingService } from './imagination-pricing.js'
 import { generateVoiceResponse } from './voiceGenerator.js'
-import { floorCost, voiceLineItc, type FloorFeature } from '../config/itc-pricing.js'
+import { LIST_ITC, floorCost, voiceLineItc, type FloorFeature } from '../config/itc-pricing.js'
 
 export class NotEnoughItc extends Error {
   readonly status = 402
@@ -16,10 +16,10 @@ export class NotEnoughItc extends Error {
   }
 }
 
-/** The price of `feature` today: its imagination_pricing row, lifted to the floor. */
+/** The price of `feature` today: its imagination_pricing row (David's list price when there is none), lifted to the floor. */
 export async function featurePrice(feature: FloorFeature): Promise<number> {
   const row = await pricingService.getPricing(feature).catch(() => null)
-  return floorCost(feature, row?.current_cost)
+  return floorCost(feature, row?.current_cost ?? LIST_ITC[feature])
 }
 
 export async function payThenRun<T>(userId: string, cost: number, reason: string, run: () => Promise<T>): Promise<T> {

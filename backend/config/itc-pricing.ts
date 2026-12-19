@@ -91,8 +91,8 @@ export function getValidPackageAmounts(): number[] {
 // don't lose money at all"). ITC bought in the deepest pack is worth the least real money:
 // 10,000 ITC for $70, less Stripe's 2.9% + 30c, is 0.6767 cents an ITC. A price must cover
 // the worst vendor cost x 1.2 even then: ceil(cost x 1.2 / net dollars per ITC).
-// Re-denominating ITC at 1.4 cents and re-cutting the packs is card 029fb6f3 (David's tap);
-// the floor follows ITC_PACKAGES, so a re-cut moves it by itself.
+// ITC stays at 1 cent and the packs stay as they are (David 2026-12-19, card 029fb6f3, option A);
+// the floor follows ITC_PACKAGES, so a later re-cut moves it by itself.
 // ---------------------------------------------------------------------------
 const STRIPE_PERCENT = 0.029
 const STRIPE_FIXED_USD = 0.3
@@ -107,19 +107,40 @@ export function noLossItc(worstCostUsd: number): number {
   return Math.ceil(Math.round(((worstCostUsd * 1.2) / DEEPEST_PACK_NET_USD_PER_ITC) * 1e9) / 1e9)
 }
 
-/** Worst vendor cost per use, read 2026-11-27 (money-audit-20261127.md). */
+/** David 2026-12-19: every credit price also keeps at least 20% of what its ITC sold for at the deepest pack. */
+export const MIN_MARGIN = 0.2
+
+export const DEEPEST_PACK_USD_PER_ITC = Math.min(...ITC_PACKAGES.map((p) => p.priceUSD / p.itcAmount))
+
+/** The share of the ITC's sale price we keep at the deepest pack, before Stripe's cut (0.2 = 20%). */
+export function marginAtDeepestPack(itc: number, costUsd: number): number {
+  return 1 - costUsd / (itc * DEEPEST_PACK_USD_PER_ITC)
+}
+
+/** The fewest ITC that pass both rules: no loss after Stripe, and MIN_MARGIN. */
+export function floorItc(worstCostUsd: number): number {
+  const margin = Math.ceil(Math.round((worstCostUsd / (1 - MIN_MARGIN) / DEEPEST_PACK_USD_PER_ITC) * 1e9) / 1e9)
+  return Math.max(noLossItc(worstCostUsd), margin)
+}
+
+/** Worst vendor cost per use, read 2026-11-27 (money-audit-20261127.md); try-on 2026-12-18. */
 export const FLOOR_WORST_COST_USD = {
   reimagine_standard: 0.034, // google/nano-banana-2-lite on Replicate, an image
   room_mockup: 0.026, // gpt-image edit, medium (card 029fb6f3 sheet)
   voice_line: 0.008, // Gemini 3.8 Flash TTS per started 10 s, p90 at the 2027-01-01 price
   '3d_convert': 0.5, // Tripo v3.1 image to model, HD texture
+  tryon_standard: 0.075, // FASHN try-on, 1 credit at the on-demand price
+  tryon_premium: 0.15, // FASHN try-on, 2 poses = 2 credits
 } as const
 
 export type FloorFeature = keyof typeof FLOOR_WORST_COST_USD
 
 export const FLOOR_ITC = Object.fromEntries(
-  Object.entries(FLOOR_WORST_COST_USD).map(([k, cost]) => [k, noLossItc(cost)])
+  Object.entries(FLOOR_WORST_COST_USD).map(([k, cost]) => [k, floorItc(cost)])
 ) as Record<FloorFeature, number>
+
+/** David's price where it is above the floor, for when the database row can't be read (card 029fb6f3, 2026-12-19). */
+export const LIST_ITC: Partial<Record<FloorFeature, number>> = { room_mockup: 10 }
 
 /** A database price (or a promo's 0) never lands under the floor. */
 export function floorCost(feature: FloorFeature, dbCost: number | null | undefined): number {
