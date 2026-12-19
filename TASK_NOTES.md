@@ -6620,3 +6620,12 @@ asset is a drop-in with no new state per call site.
 
 ### Work log (append-only)
 - 2026-10-13 (mia-potts): merged origin/main (68 behind). Reproduced on a local dev server whose Supabase replies point every image at an unresolvable host: catalog, product page, cart and mini cart all showed the stranger's stock tee. After: all four show the ITP tile at 1400 and 390. Guard red with a probe file holding the old URL, green without. tsc -b 0, vitest 170 files / 2390, vite build OK, built dist has no stock host. Evidence: E:/memory/watchtower/projects/imagine-this-printed/2026-10-13-227293bd-fallback/.
+
+## Current request (2026-12-19) — the built page names its commit (task a8136b81, jessica-steele)
+The ship train cannot prove an ITP release from the public site. Write the commit into the built index.html. Nothing visible changes.
+
+### File shortlist (approved scope — 2026-12-19 build tag)
+- `vite.config.ts` (one build plugin), `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-19 (jessica-steele): vite.config.ts adds meta name=build from VERCEL_GIT_COMMIT_SHA (40-hex only). tsc -b 0; vite build with the variable holds the sha, without it no tag, pages otherwise identical.
