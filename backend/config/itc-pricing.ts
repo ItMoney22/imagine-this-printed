@@ -91,8 +91,8 @@ export function getValidPackageAmounts(): number[] {
 // don't lose money at all"). ITC bought in the deepest pack is worth the least real money:
 // 10,000 ITC for $70, less Stripe's 2.9% + 30c, is 0.6767 cents an ITC. A price must cover
 // the worst vendor cost x 1.2 even then: ceil(cost x 1.2 / net dollars per ITC).
-// Re-denominating ITC at 1.4 cents and re-cutting the packs is card 029fb6f3 (David's tap);
-// the floor follows ITC_PACKAGES, so a re-cut moves it by itself.
+// ITC stays at 1 cent and the packs stay as they are (David 2026-12-19, card 029fb6f3, option A);
+// the floor follows ITC_PACKAGES, so a later re-cut moves it by itself.
 // ---------------------------------------------------------------------------
 const STRIPE_PERCENT = 0.029
 const STRIPE_FIXED_USD = 0.3
@@ -138,6 +138,9 @@ export type FloorFeature = keyof typeof FLOOR_WORST_COST_USD
 export const FLOOR_ITC = Object.fromEntries(
   Object.entries(FLOOR_WORST_COST_USD).map(([k, cost]) => [k, floorItc(cost)])
 ) as Record<FloorFeature, number>
+
+/** David's price where it is above the floor, for when the database row can't be read (card 029fb6f3, 2026-12-19). */
+export const LIST_ITC: Partial<Record<FloorFeature, number>> = { room_mockup: 10 }
 
 /** A database price (or a promo's 0) never lands under the floor. */
 export function floorCost(feature: FloorFeature, dbCost: number | null | undefined): number {

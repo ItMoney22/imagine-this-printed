@@ -4,6 +4,7 @@ import {
   DEEPEST_PACK_USD_PER_ITC,
   FLOOR_ITC,
   FLOOR_WORST_COST_USD,
+  LIST_ITC,
   MIN_MARGIN,
   floorItc,
   marginAtDeepestPack,
@@ -37,8 +38,10 @@ describe('P2-P5 prices', () => {
     expect(FLOOR_ITC.reimagine_standard).toBe(7)
   })
 
-  it('the room / wall shot is 5 ITC, not free ($0.026)', () => {
+  it('the room / wall shot lists at 10 ITC and can never go under 5 ($0.026)', () => {
     expect(FLOOR_ITC.room_mockup).toBe(5)
+    expect(LIST_ITC.room_mockup).toBe(10)
+    expect(marginAtDeepestPack(10, FLOOR_WORST_COST_USD.room_mockup)).toBeGreaterThan(0.6)
   })
 
   it('a voice line is 2 ITC per started 10 seconds, not free ($0.008 per 10 s)', () => {
