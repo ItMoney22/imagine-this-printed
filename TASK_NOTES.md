@@ -7234,3 +7234,11 @@ Decisions (Google's product data spec, read 2026-12-17):
 - 2026-12-17 (rico-fernandez): 6 feed tests red first, 11/11 with the change, 8 deliberate breaks caught; suite 279 files /
   3865 pass; root tsc 0, backend tsc the 6 known TS2742. Live rows: 375 items from the same 38 products, 0 missing fields,
   0 dead pictures, 0 of 375 prices off the page (was 340 of 529). Walked at 1400 and 390. NOT live: needs Nine's ship.
+## Current request (2026-12-19) — the built page names its commit (task a8136b81, jessica-steele)
+The ship train cannot prove an ITP release from the public site. Write the commit into the built index.html. Nothing visible changes.
+
+### File shortlist (approved scope — 2026-12-19 build tag)
+- `vite.config.ts` (one build plugin), `TASK_NOTES.md`
+
+### Work log (append-only)
+- 2026-12-19 (jessica-steele): vite.config.ts adds meta name=build from VERCEL_GIT_COMMIT_SHA (40-hex only). tsc -b 0; vite build with the variable holds the sha, without it no tag, pages otherwise identical.

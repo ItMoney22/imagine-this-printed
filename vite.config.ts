@@ -1,10 +1,20 @@
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { fileURLToPath, URL } from 'url'
 
+// Names the commit this build came from in the served index.html. The ship train (david-trinidad-com,
+// scripts/ship-train.mjs verify) reads it off the public page. Vercel sets the variable; a local build has no tag.
+const buildTag = (sha = process.env.VERCEL_GIT_COMMIT_SHA): Plugin => ({
+  name: 'itp-build-tag',
+  transformIndexHtml: () =>
+    sha && /^[0-9a-f]{40}$/.test(sha)
+      ? [{ tag: 'meta', attrs: { name: 'build', content: sha }, injectTo: 'head' as const }]
+      : []
+})
+
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), buildTag()],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
