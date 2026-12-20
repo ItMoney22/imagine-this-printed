@@ -138,6 +138,7 @@ router.post("/update", requireAuth, async (req: Request, res: Response): Promise
       social_twitter, socialTwitter,
       social_instagram, socialInstagram,
       social_tiktok, socialTiktok,
+      social_linkedin, socialLinkedin,
       show_designs, showDesigns,
       show_reviews, showReviews,
       show_activity, showActivity,
@@ -181,13 +182,16 @@ router.post("/update", requireAuth, async (req: Request, res: Response): Promise
     // Social links live in user_profiles.social_links (jsonb), the one shape the
     // public_profiles view, the public page and the edit form all read (task
     // 0e0a201e). Merge into the stored object so keys this save did not send
-    // (linkedin, anything else) survive. social_tiktok keeps its column too.
+    // survive. LinkedIn rides social_links only, no column (task 8e4f8cf8). social_tiktok keeps its column too.
     const socialPatch: Record<string, unknown> = {};
     if (social_twitter !== undefined || socialTwitter !== undefined) {
       socialPatch.twitter = social_twitter ?? socialTwitter;
     }
     if (social_instagram !== undefined || socialInstagram !== undefined) {
       socialPatch.instagram = social_instagram ?? socialInstagram;
+    }
+    if (social_linkedin !== undefined || socialLinkedin !== undefined) {
+      socialPatch.linkedin = social_linkedin ?? socialLinkedin;
     }
     if (social_tiktok !== undefined || socialTiktok !== undefined) {
       updateData.social_tiktok = social_tiktok ?? socialTiktok;
