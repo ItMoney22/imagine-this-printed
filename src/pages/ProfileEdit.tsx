@@ -206,6 +206,7 @@ const ProfileEdit: React.FC = () => {
         website: formData.website || '',
         socialTwitter: formData.socialLinks.twitter || '',
         socialInstagram: formData.socialLinks.instagram || '',
+        socialLinkedin: formData.socialLinks.linkedin || '',
         isPublic: formData.isPublic,
         showDesigns: true,
         // Shipping address

@@ -417,7 +417,8 @@ const UserProfilePage = () => {
       social_links: {
         twitter: profile.social_links?.twitter || undefined,
         instagram: profile.social_links?.instagram || undefined,
-        tiktok: profile.social_links?.tiktok || profile.social_tiktok || undefined
+        tiktok: profile.social_links?.tiktok || profile.social_tiktok || undefined,
+        linkedin: profile.social_links?.linkedin || undefined
       }
     }
   }, [profile])

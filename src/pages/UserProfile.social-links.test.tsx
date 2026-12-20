@@ -55,6 +55,14 @@ describe('public profile shows the links saved in social_links', () => {
     expect(container.querySelector('a[href="https://instagram.com/maker"]')).toBeTruthy()
   })
 
+  it('LinkedIn from social_links renders as a link (task 8e4f8cf8)', async () => {
+    const { container } = await renderPublic({ ...PUBLIC_ROW, social_links: { linkedin: 'https://linkedin.com/in/maker' } })
+    expect(container.querySelector('a[href="https://linkedin.com/in/maker"]')).toBeTruthy()
+    cleanup()
+    const b = await renderPublic({ ...PUBLIC_ROW, social_links: { linkedin: 'linkedin.com/in/bare' } })
+    expect(b.container.querySelector('a[href="https://linkedin.com/in/bare"]')).toBeTruthy()
+  })
+
   it('TikTok shows from social_links, or from the older social_tiktok column', async () => {
     const a = await renderPublic({ ...PUBLIC_ROW, social_links: { tiktok: 'https://tiktok.com/@a' } })
     expect(a.container.querySelector('a[href="https://tiktok.com/@a"]')).toBeTruthy()

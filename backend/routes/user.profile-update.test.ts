@@ -102,7 +102,7 @@ const save = (body: Row) => fetch(`${base}/api/profile/update`, {
 // What src/pages/ProfileEdit.tsx (/account/profile/edit) sends, empty links included.
 const PAGE_BODY = {
   username: 'shopper', displayName: 'Shopper Two', bio: '', location: '', website: '',
-  socialTwitter: '', socialInstagram: '', isPublic: true, showDesigns: true,
+  socialTwitter: '', socialInstagram: '', socialLinkedin: '', isPublic: true, showDesigns: true,
   shippingAddressLine1: '1 Main St', shippingAddressLine2: '', shippingCity: 'Atlanta', shippingState: 'GA',
   shippingZip: '30301', shippingCountry: 'US', shippingPhone: '', avatarUrl: 'https://example.test/a.jpg',
 }
@@ -173,7 +173,8 @@ describe('POST /api/profile/update', () => {
 
   it('keys already in social_links survive the merge', async () => {
     rows[0].social_links = { linkedin: 'https://linkedin.com/in/shopper', tiktok: 'https://tiktok.com/@old', youtube: 'https://youtube.com/@s' }
-    const res = await save({ ...PAGE_BODY, socialTwitter: 'https://x.com/shopper', socialInstagram: 'https://instagram.com/shopper' })
+    // The page refills the LinkedIn box from social_links, so it sends it back.
+    const res = await save({ ...PAGE_BODY, socialTwitter: 'https://x.com/shopper', socialInstagram: 'https://instagram.com/shopper', socialLinkedin: 'https://linkedin.com/in/shopper' })
     expect(res.status).toBe(200)
     expect(rows[0].social_links).toEqual({
       linkedin: 'https://linkedin.com/in/shopper', tiktok: 'https://tiktok.com/@old', youtube: 'https://youtube.com/@s',
@@ -193,6 +194,24 @@ describe('POST /api/profile/update', () => {
     const res = await save({ display_name: 'Only Name' })
     expect(res.status).toBe(200)
     expect(rows[0].social_links).toEqual({ twitter: 'https://x.com/keep' })
+  })
+
+  it('LinkedIn from the Edit Profile page lands in social_links (task 8e4f8cf8)', async () => {
+    rows[0].social_links = { twitter: 'https://x.com/keep' }
+    const res = await save({ ...PAGE_BODY, socialTwitter: 'https://x.com/keep', socialLinkedin: ' https://linkedin.com/in/shopper ' })
+    expect(res.status).toBe(200)
+    expect(rows[0].social_links).toEqual({ twitter: 'https://x.com/keep', linkedin: 'https://linkedin.com/in/shopper' })
+    const got = await fetch(`${base}/api/profile/get?userId=cust-1`)
+    expect((await got.json()).profile.social_links.linkedin).toBe('https://linkedin.com/in/shopper')
+  })
+
+  it('clearing the LinkedIn box removes only LinkedIn; a save without it keeps it', async () => {
+    rows[0].social_links = { instagram: 'https://instagram.com/keep', linkedin: 'https://linkedin.com/in/old' }
+    await save({ display_name: 'No Links' })
+    expect(rows[0].social_links.linkedin).toBe('https://linkedin.com/in/old')
+    const res = await save({ social_linkedin: '' })
+    expect(res.status).toBe(200)
+    expect(rows[0].social_links).toEqual({ instagram: 'https://instagram.com/keep' })
   })
 
   it('the read path returns the saved links (GET /api/profile/get)', async () => {
