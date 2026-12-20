@@ -104,6 +104,20 @@ router.post("/upload-image", requireAuth, async (req: Request, res: Response): P
   }
 });
 
+// Merge a save's social links into the stored social_links object. A blank or
+// null value removes that key (the customer cleared the box); every key the
+// save did not send is kept as stored.
+export function mergeSocialLinks(stored: unknown, patch: Record<string, unknown>): Record<string, unknown> {
+  const merged: Record<string, unknown> =
+    stored && typeof stored === 'object' && !Array.isArray(stored) ? { ...(stored as Record<string, unknown>) } : {};
+  for (const [k, v] of Object.entries(patch)) {
+    const value = typeof v === 'string' ? v.trim() : '';
+    if (value) merged[k] = value;
+    else delete merged[k];
+  }
+  return merged;
+}
+
 // POST /api/profile/update
 router.post("/update", requireAuth, async (req: Request, res: Response): Promise<any> => {
   try {
@@ -164,15 +178,32 @@ router.post("/update", requireAuth, async (req: Request, res: Response): Promise
       updateData.cover_image_url = cover_image_url ?? coverImageUrl;
     }
 
-    // Social links
+    // Social links live in user_profiles.social_links (jsonb), the one shape the
+    // public_profiles view, the public page and the edit form all read (task
+    // 0e0a201e). Merge into the stored object so keys this save did not send
+    // (linkedin, anything else) survive. social_tiktok keeps its column too.
+    const socialPatch: Record<string, unknown> = {};
     if (social_twitter !== undefined || socialTwitter !== undefined) {
-      updateData.social_twitter = social_twitter ?? socialTwitter;
+      socialPatch.twitter = social_twitter ?? socialTwitter;
     }
     if (social_instagram !== undefined || socialInstagram !== undefined) {
-      updateData.social_instagram = social_instagram ?? socialInstagram;
+      socialPatch.instagram = social_instagram ?? socialInstagram;
     }
     if (social_tiktok !== undefined || socialTiktok !== undefined) {
       updateData.social_tiktok = social_tiktok ?? socialTiktok;
+      socialPatch.tiktok = updateData.social_tiktok;
+    }
+    if (Object.keys(socialPatch).length > 0) {
+      const { data: current, error: currentError } = await supabase
+        .from('user_profiles')
+        .select('social_links')
+        .eq('id', userId)
+        .single();
+      if (currentError) {
+        console.error('[user/profile/update] Social links read error:', currentError);
+        return res.status(500).json({ error: currentError.message });
+      }
+      updateData.social_links = mergeSocialLinks(current?.social_links, socialPatch);
     }
 
     // Privacy settings

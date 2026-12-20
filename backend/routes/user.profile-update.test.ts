@@ -6,6 +6,10 @@
 // stand-in database below knows the live table's real columns and refuses any
 // other, the way PostgREST does. If the route starts writing a column the live
 // table lacks, these tests fail.
+//
+// Task 0e0a201e: the public page reads social_links (public_profiles view), so
+// the save now writes Twitter / Instagram / TikTok into social_links, merged
+// with the keys already stored, and no longer writes the two columns at all.
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AddressInfo } from 'node:net'
 import type { Server } from 'node:http'
@@ -142,11 +146,59 @@ describe('POST /api/profile/update', () => {
     expect([...written].filter(c => !live.has(c))).toEqual([])
   })
 
-  it('without the migration it is the 500 customers saw', async () => {
+  it('saves even where 20261220010000 was never applied (the columns are not written)', async () => {
     for (const c of ADDED) columns.delete(c)
-    const res = await save(PAGE_BODY)
-    expect(res.status).toBe(500)
-    expect((await res.json()).error).toMatch(/social_(twitter|instagram)/)
-    expect(rows[0].shipping_city).toBeUndefined()
+    const res = await save({ ...PAGE_BODY, socialTwitter: 'https://x.com/shopper' })
+    expect(res.status).toBe(200)
+    expect(rows[0].shipping_city).toBe('Atlanta')
+    expect(rows[0].social_links).toEqual({ twitter: 'https://x.com/shopper' })
+  })
+
+  it('Twitter and Instagram from the Edit Profile page land in social_links', async () => {
+    const res = await save({ ...PAGE_BODY, socialTwitter: 'https://x.com/shopper', socialInstagram: ' https://instagram.com/shopper ' })
+    expect(res.status).toBe(200)
+    expect(rows[0].social_links).toEqual({ twitter: 'https://x.com/shopper', instagram: 'https://instagram.com/shopper' })
+    expect(rows[0]).not.toHaveProperty('social_twitter')
+    expect(rows[0]).not.toHaveProperty('social_instagram')
+    // The saved row the route answers with carries the links too.
+    expect((await res.json()).profile.social_links.twitter).toBe('https://x.com/shopper')
+  })
+
+  it('the My Profile panel links land in social_links, TikTok kept in its column too', async () => {
+    const res = await save({ ...PANEL_BODY, social_twitter: 'https://x.com/p', social_instagram: 'https://instagram.com/p', social_tiktok: 'https://tiktok.com/@p' })
+    expect(res.status).toBe(200)
+    expect(rows[0].social_links).toEqual({ twitter: 'https://x.com/p', instagram: 'https://instagram.com/p', tiktok: 'https://tiktok.com/@p' })
+    expect(rows[0].social_tiktok).toBe('https://tiktok.com/@p')
+  })
+
+  it('keys already in social_links survive the merge', async () => {
+    rows[0].social_links = { linkedin: 'https://linkedin.com/in/shopper', tiktok: 'https://tiktok.com/@old', youtube: 'https://youtube.com/@s' }
+    const res = await save({ ...PAGE_BODY, socialTwitter: 'https://x.com/shopper', socialInstagram: 'https://instagram.com/shopper' })
+    expect(res.status).toBe(200)
+    expect(rows[0].social_links).toEqual({
+      linkedin: 'https://linkedin.com/in/shopper', tiktok: 'https://tiktok.com/@old', youtube: 'https://youtube.com/@s',
+      twitter: 'https://x.com/shopper', instagram: 'https://instagram.com/shopper',
+    })
+  })
+
+  it('clearing a box removes only that link', async () => {
+    rows[0].social_links = { twitter: 'https://x.com/old', instagram: 'https://instagram.com/keep', linkedin: 'https://li/keep' }
+    const res = await save({ socialTwitter: '' })
+    expect(res.status).toBe(200)
+    expect(rows[0].social_links).toEqual({ instagram: 'https://instagram.com/keep', linkedin: 'https://li/keep' })
+  })
+
+  it('a save with no link fields leaves social_links alone', async () => {
+    rows[0].social_links = { twitter: 'https://x.com/keep' }
+    const res = await save({ display_name: 'Only Name' })
+    expect(res.status).toBe(200)
+    expect(rows[0].social_links).toEqual({ twitter: 'https://x.com/keep' })
+  })
+
+  it('the read path returns the saved links (GET /api/profile/get)', async () => {
+    await save({ ...PAGE_BODY, socialTwitter: 'https://x.com/shopper', socialInstagram: 'https://instagram.com/shopper' })
+    const res = await fetch(`${base}/api/profile/get?userId=cust-1`)
+    expect(res.status).toBe(200)
+    expect((await res.json()).profile.social_links).toEqual({ twitter: 'https://x.com/shopper', instagram: 'https://instagram.com/shopper' })
   })
 })

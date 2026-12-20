@@ -19,8 +19,9 @@ interface ProfileData {
   website: string | null
   role: string
   created_at: string
-  social_twitter: string | null
-  social_instagram: string | null
+  // The one store for profile links (task 0e0a201e); social_tiktok is the
+  // older column, read only as a fallback.
+  social_links: Record<string, string | undefined> | null
   social_tiktok: string | null
   show_designs: boolean
   show_reviews: boolean
@@ -414,9 +415,9 @@ const UserProfilePage = () => {
       role: profile.role,
       joined_date: profile.created_at,
       social_links: {
-        twitter: profile.social_twitter || undefined,
-        instagram: profile.social_instagram || undefined,
-        tiktok: profile.social_tiktok || undefined
+        twitter: profile.social_links?.twitter || undefined,
+        instagram: profile.social_links?.instagram || undefined,
+        tiktok: profile.social_links?.tiktok || profile.social_tiktok || undefined
       }
     }
   }, [profile])
@@ -870,9 +871,9 @@ const UserProfilePage = () => {
             bio: profile.bio,
             location: profile.location,
             website: profile.website,
-            social_twitter: profile.social_twitter || null,
-            social_instagram: profile.social_instagram || null,
-            social_tiktok: profile.social_tiktok || null,
+            social_twitter: profile.social_links?.twitter || null,
+            social_instagram: profile.social_links?.instagram || null,
+            social_tiktok: profile.social_links?.tiktok || profile.social_tiktok || null,
             show_designs: profile.show_designs ?? true,
             show_reviews: profile.show_reviews ?? true,
             show_activity: profile.show_activity ?? false,

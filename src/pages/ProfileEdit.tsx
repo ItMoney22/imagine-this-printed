@@ -75,10 +75,12 @@ const ProfileEdit: React.FC = () => {
         bio: userProfile.bio || '',
         location: userProfile.location || '',
         website: userProfile.website || '',
-        socialLinks: userProfile.social_links || {
-          twitter: '',
-          instagram: '',
-          linkedin: ''
+        // social_links is the one store for links (task 0e0a201e); the
+        // default row value is {}, so fill the boxes the form expects.
+        socialLinks: {
+          twitter: userProfile.social_links?.twitter || '',
+          instagram: userProfile.social_links?.instagram || '',
+          linkedin: userProfile.social_links?.linkedin || ''
         },
         isPublic: userProfile.is_public !== false,
         // Shipping address
