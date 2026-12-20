@@ -8,6 +8,7 @@ import { SHOP_PLACE } from '../config/business-info'
 import { getColorName } from '../utils/color-presets'
 import { addonsUnitTotal, lineBasePrice, printLocationLabel, sizePriceDelta, formatPriceDelta } from '../lib/product-kind'
 import { garmentTierUpcharge, getGarmentTier } from '../lib/garment-tiers'
+import { isBundleEligible } from '../../backend/shared/promos'
 import { PRODUCT_IMAGE_FALLBACK, showProductImageFallback } from '../lib/product-image-fallback'
 import type { CartItem } from '../types'
 import { QR_FIELD, QR_STAND, isQrStandLineId } from '../../backend/shared/qr-stand'
@@ -22,10 +23,17 @@ function giftName(item: { product: { metadata?: unknown }; personalization?: Rec
   return (template && item.personalization?.[template.field.key]) || null
 }
 
-/** 2XL and up adds $2.50 a shirt (the same rail the summary and checkout charge), so the line says so
- *  instead of showing the base price under a total that is $2.50 higher. */
+/** 2XL and up adds $2.50 a shirt and a youth size takes $3.00 off (the same rails the summary and
+ *  checkout charge), so the line says so instead of disagreeing with the total under it. The youth
+ *  discount follows CartContext exactly: never on a 2 for $25 line (the deal is already the price),
+ *  and capped at what the rest of the unit costs. */
 function sizeUpcharge(item: CartItem): number {
-  return item.selectedSize ? Math.max(0, sizePriceDelta(item.product, item.selectedSize)) : 0
+  if (!item.selectedSize) return 0
+  const delta = sizePriceDelta(item.product, item.selectedSize)
+  if (delta >= 0) return delta
+  if (isBundleEligible(item.product)) return 0
+  const rest = lineBasePrice(item.product, item.selectedSize, item.selectedColor) + garmentTierUpcharge(item.selectedTier) + addonsUnitTotal(item.selectedAddons)
+  return -Math.min(-delta, rest)
 }
 
 /** The shopper's own choices on a cart line, in plain words (never a code like front_image). */
@@ -42,7 +50,7 @@ function choiceChips(item: CartItem): string[] {
   }
   if (item.selectedSize) {
     const plus = sizeUpcharge(item)
-    chips.push(plus > 0 ? `${item.selectedSize} (${formatPriceDelta(plus)})` : item.selectedSize)
+    chips.push(plus ? `${item.selectedSize} (${formatPriceDelta(plus)})` : item.selectedSize)
   }
   if (item.selectedColor) chips.push(getColorName(item.selectedColor))
   const place = printLocationLabel(item.printLocation)
