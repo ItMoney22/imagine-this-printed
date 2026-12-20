@@ -15,7 +15,7 @@ import {
   sendOrderDeliveredEmail,
   sendItcPurchaseEmail
 } from '../utils/email.js'
-import { calculateOrderPricing, evaluateCheckoutAmount, pricingItemsFromCart, type PricingCartItem } from '../services/order-pricing.js'
+import { addonsUnitCents, calculateOrderPricing, evaluateCheckoutAmount, pricingItemsFromCart, type PricingCartItem } from '../services/order-pricing.js'
 import { blankUnitPriceDollars, blankPricingOf, isBlankGarmentMeta } from '../shared/blank-pricing.js'
 import { parseTeamTemplate, sanitizeValues } from '../shared/team-template.js'
 import { renderOrGetCached, pressPlatePath } from '../services/team-plate/plate-store.js'
@@ -212,14 +212,33 @@ function lineUnitPriceDollars(item: any): number {
   return fromTable ?? base
 }
 
+/**
+ * A line as the server CHARGED it (task 7252c11a). `lineCents` is the pricing
+ * engine's own split of the subtotal (calculateOrderPricing), so a cart that
+ * says $9,999 on a $25 tee records $25 here, and so does the designer's cut
+ * that creator-margins.ts works out from order_items.unit_price. unit is per
+ * unit WITHOUT add-ons (they sit in addonUnit, as they always have), and
+ * subtotal is the line's exact share of the charge. Null when no engine price
+ * was passed: the old cart-copy record below, for callers with no pricing.
+ */
+function chargedLine(item: any, index: number, lineCents?: number[] | null): { unit: number; addonUnit: number; subtotal: number } | null {
+  const cents = lineCents?.[index]
+  if (!lineCents || typeof cents !== 'number' || !Number.isFinite(cents)) return null
+  // The quantity the engine priced (it floors), so a line can't say more units than were paid for.
+  const qty = Math.max(1, Math.floor(Number(item?.quantity) || 1))
+  const addonCents = addonsUnitCents(Array.isArray(item?.selectedAddons) ? item.selectedAddons.map((a: any) => a?.id) : [])
+  const unitCents = Math.max(0, Math.round(cents / qty) - addonCents)
+  return { unit: unitCents / 100, addonUnit: addonCents / 100, subtotal: cents / 100 }
+}
+
 // Durable cart snapshot stored on orders.metadata.items — what MyOrders and
 // the print bridge read for items that have no products row (custom items).
-function snapshotCartItems(items: any[] | undefined | null) {
+function snapshotCartItems(items: any[] | undefined | null, lineCents?: number[] | null) {
   return (items || []).map((i: any, index: number) => ({
     id: i.product?.id ?? null,
     name: i.product?.name ?? null,
-    price: lineUnitPriceDollars(i),
-    quantity: i.quantity || 1,
+    price: chargedLine(i, index, lineCents)?.unit ?? lineUnitPriceDollars(i),
+    quantity: chargedLine(i, index, lineCents) ? Math.max(1, Math.floor(Number(i.quantity) || 1)) : i.quantity || 1,
     image: i.product?.images?.[0] ?? null,
     size: i.selectedSize ?? null,
     color: i.selectedColor ?? null,
@@ -480,15 +499,18 @@ async function petOrnamentForLine(
 
 // Exported for unit testing: this is where a client-supplied print file URL
 // has to be ignored and the press file re-rendered server-side.
-export async function replaceOrderItems(orderId: string, items: any[] | undefined | null, req: Request) {
+// `lineCents` is calculateOrderPricing's per-line split; pass it, so the line
+// records what was charged rather than the cart's copy of the price.
+export async function replaceOrderItems(orderId: string, items: any[] | undefined | null, req: Request, lineCents?: number[] | null) {
   if (!items || items.length === 0) return
   const personalized = await personalizationForItems(orderId, items, req)
   const rows = items.map((item: any, itemIndex: number) => {
     const rawId = item.product?.id != null ? String(item.product.id) : null
-    const qty = item.quantity || 1
-    const addonUnit = addonsUnitTotal(item)
+    const charged = chargedLine(item, itemIndex, lineCents)
+    const qty = charged ? Math.max(1, Math.floor(Number(item.quantity) || 1)) : item.quantity || 1
+    const addonUnit = charged ? charged.addonUnit : addonsUnitTotal(item)
     const hasAddons = Array.isArray(item.selectedAddons) && item.selectedAddons.length > 0
-    const unitPrice = lineUnitPriceDollars(item)
+    const unitPrice = charged ? charged.unit : lineUnitPriceDollars(item)
     const stand = isQrStandLineId(rawId) ? qrStandLineMeta(item, itemIndex) : null
     return {
       order_id: orderId,
@@ -498,7 +520,7 @@ export async function replaceOrderItems(orderId: string, items: any[] | undefine
       unit_price: unitPrice,
       // Line subtotal includes per-unit add-ons so it reconciles with the
       // amount charged (which already folds add-ons in).
-      subtotal: (unitPrice + addonUnit) * qty,
+      subtotal: charged ? charged.subtotal : (unitPrice + addonUnit) * qty,
       metadata: {
         client_product_id: rawId,
         image_url: item.product?.images?.[0] ?? null,
@@ -716,7 +738,7 @@ router.post('/checkout-payment-intent', optionalAuth, async (req: Request, res: 
           .single()
         const mergedMetadata = {
           ...(existingOrder?.metadata && typeof existingOrder.metadata === 'object' ? existingOrder.metadata : {}),
-          items: snapshotCartItems(items),
+          items: snapshotCartItems(items, pricing.lineCents),
           itc_credit_amount: itcCreditAmount || 0,
           itc_credit_usd: itcCreditUSD || 0,
           // Re-snapshotted on every update: a customer who switches from
@@ -780,7 +802,7 @@ router.post('/checkout-payment-intent', optionalAuth, async (req: Request, res: 
         }
 
         // Re-sync line items to the current cart
-        await replaceOrderItems(existingOrderId, items, req)
+        await replaceOrderItems(existingOrderId, items, req, pricing.lineCents)
 
         req.log?.info({
           paymentIntentId: existingPaymentIntentId,
@@ -838,7 +860,7 @@ router.post('/checkout-payment-intent', optionalAuth, async (req: Request, res: 
         source: 'web',
         attribution: sanitizedAttribution ?? { ...DIRECT_ATTRIBUTION },
         metadata: {
-          items: snapshotCartItems(items),
+          items: snapshotCartItems(items, pricing.lineCents),
           itc_credit_amount: itcCreditAmount || 0,
           itc_credit_usd: itcCreditUSD || 0,
           shipping: snapshotShippingChoice({
@@ -863,7 +885,7 @@ router.post('/checkout-payment-intent', optionalAuth, async (req: Request, res: 
     }
 
     // Create order items (schema-safe; errors logged inside, never silent)
-    await replaceOrderItems(order.id, items, req)
+    await replaceOrderItems(order.id, items, req, pricing.lineCents)
 
     // Build description from items
     const itemDescriptions = items?.map((item: any) =>

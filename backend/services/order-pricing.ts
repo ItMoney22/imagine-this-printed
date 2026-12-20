@@ -115,6 +115,12 @@ const KNOWN_ADDONS_CENTS: Record<string, number> = {
   ...TOY_ADDONS_CENTS
 }
 
+/** A line's add-ons per unit, at the prices this engine charges. Unknown ids
+ *  count nothing here (the engine refuses them, so no paid order has one). */
+export function addonsUnitCents(addonIds: (string | null | undefined)[] | null | undefined): number {
+  return (addonIds || []).reduce((sum, id) => sum + (id ? KNOWN_ADDONS_CENTS[id] ?? 0 : 0), 0)
+}
+
 // Mirrors src/lib/garment-tiers.ts GARMENT_TIERS upcharges (dollars → cents).
 // Shirt quality upsell: base catalog price = the standard blank; premium
 // blanks add a fixed per-unit upcharge. Unrecognized tier = hard pricing
