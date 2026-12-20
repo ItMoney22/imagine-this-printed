@@ -2,6 +2,7 @@
 
 import Replicate from 'replicate';
 import { transparentFraction } from './bg-key.js';
+import { trimMarginsToSquare, trimsMargins } from './trim-margins.js';
 import { removeBackgroundToBuffer } from './background-removal.js';
 import { createClient } from '@supabase/supabase-js';
 import { pricingService } from './imagination-pricing.js';
@@ -125,6 +126,31 @@ async function persistToGCS(url: string, userId: string, folder: 'mockups' | 'de
     console.error(`[imagination-ai] ⚠️ Failed to persist to GCS:`, error.message);
     // Return original URL as fallback - better than nothing
     return url;
+  }
+}
+
+/**
+ * persistToGCS for an engine that draws its art small in the frame (task
+ * ced65de5): crop to the art and square it on its own field first, so the sheet
+ * and the print file size the ART, not the empty field. Any failure falls back
+ * to the untrimmed picture; the customer never loses it.
+ */
+async function persistTrimmedToGCS(url: string, userId: string): Promise<string> {
+  try {
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error(`fetch ${resp.status}`);
+    const result = await trimMarginsToSquare(Buffer.from(await resp.arrayBuffer()));
+    if (!result.trimmed) {
+      console.log(`[imagination-ai] trim skipped: ${result.reason}`);
+      return persistToGCS(url, userId, 'ai-generated');
+    }
+    const filename = `ai-generated-${Date.now()}-${Math.random().toString(36).substring(7)}.png`;
+    const up = await uploadImageFromBuffer(result.buffer, `users/${userId}/ai-generated/${filename}`, 'image/png');
+    console.log(`[imagination-ai] trimmed margins: ${result.reason}`);
+    return up.publicUrl;
+  } catch (error: any) {
+    console.error('[imagination-ai] trim failed, keeping the full frame:', error.message);
+    return persistToGCS(url, userId, 'ai-generated');
   }
 }
 
@@ -809,7 +835,9 @@ export class ImaginationAIService {
             failures.push({ modelId: r.modelId, error: r.error || 'Generation failed' });
             return;
           }
-          const persistedUrl = await persistToGCS(r.url, userId, 'ai-generated');
+          const persistedUrl = trimsMargins(r.modelId)
+            ? await persistTrimmedToGCS(r.url, userId)
+            : await persistToGCS(r.url, userId, 'ai-generated');
           if (!persistedUrl) {
             failures.push({ modelId: r.modelId, error: 'GCS persistence returned empty URL' });
             return;
