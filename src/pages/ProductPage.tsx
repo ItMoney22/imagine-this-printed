@@ -1026,7 +1026,7 @@ const ProductPage: React.FC = () => {
                 </div>
                 {tierUpcharge > 0 && (
                   <p className="text-xs text-muted mt-1.5">
-                    Unit price with this blank: <span className="text-text font-semibold">${(product.price + tierUpcharge).toFixed(2)}</span>
+                    Unit price with this blank: <span className="text-text font-semibold">${(sizedPrice + tierUpcharge).toFixed(2)}</span>
                   </p>
                 )}
               </div>
