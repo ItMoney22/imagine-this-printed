@@ -7,6 +7,16 @@ APPLIED/MISSING claim below comes from a live `information_schema` / `pg_proc`
 from reading file contents and assuming. No migration was applied, no `supabase
 db push`/`db reset` was run, nothing was written to the live database.
 
+## 2026-12-20 — Edit Profile Save: `20261220010000_user_profiles_social_twitter_instagram.sql` NOT APPLIED, apply now, no deploy needed (Iahhm, Watchtower `9e690330`)
+
+- OUTAGE FIX. `POST /api/profile/update` writes `social_twitter` and `social_instagram`, which live `user_profiles` never had
+  (PGRST204), so every customer's Save on Edit Profile and on the My Profile panel is a 500. Adds both as nullable text, no
+  default, no backfill; anon gets no column SELECT (base-table SELECT was already revoked); `public_profiles` view unchanged;
+  ends with `NOTIFY pgrst, 'reload schema'`. Proven on PGlite: applied twice (idempotent), both columns nullable text,
+  `has_column_privilege('anon', ...)` false for both, an update writing both empty strings succeeds. Route test:
+  `backend/routes/user.profile-update.test.ts`. After applying, `cols.mjs` should print "missing that the save writes: none".
+  Rollback is in the file header (only after the route stops writing the columns).
+
 ## 2026-12-19 — room / wall shot 10 ITC: `20261219230000_room_shot_10_itc.sql` APPLIED + TRACKED (Marcus Wolfe, Watchtower `029fb6f3`)
 
 - **APPLIED LIVE** 2026-12-19 21:40Z on David's yes, dry-run in a rolled-back transaction first, then one transaction with the

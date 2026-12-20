@@ -35,6 +35,7 @@ const ProfileEdit: React.FC = () => {
   const [profileImage, setProfileImage] = useState<File | null>(null)
   const [previewUrl, setPreviewUrl] = useState<string>('')
   const [error, setError] = useState<string | null>(null)
+  const [saveError, setSaveError] = useState<string | null>(null)
 
   useEffect(() => {
     if (user) {
@@ -156,6 +157,7 @@ const ProfileEdit: React.FC = () => {
   const saveProfile = async () => {
     try {
       setIsSaving(true)
+      setSaveError(null)
       setError(null)
 
       if (!user) {
@@ -236,7 +238,8 @@ const ProfileEdit: React.FC = () => {
       }
     } catch (error: any) {
       console.error('[ProfileEdit] Error saving profile:', error)
-      setError('Failed to save profile: ' + (error.response?.data?.error || error.message))
+      // Shown beside the Save button: the page-top box is off screen when Save is pressed.
+      setSaveError("We couldn't save your profile. Please try again in a minute.")
     } finally {
       setIsSaving(false)
     }
@@ -546,6 +549,11 @@ const ProfileEdit: React.FC = () => {
           </div>
         </div>
 
+        {saveError && (
+          <div role="alert" className="px-6 py-3 border-t border-red-200 bg-red-50">
+            <p className="text-sm text-red-800">{saveError}</p>
+          </div>
+        )}
         <div className="px-6 py-4 border-t border-border flex items-center justify-between bg-secondary/20">
           <button
             onClick={() => navigate('/account/profile')}
