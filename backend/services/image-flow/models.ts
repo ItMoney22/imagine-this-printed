@@ -166,7 +166,8 @@ export const MODELS: ImageModel[] = [
     provider: 'replicate',
     tier: 'hero',
     label: 'Wan 2.7 Image Pro',
-    costPerImageUsd: 0.08,
+    // $0.03 flat per image on Replicate's page (read 2026-12-19, task b808194f); it said 0.08 here.
+    costPerImageUsd: 0.03,
     approxSeconds: 30,
     strengths: ['photoreal-product', 'stylized', 'edit', 'multi-image', 'text-in-image'],
     unifiedGenAndEdit: true,
@@ -204,7 +205,8 @@ export const MODELS: ImageModel[] = [
     provider: 'replicate',
     tier: 'hero',
     label: 'Seedream 4.5',
-    costPerImageUsd: 0.03,
+    // $0.04 per image on Replicate's page (read 2026-12-19, task b808194f).
+    costPerImageUsd: 0.04,
     approxSeconds: 8,
     strengths: ['stylized', 'photoreal-product', 'text-in-image'],
     notes: 'ByteDance Seedream 4.5 — strong all-rounder for bold graphic + illustrative work.',
@@ -226,13 +228,28 @@ export const MODELS: ImageModel[] = [
 
   // --- TEXT-IN-IMAGE ---
   {
-    // In for v3 Quality on customer pictures (David 2026-12-19): $0.09 kept 14% of 15 ITC at the
-    // deepest pack, this keeps 71%. On the same five word prompts it spelled 6 of 10 right and
-    // Quality 3 of 5 (task fc7f2a41). Both miss on long phrases.
+    // In for v3 Turbo on customer pictures (task b808194f, 2026-12-19): same $0.03, and on 8 new
+    // word prompts x 2 pictures it spelled 14 of 16 right where v3 Turbo got 4 of 16. Solid
+    // background on 16 of 16 (v3 Turbo 15). Draws 2048 px; takes `resolution`, not aspect_ratio,
+    // and has no image input. It draws the art smaller in the frame than v3 does.
+    id: 'ideogram-ai/ideogram-v4-turbo',
+    provider: 'replicate',
+    tier: 'text-in-image',
+    label: 'Ideogram v4 Turbo',
+    costPerImageUsd: 0.03,
+    approxSeconds: 9,
+    strengths: ['text-in-image'],
+    promptCraft:
+      "Text king. Put exact headline in double quotes at the top. Then describe the visual. Specify font vibe (serif, sans, script).",
+  },
+  {
+    // Was the customer word engine 2026-12-19 (task fc7f2a41) until v4 Turbo out-spelled it.
+    // Kept so an admin can still cast it by id and old jobs still find it.
     id: 'ideogram-ai/ideogram-v3-turbo',
     provider: 'replicate',
     tier: 'text-in-image',
     label: 'Ideogram v3 Turbo',
+    adminCastOnly: true,
     costPerImageUsd: 0.03,
     approxSeconds: 8,
     strengths: ['text-in-image'],
@@ -487,6 +504,7 @@ const BRAND_NAMES: Record<string, string> = {
   'xai/grok-imagine-image': 'Imagine Spark',
   'recraft-ai/recraft-v4': 'Imagine Vector',
   'wan-video/wan-2.7-image-pro': 'Imagine HiFi',
+  'ideogram-ai/ideogram-v4-turbo': 'Imagine Type',
   'ideogram-ai/ideogram-v3-turbo': 'Imagine Type',
   'ideogram-ai/ideogram-v3-quality': 'Imagine Type',
   'bytedance/seedream-4.5': 'Imagine Dream',

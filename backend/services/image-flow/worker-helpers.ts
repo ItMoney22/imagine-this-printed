@@ -111,7 +111,7 @@ export interface MultiGenerateResult {
  * Pick the best 4 models for this brief. Strengths are matched against intent
  * signals in the prompt (text-in-image, cartoon/stylized, photoreal), with a
  * cost and latency bias so cheaper, faster models win ties — e.g. a generic
- * brief drops the $0.08/30s model in favor of Grok at $0.02/4s.
+ * brief drops the 30s Wan model in favor of Grok at 4s.
  */
 export function pickFanOutModels(prompt: string, imageStyle?: string): string[] {
   const p = prompt.toLowerCase()
