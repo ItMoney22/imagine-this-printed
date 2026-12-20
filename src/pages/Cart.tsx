@@ -10,6 +10,9 @@ import { addonsUnitTotal, lineBasePrice, printLocationLabel, sizePriceDelta, for
 import { garmentTierUpcharge, getGarmentTier } from '../lib/garment-tiers'
 import { PRODUCT_IMAGE_FALLBACK, showProductImageFallback } from '../lib/product-image-fallback'
 import type { CartItem } from '../types'
+import { BUNDLE_DEAL, bundleLineSharesCents, isBundleEligible } from '../../backend/shared/promos'
+import { isBlankGarmentMeta } from '../../backend/shared/blank-pricing'
+import { isPlusSize, plusSizeUpchargeDollars } from '../../backend/shared/catalog-capability'
 import { QR_FIELD, QR_STAND, isQrStandLineId } from '../../backend/shared/qr-stand'
 import { parseNamePrint } from '../../backend/shared/name-print'
 import { NamePrintThumb } from '../components/NamePrintPanel'
@@ -28,6 +31,11 @@ function sizeUpcharge(item: CartItem): number {
   return item.selectedSize ? Math.max(0, sizePriceDelta(item.product, item.selectedSize)) : 0
 }
 
+/** A 2 for $25 line: the cart pools these units (CartContext calculateTotal), so the line shows its share. */
+function isBundleLine(item: CartItem): boolean {
+  return !isBlankGarmentMeta(item.product.metadata) && isBundleEligible(item.product)
+}
+
 /** The shopper's own choices on a cart line, in plain words (never a code like front_image). */
 function choiceChips(item: CartItem): string[] {
   const chips: string[] = []
@@ -40,6 +48,7 @@ function choiceChips(item: CartItem): string[] {
     chips.push(p[QR_FIELD.logoPath] ? 'Your logo in the middle' : 'No logo')
     return chips
   }
+  if (isBundleLine(item)) chips.push(BUNDLE_DEAL.label)
   if (item.selectedSize) {
     const plus = sizeUpcharge(item)
     chips.push(plus > 0 ? `${item.selectedSize} (${formatPriceDelta(plus)})` : item.selectedSize)
@@ -113,6 +122,9 @@ const Cart: React.FC = () => {
   }
 
   const count = state.items.reduce((sum, item) => sum + item.quantity, 0)
+  // 2 for $25 units are priced pooled across lines, so each bundle line shows its share of the deal
+  // (plus its own 2XL, tier and add-on extras, which the deal never covers) and the lines add up to the Subtotal.
+  const bundleShares = bundleLineSharesCents(state.items.map((item) => (isBundleLine(item) ? item.quantity : 0)), BUNDLE_DEAL.priceCents)
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10">
@@ -123,9 +135,11 @@ const Cart: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 lg:gap-8">
         <div className="lg:col-span-2">
           <ul className="space-y-3 sm:space-y-4">
-            {state.items.map((item) => {
-              const unit = lineBasePrice(item.product, item.selectedSize, item.selectedColor)
-              const line = (unit + sizeUpcharge(item) + garmentTierUpcharge(item.selectedTier) + addonsUnitTotal(item.selectedAddons)) * item.quantity
+            {state.items.map((item, index) => {
+              const extras = garmentTierUpcharge(item.selectedTier) + addonsUnitTotal(item.selectedAddons)
+              const line = isBundleLine(item)
+                ? bundleShares[index] / 100 + ((item.selectedSize && isPlusSize(item.selectedSize) ? plusSizeUpchargeDollars(item.selectedSize) : 0) + extras) * item.quantity
+                : (lineBasePrice(item.product, item.selectedSize, item.selectedColor) + sizeUpcharge(item) + extras) * item.quantity
               const gift = giftName(item)
               const petOrnament = parsePetOrnament(item.product.metadata)
               return (

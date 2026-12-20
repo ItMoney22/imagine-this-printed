@@ -45,6 +45,30 @@ export function bundleTotalCents(eligibleQty: number, unitCents: number): number
 }
 
 /**
+ * Each line's share (cents) of the pooled bundle price, so a cart can show
+ * line totals that add up to bundleTotalCents. `quantities` is one entry per
+ * cart line (0 for a line that is not bundle-eligible). Units are taken in
+ * line order: units that complete a set split BUNDLE_DEAL.priceCents between
+ * them ($12.50 each for 2 for $25), a leftover unit costs `unitCents`.
+ * The shares always sum to bundleTotalCents(sum of quantities, unitCents).
+ */
+export function bundleLineSharesCents(quantities: readonly number[], unitCents: number): number[] {
+  const qtys = quantities.map(q => (Number.isFinite(q) ? Math.max(0, Math.floor(q)) : 0))
+  const total = qtys.reduce((sum, q) => sum + q, 0)
+  const pooledUnits = Math.floor(total / BUNDLE_DEAL.qty) * BUNDLE_DEAL.qty
+  const base = Math.floor(BUNDLE_DEAL.priceCents / BUNDLE_DEAL.qty)
+  const extra = BUNDLE_DEAL.priceCents % BUNDLE_DEAL.qty
+  let unit = 0
+  return qtys.map(q => {
+    let cents = 0
+    for (let i = 0; i < q; i++, unit++) {
+      cents += unit < pooledUnits ? base + (unit % BUNDLE_DEAL.qty < extra ? 1 : 0) : unitCents
+    }
+    return cents
+  })
+}
+
+/**
  * Eligibility rule — EXACTLY what CartContext.tsx's calculateTotal has
  * checked since before this module existed: a product is eligible when
  * EITHER its top-level `isThreeForTwentyFive` flag OR
