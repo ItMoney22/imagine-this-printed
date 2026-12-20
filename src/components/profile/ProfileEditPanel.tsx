@@ -34,6 +34,7 @@ export function ProfileEditPanel({
 }: ProfileEditPanelProps) {
   const [formData, setFormData] = useState<ProfileData>(profile)
   const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
   const [uploadingAvatar, setUploadingAvatar] = useState(false)
   const [uploadingCover, setUploadingCover] = useState(false)
   const avatarInputRef = useRef<HTMLInputElement>(null)
@@ -98,6 +99,7 @@ export function ProfileEditPanel({
   const handleSave = async () => {
     try {
       setSaving(true)
+      setSaveError(null)
 
       const response = await api.post('/api/profile/update', {
         display_name: formData.display_name,
@@ -120,9 +122,12 @@ export function ProfileEditPanel({
         // Use the returned profile if available, otherwise use formData
         onProfileUpdated(response.data.profile || formData)
         onClose()
+      } else {
+        throw new Error(response.data?.error || 'Profile update was not saved')
       }
     } catch (error) {
       console.error('Failed to save profile:', error)
+      setSaveError("We couldn't save your profile. Please try again in a minute.")
     } finally {
       setSaving(false)
     }
@@ -424,6 +429,11 @@ export function ProfileEditPanel({
         </div>
 
         {/* Footer Actions */}
+        {saveError && (
+          <div role="alert" className="flex-shrink-0 bg-red-50 border-t border-red-200 px-6 py-3 text-sm text-red-800">
+            {saveError}
+          </div>
+        )}
         <div className="flex-shrink-0 bg-slate-50 border-t border-slate-200 px-6 py-4 flex gap-3">
           <button
             onClick={onClose}

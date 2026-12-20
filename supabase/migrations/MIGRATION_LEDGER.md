@@ -7,6 +7,30 @@ APPLIED/MISSING claim below comes from a live `information_schema` / `pg_proc`
 from reading file contents and assuming. No migration was applied, no `supabase
 db push`/`db reset` was run, nothing was written to the live database.
 
+## 2026-12-20 — Profile links to social_links: `20261220030000_user_profiles_social_links_backfill.sql` NOT APPLIED, apply right after the API ship (Levi James, Watchtower `0e0a201e`)
+
+- `POST /api/profile/update` now writes Twitter / Instagram / TikTok into `social_links` (jsonb, merged with the stored keys)
+  and no longer writes `social_twitter` / `social_instagram`; the public page and Edit Profile read `social_links`. This file
+  copies any value that landed in those columns (and `social_tiktok`) into `social_links` where that key is missing or blank.
+  A link already in `social_links` always wins; other keys kept. Each column is checked in `information_schema` first, so it
+  is safe whether or not `20261220010000` was applied. Proven on PGlite with and without the columns, run twice (idempotent):
+  `jobs/saturn/20261220-t0e0a201e-*.previews/backfill-proof.mjs`. Apply AFTER the API ship (before it, the old API still
+  writes the columns, so a row saved in between would need a second run; re-running is safe). The columns stay, read and
+  written by nothing; dropping them is a later clean-up.
+
+## 2026-12-20 — Edit Profile Save: `20261220010000_user_profiles_social_twitter_instagram.sql` APPLIED + TRACKED (Iahhm + Zero Nine, Watchtower `9e690330`)
+
+- **APPLIED LIVE** 2026-12-20 01:37:47Z (12/19 8:37 PM ET) by Zero Nine, dry-run in a rolled-back transaction first, then one
+  transaction with the ledger row inserted into `supabase_migrations.schema_migrations`. No deploy needed. Verified live after: 50 -> 52
+  columns, both nullable text with the same grants as `social_tiktok` (anon has no SELECT), every other value in all 10 profiles
+  unchanged, the save writes no column the table lacks. Walked on the live site as a throwaway customer (removed after): Save works on
+  `/account/profile/edit` and on the My Profile panel, photo and shipping address stay after a reload.
+- OUTAGE FIX. `POST /api/profile/update` writes `social_twitter` and `social_instagram`, which live `user_profiles` never had
+  (PGRST204), so every customer's Save on Edit Profile and on the My Profile panel was a 500. Adds both as nullable text, no
+  default, no backfill; `public_profiles` view unchanged; ends with `NOTIFY pgrst, 'reload schema'`. Safe to run twice (PGlite).
+  Route test: `backend/routes/user.profile-update.test.ts`. Rollback is in the file header (only after the route stops writing
+  the columns).
+
 ## 2026-12-19 — room / wall shot 10 ITC: `20261219230000_room_shot_10_itc.sql` APPLIED + TRACKED (Marcus Wolfe, Watchtower `029fb6f3`)
 
 - **APPLIED LIVE** 2026-12-19 21:40Z on David's yes, dry-run in a rolled-back transaction first, then one transaction with the
