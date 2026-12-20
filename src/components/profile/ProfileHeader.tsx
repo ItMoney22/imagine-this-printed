@@ -236,7 +236,7 @@ export function ProfileHeader({
                   )}
                   {profile.social_links?.twitter && (
                     <a
-                      href={profile.social_links.twitter}
+                      href={profile.social_links.twitter.startsWith('http') ? profile.social_links.twitter : `https://${profile.social_links.twitter}`}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="p-2 rounded-full bg-slate-100 text-slate-500 hover:bg-blue-50 hover:text-blue-500 transition-colors"
@@ -248,7 +248,7 @@ export function ProfileHeader({
                   )}
                   {profile.social_links?.instagram && (
                     <a
-                      href={profile.social_links.instagram}
+                      href={profile.social_links.instagram.startsWith('http') ? profile.social_links.instagram : `https://${profile.social_links.instagram}`}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="p-2 rounded-full bg-slate-100 text-slate-500 hover:bg-pink-50 hover:text-pink-500 transition-colors"
@@ -273,7 +273,7 @@ export function ProfileHeader({
                   )}
                   {profile.social_links?.tiktok && (
                     <a
-                      href={profile.social_links.tiktok}
+                      href={profile.social_links.tiktok.startsWith('http') ? profile.social_links.tiktok : `https://${profile.social_links.tiktok}`}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="p-2 rounded-full bg-slate-100 text-slate-500 hover:bg-slate-200 hover:text-slate-700 transition-colors"

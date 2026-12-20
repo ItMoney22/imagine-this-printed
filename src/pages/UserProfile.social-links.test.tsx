@@ -71,6 +71,26 @@ describe('public profile shows the links saved in social_links', () => {
     expect(b.container.querySelector('a[href="https://tiktok.com/@b"]')).toBeTruthy()
   })
 
+  it('X, Instagram and TikTok typed with no https:// open the outside site (task fc729f42)', async () => {
+    const { container } = await renderPublic({ ...PUBLIC_ROW, social_links: {
+      twitter: 'twitter.com/name', instagram: 'instagram.com/name', tiktok: 'tiktok.com/@name' } })
+    expect(container.querySelector('a[href="https://twitter.com/name"]')).toBeTruthy()
+    expect(container.querySelector('a[href="https://instagram.com/name"]')).toBeTruthy()
+    expect(container.querySelector('a[href="https://tiktok.com/@name"]')).toBeTruthy()
+    expect(container.querySelector('a[href^="twitter.com"], a[href^="instagram.com"], a[href^="tiktok.com"]')).toBeNull()
+    cleanup()
+    const b = await renderPublic({ ...PUBLIC_ROW, social_links: {}, social_tiktok: 'tiktok.com/@old' })
+    expect(b.container.querySelector('a[href="https://tiktok.com/@old"]')).toBeTruthy()
+  })
+
+  it('X, Instagram and TikTok already starting with https:// are unchanged (task fc729f42)', async () => {
+    const { container } = await renderPublic({ ...PUBLIC_ROW, social_links: {
+      twitter: 'https://x.com/name', instagram: 'https://www.instagram.com/name', tiktok: 'https://www.tiktok.com/@name' } })
+    expect(container.querySelector('a[href="https://x.com/name"]')).toBeTruthy()
+    expect(container.querySelector('a[href="https://www.instagram.com/name"]')).toBeTruthy()
+    expect(container.querySelector('a[href="https://www.tiktok.com/@name"]')).toBeTruthy()
+  })
+
   it('no links stored: no link icons, no crash', async () => {
     const { container } = await renderPublic({ ...PUBLIC_ROW, social_links: null })
     expect(container.querySelector('a[href*="x.com"]')).toBeNull()
