@@ -9,7 +9,7 @@ import { verifyOrderStatusToken } from '../utils/order-status-token.js'
 import { resolveCarrier } from '../utils/carrier-tracking.js'
 import { sendOrderShippedEmail } from '../utils/email.js'
 import { WAREHOUSE_ADDRESS_FROM } from './shipping.js'
-import { buyLabel, createShipment, isQuotableRate, shippoConfigured } from '../services/shippo.js'
+import { buyLabel, createShipment, isQuotableRate, carrierConfigured } from '../services/shippo.js'
 import { syncOrderTracking } from '../services/order-tracking-sync.js'
 import {
   makeTrackingSyncDeps,
@@ -1088,13 +1088,13 @@ router.post('/:orderId/shipping-label', requireAuth, requireRole(['admin', 'mana
     // Mock mode — keeps the admin flow usable without a token, exactly as the
     // old browser code did. Deliberately does NOT touch the order: a fake
     // tracking number on a real order would surface to the customer.
-    if (!shippoConfigured()) {
-      console.warn('[orders/shipping-label] SHIPPO_API_TOKEN not set — returning a demo label, order not updated')
+    if (!carrierConfigured()) {
+      console.warn('[orders/shipping-label] EASYPOST_API_KEY not set — returning a demo label, order not updated')
       return res.json({
         ok: true,
         mock: true,
         persisted: false,
-        message: 'Shippo is not configured on the server (SHIPPO_API_TOKEN). This is a demo label and the order was not updated.',
+        message: 'No carrier account is set up on the server (EASYPOST_API_KEY). This is a demo label and the order was not updated.',
         label: {
           labelUrl: 'https://shippo-delivery-east.s3.amazonaws.com/mock-label.pdf',
           trackingNumber: 'MOCK123456789',
@@ -1109,11 +1109,11 @@ router.post('/:orderId/shipping-label', requireAuth, requireRole(['admin', 'mana
     }
 
     // 1. Create the shipment to get live rates.
-    const shipment = await createShipment({ addressFrom: WAREHOUSE_ADDRESS_FROM, addressTo, weightLb: weight })
+    const shipment = await createShipment({ addressFrom: WAREHOUSE_ADDRESS_FROM, addressTo, weightLb: weight, reference: order.order_number || orderId })
 
     if (!shipment.ok) {
-      console.error('[orders/shipping-label] Shippo /shipments failed:', shipment.status, shipment.detail)
-      return res.status(502).json({ error: `Shippo could not create the shipment (${shipment.status})` })
+      console.error('[orders/shipping-label] carrier shipment failed:', shipment.status, shipment.detail)
+      return res.status(502).json({ error: `The carrier could not create the shipment (${shipment.status})` })
     }
 
     const allRates = shipment.rates || []
@@ -1121,8 +1121,8 @@ router.post('/:orderId/shipping-label', requireAuth, requireRole(['admin', 'mana
     const candidates = usable.length > 0 ? usable : allRates
 
     if (candidates.length === 0) {
-      console.error('[orders/shipping-label] Shippo returned no rates for order', orderId)
-      return res.status(502).json({ error: 'No carrier rates available for this address. Check the USPS/UPS carrier accounts connected in Shippo.' })
+      console.error('[orders/shipping-label] no carrier rates for order', orderId)
+      return res.status(502).json({ error: 'No carrier rates available for this address. Check the carrier accounts in EasyPost.' })
     }
 
     // Caller may pin a rate; otherwise buy the cheapest usable one.
@@ -1138,7 +1138,7 @@ router.post('/:orderId/shipping-label', requireAuth, requireRole(['admin', 'mana
     const bought = await buyLabel(chosen.object_id)
 
     if (!bought.ok) {
-      console.error('[orders/shipping-label] Shippo /transactions failed:', bought.status, bought.error)
+      console.error('[orders/shipping-label] label purchase failed:', bought.status, bought.error)
       return res.status(502).json({ error: bought.error })
     }
     const transaction = bought.transaction

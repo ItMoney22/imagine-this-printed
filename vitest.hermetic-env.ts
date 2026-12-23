@@ -27,6 +27,7 @@ const REAL_KEYS = [
   'SHIPPO_API_KEY',
   // ITP's real Shippo variable (services/shippo.ts): a live token buys real labels.
   'SHIPPO_API_TOKEN',
+  'EASYPOST_API_KEY',
   'ETSY_KEYSTRING',
   'ETSY_SHARED_SECRET',
   'TURNSTILE_SECRET_KEY',

@@ -37,7 +37,7 @@ console.log('- SUPABASE_SERVICE_ROLE_KEY:', process.env.SUPABASE_SERVICE_ROLE_KE
 console.log('- REPLICATE_API_TOKEN:', process.env.REPLICATE_API_TOKEN ? 'Set' : 'MISSING')
 console.log('- OPENAI_API_KEY:', process.env.OPENAI_API_KEY ? 'Set' : 'MISSING')
 console.log('- RESEND_API_KEY:', process.env.RESEND_API_KEY ? 'Set' : 'MISSING (seller reminders off)')
-console.log('- SHIPPO_API_TOKEN:', process.env.SHIPPO_API_TOKEN ? 'Set' : 'MISSING (live delivery tracking off)')
+console.log('- Carrier key (EASYPOST_API_KEY):', process.env.EASYPOST_API_KEY || process.env.SHIPPO_API_TOKEN ? 'Set' : 'MISSING (live delivery tracking off)')
 console.log('=================================')
 
 startWorker()

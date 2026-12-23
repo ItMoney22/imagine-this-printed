@@ -172,8 +172,8 @@ export function startDeliveryTrackingSweep(): void {
     console.log('[delivery-sweep] disabled (DELIVERY_SWEEP_ENABLED=false)')
     return
   }
-  if (!process.env.SHIPPO_API_TOKEN) {
-    console.log('[delivery-sweep] SHIPPO_API_TOKEN not set — live tracking is off, orders stay on manual Delivered')
+  if (!process.env.EASYPOST_API_KEY && !process.env.SHIPPO_API_TOKEN) {
+    console.log('[delivery-sweep] EASYPOST_API_KEY not set — live tracking is off, orders stay on manual Delivered')
     return
   }
 

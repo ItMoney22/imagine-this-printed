@@ -25,6 +25,8 @@ export interface CarrierInfo {
    * there is no live status to fetch — only the deep link above.
    */
   shippoCarrier: string | null
+  /** EasyPost's name for this carrier, for its tracker API; null when we can't identify the carrier. */
+  easypostCarrier: string | null
 }
 
 type UrlBuilder = (tracking: string) => string
@@ -72,6 +74,16 @@ const SHIPPO_CARRIER_TOKENS: Record<string, string> = {
   ontrac: 'ontrac',
   lasership: 'lasership',
   canadapost: 'canada_post',
+}
+
+const EASYPOST_CARRIERS: Record<string, string> = {
+  ups: 'UPS',
+  usps: 'USPS',
+  fedex: 'FedEx',
+  dhl: 'DHLExpress',
+  ontrac: 'OnTrac',
+  lasership: 'LaserShip',
+  canadapost: 'CanadaPost',
 }
 
 // The carrier column is free text — admins type "UPS Ground", Shippo sends
@@ -128,6 +140,7 @@ export function resolveCarrier(tracking: string, carrier?: string | null): Carri
       trackingUrl: CARRIERS[key].url(t),
       resolved: true,
       shippoCarrier: SHIPPO_CARRIER_TOKENS[key] || null,
+      easypostCarrier: EASYPOST_CARRIERS[key] || null,
     }
   }
 
@@ -136,6 +149,7 @@ export function resolveCarrier(tracking: string, carrier?: string | null): Carri
     trackingUrl: `https://www.google.com/search?q=${encodeURIComponent(`track package ${t}`)}`,
     resolved: false,
     shippoCarrier: null,
+    easypostCarrier: null,
   }
 }
 

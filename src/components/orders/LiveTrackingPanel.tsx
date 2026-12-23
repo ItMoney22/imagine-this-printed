@@ -175,7 +175,7 @@ export const LiveTrackingPanel: React.FC<Props> = ({ orderId, trackingNumber, on
       {unavailable && (
         <p className="text-xs text-muted">
           {data?.reason === 'no_token'
-            ? 'Live tracking is off (no Shippo token on this environment) — the carrier link below still works.'
+            ? 'Live tracking is off (no carrier account on this environment) — the carrier link below still works.'
             : 'Could not tell which carrier this number belongs to, so there is no live status. Set the carrier above to fix it.'}
         </p>
       )}

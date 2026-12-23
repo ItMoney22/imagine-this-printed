@@ -776,7 +776,7 @@ describe('refundShippingLabels', () => {
     const callsAfterFirst = shippo.calls.length
     const second = await refundShippingLabels(ORDER_ID, undefined, db, shippo)
 
-    expect(second).toMatchObject({ ok: true, skipped: true, reason: 'already handed back to Shippo' })
+    expect(second).toMatchObject({ ok: true, skipped: true, reason: 'already handed back to the carrier account' })
     expect(shippo.calls).toHaveLength(callsAfterFirst)
   })
 

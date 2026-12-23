@@ -156,8 +156,8 @@ export interface StorePackageQuote {
   service: string
   name: string
   weightLb: number
-  /** 'shippo' = a live rate; 'estimate' = the weight-aware fallback. */
-  source: 'shippo' | 'estimate'
+  /** 'easypost' or 'shippo' = a live rate; 'estimate' = the weight-aware fallback. */
+  source: 'easypost' | 'shippo' | 'estimate'
 }
 
 export interface StoreShippingQuoteClaims {

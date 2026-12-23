@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { combineOptions, isShippoLabelUrl, packageWeights, readUsAddress } from './vendor-store-shipping.js'
+import { combineOptions, isLabelUrl, packageWeights, readUsAddress } from './vendor-store-shipping.js'
 import { signStoreShippingQuote, verifyStoreShippingQuote } from './shipping-quote.js'
 import type { QuotedRate } from './shippo.js'
 
@@ -74,11 +74,13 @@ describe('addresses and packages', () => {
     expect(packageWeights([{ kind: 'itp', quantity: 3 }])).toEqual({ own: null, itp: 1.5 })
   })
 
-  it('only ever fetches a label from Shippo’s own file hosts', () => {
-    expect(isShippoLabelUrl('https://deliver.goshippo.com/abc.pdf?Expires=1')).toBe(true)
-    expect(isShippoLabelUrl('https://shippo-delivery-east.s3.amazonaws.com/abc.pdf')).toBe(true)
-    expect(isShippoLabelUrl('http://deliver.goshippo.com/abc.pdf')).toBe(false)
-    expect(isShippoLabelUrl('https://evil.example.com/shippo.pdf')).toBe(false)
-    expect(isShippoLabelUrl('https://169.254.169.254/latest')).toBe(false)
+  it('only ever fetches a label from the carrier accounts’ own file hosts', () => {
+    expect(isLabelUrl('https://deliver.goshippo.com/abc.pdf?Expires=1')).toBe(true)
+    expect(isLabelUrl('https://shippo-delivery-east.s3.amazonaws.com/abc.pdf')).toBe(true)
+    expect(isLabelUrl('https://easypost-files.s3.us-west-2.amazonaws.com/files/postage_label/a.pdf')).toBe(true)
+    expect(isLabelUrl('https://easypost-files.evil.com/a.pdf')).toBe(false)
+    expect(isLabelUrl('http://deliver.goshippo.com/abc.pdf')).toBe(false)
+    expect(isLabelUrl('https://evil.example.com/shippo.pdf')).toBe(false)
+    expect(isLabelUrl('https://169.254.169.254/latest')).toBe(false)
   })
 })

@@ -593,7 +593,7 @@ const OrderManagement: React.FC = () => {
       if (isMock) {
         toast.warning(
           'Demo label only — nothing was purchased',
-          result?.message || 'Shippo is not configured on the server, so no label was bought and the order was not updated.'
+          result?.message || 'No carrier account is set up on the server, so no label was bought and the order was not updated.'
         )
       } else if (result?.alreadyPurchased) {
         toast.info('Label already purchased', `This order already has a label${label.trackingNumber ? ` — tracking #${label.trackingNumber}` : ''}.`)
@@ -1515,7 +1515,7 @@ const OrderManagement: React.FC = () => {
                   Shipping &amp; Tracking
                 </h4>
                 <p className="text-xs text-muted mb-3">
-                  Paste the tracking number from any label - post office counter, Shippo, UPS Store.
+                  Paste the tracking number from any label - post office counter, EasyPost, UPS Store.
                   Saving it emails the customer a tracking link and marks the order shipped.
                 </p>
 
@@ -1709,7 +1709,7 @@ const OrderManagement: React.FC = () => {
                     <div>
                       <h4 className="text-sm font-semibold text-amber-900 dark:text-amber-300">Demo mode — no label will be purchased</h4>
                       <p className="text-sm text-amber-700 dark:text-amber-400 mt-1">
-                        The server reported that Shippo is not configured (<code>SHIPPO_API_TOKEN</code>).
+                        The server reported that no carrier account is set up (<code>EASYPOST_API_KEY</code>).
                         Labels come back as placeholders and the order is left untouched.
                       </p>
                     </div>

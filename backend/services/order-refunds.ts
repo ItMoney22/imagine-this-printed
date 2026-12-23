@@ -63,7 +63,7 @@
 import { supabase as realSupabase } from '../lib/supabase.js'
 import { addToWallet, clawBackFromWallet, type WalletWriteFailed } from './itc-wallet.js'
 import { reverseStoreReferralCut } from './store-referral.js'
-import { labelTrackingStatus, refundLabel, shippoConfigured, SCANNED_TRACKING_STATUSES } from './shippo.js'
+import { labelTrackingStatus, refundLabel, carrierConfigured, SCANNED_TRACKING_STATUSES } from './shippo.js'
 
 /** Minimal structural type of the Supabase client bits this module uses. */
 export type RefundDb = {
@@ -889,7 +889,7 @@ export type LabelRefunder = {
   trackingStatus: (transactionId: string) => Promise<string | null>
   refund: typeof refundLabel
 }
-const realLabelRefunder: LabelRefunder = { configured: shippoConfigured, trackingStatus: labelTrackingStatus, refund: refundLabel }
+const realLabelRefunder: LabelRefunder = { configured: carrierConfigured, trackingStatus: labelTrackingStatus, refund: refundLabel }
 
 /** What the label step stamps on a label as label.refund. */
 export interface LabelRefundStamp {
@@ -940,11 +940,11 @@ export async function refundShippingLabels(
     }
     const open = labels.filter(l => !LABEL_REFUND_SETTLED.has(String(l.label.refund?.status || '').toUpperCase()))
     if (open.length === 0) {
-      return { ok: true, skipped: true, reason: 'already handed back to Shippo' }
+      return { ok: true, skipped: true, reason: 'already handed back to the carrier account' }
     }
     const transactions = open.map(l => ({ label: l.slot, transactionId: l.label.transaction_id as string }))
     if (!shippo.configured()) {
-      return { ok: false, skipped: false, reason: 'SHIPPO_API_TOKEN is not set: refund the label in Shippo by hand', details: { transactions } }
+      return { ok: false, skipped: false, reason: 'No carrier account is set (EASYPOST_API_KEY): refund the label by hand', details: { transactions } }
     }
 
     const stamps: Partial<Record<'seller' | 'itp', LabelRefundStamp>> = {}

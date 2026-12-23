@@ -11,6 +11,7 @@ import {
   labelCentsOf,
   quoteRates,
   type QuotedRate,
+  type RateSource,
   type ShippoAddress
 } from './shippo.js'
 import { computeCartWeightLb, signStoreShippingQuote, type StorePackageQuote } from './shipping-quote.js'
@@ -82,7 +83,7 @@ export type ShippingOption = {
 const displayName = (r: QuotedRate) => (r.name.toLowerCase().startsWith(r.provider.toLowerCase()) ? r.name : `${r.provider} ${r.name}`)
 const cheapest = (rates: QuotedRate[]) => [...rates].sort((a, b) => a.chargeCents - b.chargeCents)[0]
 
-type Side = { rates: QuotedRate[]; source: 'shippo' | 'estimate'; weightLb: number }
+type Side = { rates: QuotedRate[]; source: RateSource; weightLb: number }
 
 /**
  * The buyer's choices: one per service both packages can ship by (USPS Ground Advantage for both, Priority for
@@ -126,7 +127,7 @@ export async function quoteStoreShipping(input: {
   warehouse: ShippoAddress
   shipTo: ShipAddress
   weights: { own: number | null; itp: number | null }
-}): Promise<{ options: ShippingOption[]; source: 'shippo' | 'estimate' }> {
+}): Promise<{ options: ShippingOption[]; source: RateSource }> {
   const to = toShippoAddress(input.shipTo)
   const [own, itp] = await Promise.all([
     input.weights.own == null ? null : quoteRates({
@@ -138,7 +139,8 @@ export async function quoteStoreShipping(input: {
       .then(q => ({ ...q, weightLb: input.weights.itp! }))
   ])
   const options = combineOptions({ slug: input.slug, zip: input.shipTo.zip, own, itp })
-  const source = [own, itp].every(s => !s || s.source === 'shippo') ? 'shippo' : 'estimate'
+  const sources = [own, itp].flatMap(s => (s ? [s.source] : []))
+  const source = sources.includes('estimate') || !sources.length ? 'estimate' : sources[0]
   return { options, source }
 }
 
@@ -170,8 +172,8 @@ export async function buySellerLabel(input: {
   reference: string
   purchasedBy: string | null
 }): Promise<{ ok: true; label: SellerLabel } | { ok: false; error: string }> {
-  const shipment = await createShipment({ addressFrom: toShippoAddress(input.shipFrom), addressTo: input.shipTo, weightLb: input.weightLb })
-  if (!shipment.ok) return { ok: false, error: `Shippo could not set up the shipment (${shipment.status}). Check your ship-from address in Settings.` }
+  const shipment = await createShipment({ addressFrom: toShippoAddress(input.shipFrom), addressTo: input.shipTo, weightLb: input.weightLb, reference: input.reference })
+  if (!shipment.ok) return { ok: false, error: `The carrier could not set up the shipment (${shipment.status}). Check your ship-from address in Settings.` }
   const usable = shipment.rates.filter(isQuotableRate)
   const pool = usable.length ? usable : shipment.rates
   if (!pool.length) return { ok: false, error: 'No carrier can take this package right now. Check both addresses and try again.' }
@@ -198,11 +200,13 @@ export async function buySellerLabel(input: {
   }
 }
 
-/** A label link is only ever fetched from Shippo's own file hosts. */
-export const isShippoLabelUrl = (url: unknown): url is string => {
+/** A label link is only ever fetched from the carrier account's own file hosts (EasyPost's, and Shippo's for older labels). */
+export const isLabelUrl = (url: unknown): url is string => {
   try {
     const u = new URL(String(url))
-    return u.protocol === 'https:' && /(^|\.)(goshippo\.com|amazonaws\.com)$/.test(u.hostname) && /shippo/i.test(u.hostname + u.pathname)
+    if (u.protocol !== 'https:') return false
+    if (/^easypost-files\.s3[.-][a-z0-9-]+\.amazonaws\.com$/.test(u.hostname) || /(^|\.)easypost\.com$/.test(u.hostname)) return true
+    return /(^|\.)(goshippo\.com|amazonaws\.com)$/.test(u.hostname) && /shippo/i.test(u.hostname + u.pathname)
   } catch {
     return false
   }

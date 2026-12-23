@@ -18,6 +18,7 @@
 // ============================================================================
 
 import { resolveCarrier } from '../utils/carrier-tracking.js'
+import { EASYPOST_BASE_URL, easypostAuth } from './easypost.js'
 
 /** Our own shipment vocabulary — a superset of what any one carrier reports. */
 export type ShipmentStatus =
@@ -73,6 +74,8 @@ export type TrackingFetchResult =
 
 export interface TrackingDeps {
   token?: string
+  /** EasyPost's key; it wins over the Shippo token when both are set. */
+  easypostKey?: string
   fetchFn?: typeof fetch
 }
 
@@ -168,8 +171,74 @@ export function normalizeShippoTrack(body: any, trackingNumber: string, carrier?
   }
 }
 
+const EASYPOST_STATUS: Record<string, ShipmentStatus> = {
+  pre_transit: 'pre_transit',
+  in_transit: 'in_transit',
+  out_for_delivery: 'out_for_delivery',
+  available_for_pickup: 'in_transit',
+  delivered: 'delivered',
+  return_to_sender: 'returned',
+  failure: 'failure',
+}
+
+/** Turn an EasyPost tracker into our shape. */
+export function normalizeEasypostTracker(body: any, trackingNumber: string, carrier?: string | null): LiveTracking {
+  const info = resolveCarrier(trackingNumber, carrier)
+  const statusOf = (raw: any): ShipmentStatus => EASYPOST_STATUS[String(raw || '')] || 'unknown'
+  const events: TrackingScan[] = (Array.isArray(body?.tracking_details) ? body.tracking_details : [])
+    .map((d: any) => ({
+      status: statusOf(d?.status),
+      detail: String(d?.message || d?.description || '').trim(),
+      date: asIso(d?.datetime),
+      location: formatLocation(d?.tracking_location),
+    }))
+    .sort((a: TrackingScan, b: TrackingScan) => (b.date || '').localeCompare(a.date || ''))
+  const service = body?.carrier_detail?.service
+  return {
+    trackingNumber,
+    carrier: info.name,
+    trackingUrl: info.trackingUrl,
+    status: statusOf(body?.status),
+    statusDetail: events[0]?.detail || '',
+    statusAt: events[0]?.date || null,
+    location: events[0]?.location || null,
+    eta: asIso(body?.est_delivery_date),
+    service: (typeof service === 'string' && service.trim()) || null,
+    events,
+  }
+}
+
 /**
- * Ask Shippo where a parcel is.
+ * EasyPost keeps one tracker per number, and makes it by itself for a label bought there. So look first, and add a
+ * tracker only for a number it has never seen (a label bought elsewhere).
+ */
+async function fetchEasypostTracking(number: string, carrier: string | null | undefined, key: string, doFetch: typeof fetch): Promise<TrackingFetchResult> {
+  const easypostCarrier = resolveCarrier(number, carrier).easypostCarrier
+  if (!easypostCarrier) {
+    return { ok: false, reason: 'unsupported_carrier', message: `Could not identify the carrier for ${number}${carrier ? ` ("${carrier}")` : ''}` }
+  }
+  const headers = { Authorization: easypostAuth(key), 'Content-Type': 'application/json' }
+  const failed = async (res: Response): Promise<TrackingFetchResult> =>
+    ({ ok: false, reason: 'error', message: `EasyPost ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}` })
+  try {
+    const found = await doFetch(`${EASYPOST_BASE_URL}/trackers?tracking_code=${encodeURIComponent(number)}`, { method: 'GET', headers })
+    if (!found.ok) return failed(found)
+    const existing = ((await found.json()) as any)?.trackers?.[0]
+    if (existing) return { ok: true, tracking: normalizeEasypostTracker(existing, number, carrier) }
+    const made = await doFetch(`${EASYPOST_BASE_URL}/trackers`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ tracker: { tracking_code: number, carrier: easypostCarrier } }),
+    })
+    if (!made.ok) return failed(made)
+    return { ok: true, tracking: normalizeEasypostTracker(await made.json(), number, carrier) }
+  } catch (err: any) {
+    return { ok: false, reason: 'error', message: err?.message || String(err) }
+  }
+}
+
+/**
+ * Ask the carrier account where a parcel is: EasyPost when its key is set, else Shippo.
  *
  * Shippo registers a tracking number on first GET, so the same call both
  * subscribes the shipment and reads it — no separate POST /tracks/ needed.
@@ -186,8 +255,11 @@ export async function fetchLiveTracking(
   if (!number) {
     return { ok: false, reason: 'unsupported_carrier', message: 'No tracking number on this order' }
   }
+  // A caller that names one key means that one; otherwise EasyPost wins.
+  const easypostKey = deps.easypostKey ?? (deps.token === undefined ? process.env.EASYPOST_API_KEY : '')
+  if (easypostKey) return fetchEasypostTracking(number, carrier, easypostKey, doFetch)
   if (!token) {
-    return { ok: false, reason: 'no_token', message: 'SHIPPO_API_TOKEN is not set — live tracking is off' }
+    return { ok: false, reason: 'no_token', message: 'EASYPOST_API_KEY is not set — live tracking is off' }
   }
 
   const shippoCarrier = resolveCarrier(number, carrier).shippoCarrier
