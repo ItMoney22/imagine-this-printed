@@ -2,6 +2,7 @@
 // services/shippo.ts hands every new rate, label, refund and tracking read to this file when the key is set. Answers
 // come back in the shape the rest of ITP already reads (object_id, servicelevel.token, label_url...), and services keep
 // ITP's own tokens (usps_ground_advantage, ups_ground...) because signed quotes and saved orders carry them.
+import { resolveCarrier } from '../utils/carrier-tracking.js'
 import type { ShippoAddress } from './shippo.js'
 
 export const EASYPOST_BASE_URL = 'https://api.easypost.com/v2'
@@ -90,7 +91,8 @@ const transactionOf = (s: any) => {
         status: 'SUCCESS',
         label_url: url as string,
         tracking_number: s.tracking_code || null,
-        tracking_url_provider: s.tracker?.public_url || null,
+        // The carrier's own page. EasyPost's (tracker.public_url) carries its name, and customers never see our supplier.
+        tracking_url_provider: s.tracking_code ? resolveCarrier(s.tracking_code, s.selected_rate?.carrier).trackingUrl : null,
         eta: s.tracker?.est_delivery_date || null
       }
     : null

@@ -8,7 +8,7 @@ const to = { name: 'Pat Buyer', street1: '1 Main St', city: 'Atlanta', state: 'G
 const rate = (carrier: string, service: string, amount: string, delivery_days: number | null = 3) =>
   ({ id: `rate_${carrier}_${service}`, carrier, service, rate: amount, currency: 'USD', delivery_days, est_delivery_days: 4 })
 const bought = {
-  id: 'shp_1', tracking_code: '9400', refund_status: null,
+  id: 'shp_1', tracking_code: '9400', refund_status: null, selected_rate: { carrier: 'USPS' },
   postage_label: { label_url: 'https://easypost-files.s3.us-west-2.amazonaws.com/l.pdf' },
   tracker: { status: 'pre_transit', public_url: 'https://track.easypost.com/x', est_delivery_date: '2026-12-28T00:00:00Z' }
 }
@@ -67,7 +67,7 @@ describe('labels', () => {
   it('buys the exact rate and hands back the label', async () => {
     reply = () => ({ status: 200, json: bought })
     const r = await buyLabel('shp_1/rate_9')
-    expect(r.ok && r.transaction).toMatchObject({ object_id: 'shp_1', label_url: bought.postage_label.label_url, tracking_number: '9400', tracking_url_provider: 'https://track.easypost.com/x' })
+    expect(r.ok && r.transaction).toMatchObject({ object_id: 'shp_1', label_url: bought.postage_label.label_url, tracking_number: '9400', tracking_url_provider: expect.stringMatching(/^https:\/\/(tools\.usps\.com|www\.ups\.com)/) })
     expect(calls).toHaveLength(1)
     expect(calls[0]).toMatchObject({ url: 'https://api.easypost.com/v2/shipments/shp_1/buy', body: { rate: { id: 'rate_9' } } })
   })
